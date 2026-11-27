@@ -143,6 +143,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _sessionConfirmed = false;
     _responseInProgress = false;
     _toolReplyPending = false;
+    _leakRetried = false;
     _transcript.clear();
     _leaked = false;
     _record = null;
@@ -466,6 +467,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 工具结果已经交给了服务端，等当前回复结束后再让教练说一句。
   bool _toolReplyPending = false;
 
+  /// 这句用户的话已经因为泄露被拦过一次并补发过回复，不再补第二次，免得循环。
+  bool _leakRetried = false;
+
   void _startToolReply() {
     // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
     final id = ++_nextId;
@@ -561,6 +565,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
         if (text.isNotEmpty) _events.add(UserTranscript(text));
       case 'input_audio_buffer.speech_started':
         linaLog(_area, '检测到用户开口${_slot.active != null ? '（教练正在说）' : ''}');
+        _leakRetried = false;
         _events.add(const UserSpeechStart());
         _bargeIn();
       case 'response.function_call_arguments.done':
@@ -608,6 +613,13 @@ class QwenRealtimeBridge implements RealtimeBridge {
     cancelCurrentResponse();
     final active = _slot.active;
     if (active != null) _slot.release(active.id);
+    // 通话里这条是服务端替用户那句话自发生成的：拦下来以后用户的话就没人回了
+    // （实测：他问了计划，教练要念 [观察]，被拦，他只好再说一遍）。
+    // 每句用户的话只补一次，等取消的这条结束后重新生成一条。
+    if (serverVad && !_leakRetried) {
+      _leakRetried = true;
+      _toolReplyPending = true;
+    }
     _events.add(LeakDetected(kind, rid));
   }
 

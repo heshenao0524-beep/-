@@ -242,6 +242,17 @@ void main() {
     },
   );
 
+  test('the call prompt says to call the tool instead of only promising', () {
+    final p = buildCallPrompt(
+      profile: const UserProfile(),
+      memory: const MemorySnapshot(),
+      reminder: false,
+    );
+    // 真机：她说了“我先看一下”“我这就改”就停了，没调用工具，他干等。
+    expect(p, contains('说了就要做'));
+    expect(p, contains('不调用工具什么都不会发生'));
+  });
+
   test('a failed change is never reported as done', () {
     final p = buildChatPrompt(
       profile: const UserProfile(),

@@ -854,6 +854,64 @@ void main() {
       expect(stripStageCues(long), long);
     });
 
+    test(
+      'a server-started reply that leaked is redone once per user turn',
+      () async {
+        final t2 = FakeTransport();
+        final ev = <BridgeEvent>[];
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => t2,
+          audioSink: FakeSink(),
+          serverVad: true,
+        );
+        b.events.listen(ev.add);
+        await b.connect(systemPrompt: 'p', tools: const []);
+        void leak() {
+          t2.push({
+            'type': 'response.created',
+            'response': {'id': 'r'},
+          });
+          t2.push({
+            'type': 'response.audio_transcript.delta',
+            'delta': '[观察] 他刚',
+          });
+        }
+
+        t2.push({'type': 'input_audio_buffer.speech_started'});
+        leak();
+        await pump();
+        expect(ev.whereType<LeakDetected>(), hasLength(1));
+        expect(t2.count('response.create'), 0, reason: '取消的这条还没结束，不能马上再要一条');
+        t2.push({
+          'type': 'response.done',
+          'response': {'status': 'cancelled'},
+        });
+        await pump();
+        expect(t2.count('response.create'), 1, reason: '他的话没人回，补一条');
+
+        // 补的这条又泄露：同一句话不再补第二次。
+        leak();
+        await pump();
+        t2.push({
+          'type': 'response.done',
+          'response': {'status': 'cancelled'},
+        });
+        await pump();
+        expect(t2.count('response.create'), 1);
+
+        // 他再开口说话，又有一次补的机会。
+        t2.push({'type': 'input_audio_buffer.speech_started'});
+        leak();
+        await pump();
+        t2.push({
+          'type': 'response.done',
+          'response': {'status': 'cancelled'},
+        });
+        await pump();
+        expect(t2.count('response.create'), 2);
+      },
+    );
+
     test('the coach transcript never carries the cue', () async {
       final t4 = FakeTransport();
       final ev = <BridgeEvent>[];
