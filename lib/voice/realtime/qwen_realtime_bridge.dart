@@ -45,12 +45,26 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色。
   ///
-  /// 训练、电话共用同一个，保证是同一个人的声音。构建时用
-  /// `--dart-define=LINA_COACH_VOICE=<音色名>` 指定，方便真机对比；音色名要以
-  /// 千问实时模型文档里列出的为准，写错服务端会拒绝会话配置。
+  /// 训练、电话共用同一个，保证是同一个人的声音。默认 Tina（甜甜）：百炼音色列表里
+  /// 描述是“温暖亲切，解决问题一点都不含糊”，适合温和但有主见的教练，也是
+  /// qwen3.5 / qwen3.8 omni 实时模型的默认音色。我们用的 qwen-audio-3.1-realtime-flash
+  /// 不在那份列表里，所以服务端拒绝这个音色时会自动退回默认音色（见 [_voiceRejected]）。
+  /// 构建时可用 `--dart-define=LINA_COACH_VOICE=<音色名>` 换别的，传 `default` 用服务端默认。
   final String voice;
 
-  static const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
+  static const coachVoiceDefault = String.fromEnvironment(
+    'LINA_COACH_VOICE',
+    defaultValue: 'Tina',
+  );
+
+  /// 服务端拒绝过这个音色：之后的会话（含重连）都不再带它。
+  bool _voiceRejected = false;
+
+  /// 当前连接的会话配置有没有被服务端确认（收到 session.updated）。
+  bool _sessionConfirmed = false;
+
+  bool get _sendVoice =>
+      voice.isNotEmpty && voice != 'default' && !_voiceRejected;
 
   /// 是否让服务端检测“用户说完了”并自动回复。
   /// - false（训练页）：开口时机由编排器显式触发，服务端不自动回复。
@@ -128,6 +142,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     // 不清掉的话发声槽一直被占着：如果那是一句安全回复，之后重连衔接、
     // 回答用户、报数全会被当成低优先级丢掉。静音状态属于用户的选择，不在这里重置。
     _slot.clear();
+    _sessionConfirmed = false;
     _responseInProgress = false;
     _toolReplyPending = false;
     _transcript.clear();
@@ -159,7 +174,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   Map<String, Object?> _sessionConfig() => {
     'modalities': ['audio', 'text'],
-    if (voice.isNotEmpty) 'voice': voice,
+    if (_sendVoice) 'voice': voice,
     'instructions': _prompt,
     // 训练页关闭服务端 VAD：开口时机由编排器显式触发。电话打开，自然对话。
     'turn_detection': serverVad
@@ -478,8 +493,16 @@ class QwenRealtimeBridge implements RealtimeBridge {
           _area,
           '服务端报错：${err is Map ? '${err['code'] ?? ''} ${err['message'] ?? ''}' : err}',
         );
+        // 会话配置还没生效就报错，而且带了音色：多半是这个模型不认这个音色。
+        // 去掉音色再配一次，教练用默认声音也要能说话。
+        if (!_sessionConfirmed && _sendVoice) {
+          _voiceRejected = true;
+          linaLog(_area, '音色 $voice 不可用，改用默认音色');
+          _send({'type': 'session.update', 'session': _sessionConfig()});
+        }
       case 'session.updated':
-        linaLog(_area, '会话配置已生效');
+        _sessionConfirmed = true;
+        linaLog(_area, '会话配置已生效${_sendVoice ? '，音色 $voice' : '，默认音色'}');
       case 'input_audio_buffer.speech_stopped':
         linaLog(_area, '用户说完了');
       case 'response.created':

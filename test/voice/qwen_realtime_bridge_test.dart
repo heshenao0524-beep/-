@@ -64,13 +64,78 @@ void main() {
     );
   });
 
+  test('Lina has her own voice by default', () {
+    final session = transport.sent.first['session'] as Map;
+    expect(session['voice'], 'Tina');
+  });
+
+  test('"default" leaves the server default voice', () async {
+    final t = FakeTransport();
+    final b = QwenRealtimeBridge(
+      transportFactory: () async => t,
+      audioSink: FakeSink(),
+      voice: 'default',
+    );
+    await b.connect(systemPrompt: 'p', tools: const []);
+    expect((t.sent.first['session'] as Map).containsKey('voice'), isFalse);
+    await b.close();
+  });
+
+  test('a voice the server rejects falls back to the default voice', () async {
+    final t = FakeTransport();
+    final b = QwenRealtimeBridge(
+      transportFactory: () async => t,
+      audioSink: FakeSink(),
+      voice: 'NoSuchVoice',
+    );
+    await b.connect(systemPrompt: 'p', tools: const []);
+    t.push({
+      'type': 'error',
+      'error': {'code': 'invalid_value', 'message': 'voice not supported'},
+    });
+    await pump();
+    final updates = t.sent.where((e) => e['type'] == 'session.update').toList();
+    expect(updates, hasLength(2), reason: '去掉音色再配一次');
+    expect((updates.last['session'] as Map).containsKey('voice'), isFalse);
+    await b.close();
+  });
+
   test(
-    'no voice is sent unless one is chosen, so the server default stays',
-    () {
-      final session = transport.sent.first['session'] as Map;
-      expect(session.containsKey('voice'), isFalse);
+    'an error after the session is set up does not touch the voice',
+    () async {
+      transport.push({'type': 'session.updated'});
+      await pump();
+      transport.push({
+        'type': 'error',
+        'error': {'message': 'Conversation has no active response.'},
+      });
+      await pump();
+      final updates = transport.sent.where(
+        (e) => e['type'] == 'session.update',
+      );
+      expect(updates, hasLength(1));
     },
   );
+
+  test('after a rejection, a reconnect keeps the default voice', () async {
+    final transports = [FakeTransport(), FakeTransport()];
+    var n = 0;
+    final b = QwenRealtimeBridge(
+      transportFactory: () async => transports[n++],
+      audioSink: FakeSink(),
+      voice: 'NoSuchVoice',
+    );
+    await b.connect(systemPrompt: 'p', tools: const []);
+    transports[0].push({
+      'type': 'error',
+      'error': {'message': 'bad voice'},
+    });
+    await pump();
+    await b.rollover('p2');
+    final session = transports[1].sent.first['session'] as Map;
+    expect(session.containsKey('voice'), isFalse);
+    await b.close();
+  });
 
   test('a chosen voice goes into the session config', () async {
     final t = FakeTransport();
