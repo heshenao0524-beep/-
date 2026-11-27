@@ -324,6 +324,36 @@ void main() {
       expect(clientsBuilt, 1, reason: '这条是对话里自己写的，模型已经知道，重建会丢上下文');
     });
 
+    testWidgets('recall_exercise_history finds, misses and is read-only', (
+      t,
+    ) async {
+      await memory.recordSet(
+        SetHistory(
+          date: DateTime.now().subtract(const Duration(days: 1)),
+          exerciseCode: 'squat',
+          exerciseName: '深蹲',
+          setIndex: 1,
+          reps: 10,
+          targetReps: 10,
+          errors: const {},
+        ),
+      );
+      await open(t);
+      await send(t, '你好');
+      final hit = await t.runAsync(
+        () => toolHandler!('recall_exercise_history', {'exercise': '深蹲'}),
+      );
+      expect(hit!['ok'], isTrue);
+      expect('${hit['history']}', contains('深蹲'));
+      final miss = await t.runAsync(
+        () => toolHandler!('recall_exercise_history', {'exercise': '硬拉'}),
+      );
+      expect(miss!['history'], isNull);
+      expect(miss['note'], contains('没有这个动作的训练记录'));
+      await send(t, '好的');
+      expect(clientsBuilt, 1, reason: '只读，不能触发重建');
+    });
+
     testWidgets('switching memory off outside also rebuilds', (t) async {
       await memory.addPreference('组中少说点');
       await open(t);
@@ -353,6 +383,7 @@ void main() {
       expect(capturedTools!.map((e) => e['name']), [
         'save_preference',
         'save_body_status',
+        'recall_exercise_history',
         'get_plan',
         'change_preferred_time',
         'change_training_time',

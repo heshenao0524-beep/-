@@ -431,6 +431,30 @@ void main() {
       expect(notice.lines.single, contains('23:00 → 23:30'));
     });
 
+    test('phase 变成 ended 时，改动和通知已经写完', () async {
+      final c = make(CallMode.userInitiated)..markConnected();
+      final n = DateTime.now();
+      await postpone(fmt(DateTime(n.year, n.month, n.day, 23, 30)));
+      final hang = c.hangUp();
+      await flush();
+      // 收尾（写计划、落通知）完成之前不能是 ended。
+      await hang;
+      expect(c.phase, CallPhase.ended);
+      expect(c.applied, hasLength(1));
+      expect(await inbox.all(), hasLength(1));
+    });
+
+    test('一条改动抛异常，不影响后面的改动和通知', () async {
+      final c = make(CallMode.userInitiated)..markConnected();
+      final n = DateTime.now();
+      await postpone(fmt(DateTime(n.year, n.month, n.day, 23, 30)));
+      api.fail = true;
+      await c.hangUp();
+      expect(c.phase, CallPhase.ended);
+      expect(c.applied.single.ok, isFalse);
+      expect((await inbox.all()).single.text, contains('没改成'));
+    });
+
     test('a call with no change leaves no message at all', () async {
       final c = make(CallMode.userInitiated)..markConnected();
       bridge.emit(ToolCallEvent(tool('get_plan')));
@@ -494,6 +518,20 @@ void main() {
       expect(r['reason'], contains('训练页'));
       expect(c.pending, isEmpty);
     });
+
+    test(
+      'while a workout is running, the long-term time cannot be changed',
+      () async {
+        training = true;
+        final c = make(CallMode.userInitiated)..markConnected();
+        bridge.emit(
+          ToolCallEvent(tool('change_preferred_time', {'time': '23:40'})),
+        );
+        await flush();
+        expect(bridge.results['c-change_preferred_time']!['ok'], false);
+        expect(c.pending, isEmpty);
+      },
+    );
 
     test(
       'while a workout is running, another day can still be changed',
@@ -571,6 +609,59 @@ void main() {
         expect(src, MemorySource.call);
       },
     );
+
+    test(
+      'recall_exercise_history reads the profile and writes nothing',
+      () async {
+        final d = DateTime.now().subtract(const Duration(days: 2));
+        await memory.recordSet(
+          SetHistory(
+            date: d,
+            exerciseCode: 'squat',
+            exerciseName: '深蹲',
+            setIndex: 1,
+            reps: 10,
+            targetReps: 10,
+            errors: const {},
+          ),
+        );
+        make(CallMode.userInitiated).markConnected();
+        bridge.emit(
+          ToolCallEvent(tool('recall_exercise_history', {'exercise': '深蹲'})),
+        );
+        await flush();
+        expect(bridge.results['c-recall_exercise_history']!['ok'], true);
+        expect(
+          '${bridge.results['c-recall_exercise_history']!['history']}',
+          contains('深蹲'),
+        );
+        expect(bridge.replies['c-recall_exercise_history'], isTrue);
+
+        bridge.emit(
+          ToolCallEvent(tool('recall_exercise_history', {'exercise': '硬拉'})),
+        );
+        await flush();
+        expect(
+          bridge.results['c-recall_exercise_history']!['note'],
+          contains('没有这个动作的训练记录'),
+        );
+        expect(await memory.entries(), isEmpty);
+      },
+    );
+
+    test('recall with memory off reports no record', () async {
+      await memory.setEnabled(false);
+      make(CallMode.userInitiated).markConnected();
+      bridge.emit(
+        ToolCallEvent(tool('recall_exercise_history', {'exercise': '深蹲'})),
+      );
+      await flush();
+      expect(bridge.results['c-recall_exercise_history']!['history'], isNull);
+      expect(
+        bridge.results['c-recall_exercise_history']!['note'],
+        contains('没有这个动作'),
+      );
+    });
 
     test('with memory off it is refused and nothing is stored', () async {
       await memory.setEnabled(false);

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
@@ -52,16 +54,18 @@ void main() {
       final s = service();
       await s.addPreference('组中少说点');
       await s.addPreference('组中少说点');
-      await s.addPreference('少说点');
+      await s.addPreference('组中少说点吧'); // 旧规则下“少说点”也算重复，现在要够长才算
       final snap = await s.snapshot();
       expect(snap.preferences, hasLength(1));
     });
 
     test('a newer wording replaces the older overlapping one', () async {
       final s = service();
-      await s.addPreference('少说点');
-      await s.addPreference('组中少说点，多鼓励我');
-      expect((await s.snapshot()).preferences, ['组中少说点，多鼓励我']);
+      // 新旧规则：较短的占较长的 70% 以上且不少于 4 字才算同一条
+      // （原先任何包含关系都算，会把“少说点”和一整句话并成一条）。
+      await s.addPreference('组中少说点');
+      await s.addPreference('组中少说点吧');
+      expect((await s.snapshot()).preferences, ['组中少说点吧']);
     });
 
     test('the oldest is dropped past the limit', () async {
@@ -369,13 +373,47 @@ void main() {
           errors: errors,
         );
 
-    test('every exercise he has done is in the snapshot', () async {
+    Future<MemoryService> fiveExercises() async {
+      final s = service();
+      for (var i = 0; i < 5; i++) {
+        await s.recordSet(set('ex$i', now.subtract(Duration(days: 5 - i))));
+      }
+      return s;
+    }
+
+    test('growth keeps only the most recent exercises', () async {
+      final s = await fiveExercises();
+      final snap = await s.snapshot();
+      expect(snap.growth, hasLength(3));
+      expect(snap.growth[0], startsWith('ex4'));
+      expect(snap.growth[1], startsWith('ex3'));
+      expect(snap.growth[2], startsWith('ex2'));
+    });
+
+    test('current exercise is not repeated in growth', () async {
       final s = service();
       await s.recordSet(h(code: 'pec', errors: {'塌腕': 2}));
       await s.recordSet(h(code: 'press'));
       final snap = await s.snapshot(exerciseCode: 'pec');
-      expect(snap.growth, hasLength(2));
+      expect(snap.growth, hasLength(1));
+      expect(snap.growth.single, startsWith('坐姿推胸'));
       expect(snap.thisExerciseGrowth, contains('塌腕'));
+    });
+
+    test('current exercise is excluded before taking the recent N', () async {
+      final s = await fiveExercises();
+      final snap = await s.snapshot(exerciseCode: 'ex4');
+      expect(snap.growth, hasLength(3));
+      expect(snap.growth[0], startsWith('ex3'));
+      expect(snap.growth.any((g) => g.startsWith('ex4')), isFalse);
+      expect(snap.thisExerciseGrowth, startsWith('ex4'));
+    });
+
+    test('fewer exercises than the limit are all kept', () async {
+      final s = service();
+      await s.recordSet(h(code: 'pec'));
+      await s.recordSet(h(code: 'press'));
+      expect((await s.snapshot()).growth, hasLength(2));
     });
 
     test('with memory off, nothing', () async {
@@ -420,4 +458,103 @@ void main() {
       expect((await service().snapshot()).preferences, isEmpty);
     });
   });
+
+  group('serialized writes', () {
+    test('concurrent writes do not lose each other', () async {
+      final s = service();
+      await Future.wait([
+        s.addPreference('偏好甲'),
+        s.addPreference('偏好乙'),
+        s.addBodyStatus('膝盖不舒服'),
+        s.addSummary('练了深蹲', MemorySource.training),
+        s.recordSet(set('squat', now)),
+      ]);
+      final m = await LocalMemoryStore(kv).load('u1');
+      expect(m.preferences.map((n) => n.text), ['偏好甲', '偏好乙']);
+      expect(m.bodyStatus, hasLength(1));
+      expect(m.summaries, hasLength(1));
+      expect(m.history, hasLength(1));
+    });
+
+    test('concurrent cold loads share a single read', () async {
+      final store = _SlowStore(LocalMemoryStore(kv));
+      final s = MemoryService(store: store, userId: 'u1', now: () => now);
+      await Future.wait([s.isEnabled(), s.entries(), s.snapshot()]);
+      expect(store.loads, 1);
+    });
+
+    test('invalidate does not drop a write that is still in flight', () async {
+      final store = _SlowStore(LocalMemoryStore(kv));
+      final s = MemoryService(store: store, userId: 'u1', now: () => now);
+      await s.addPreference('偏好甲');
+      store.saveGate = Completer<void>();
+      final pending = s.addPreference('偏好乙'); // 写入卡在存储里
+      await Future<void>.delayed(Duration.zero);
+      s.invalidate();
+      store.saveGate!.complete();
+      await pending;
+      expect((await s.snapshot()).preferences, [
+        '偏好甲',
+        '偏好乙',
+      ], reason: '失效后重新读取必须看得到刚完成的写入');
+    });
+
+    test('a failed save does not leave a cache newer than the store', () async {
+      final store = _SlowStore(LocalMemoryStore(kv));
+      final s = MemoryService(store: store, userId: 'u1', now: () => now);
+      store.failSave = true;
+      await expectLater(s.addPreference('偏好甲'), throwsStateError);
+      store.failSave = false;
+      expect((await s.snapshot()).preferences, isEmpty);
+      await s.addPreference('偏好乙'); // 队列没有被失败卡死
+      expect((await s.snapshot()).preferences, ['偏好乙']);
+    });
+  });
+
+  group('similar text', () {
+    test('a short text does not match a long one', () {
+      expect(memoryTextSimilar('膝盖', '膝盖不舒服，不能深蹲'), isFalse);
+      expect(memoryTextSimilar('少说点', '组中少说点，多鼓励我'), isFalse);
+    });
+
+    test('equal after normalizing, or close in length and contained', () {
+      expect(memoryTextSimilar(' Ab  Cd ', 'ab cd'), isTrue);
+      expect(memoryTextSimilar('组中少说点', '组中少说点吧'), isTrue);
+    });
+
+    test('removePreferenceContaining ignores a too-short keyword', () async {
+      final s = service();
+      await s.addPreference('组中少说点');
+      await s.addPreference('多鼓励我');
+      await s.removePreferenceContaining('');
+      await s.removePreferenceContaining('说');
+      expect((await s.snapshot()).preferences, hasLength(2));
+    });
+  });
+}
+
+/// 可控的存储：统计读次数，能卡住或让写入失败。
+class _SlowStore implements MemoryStore {
+  _SlowStore(this.inner);
+  final MemoryStore inner;
+  int loads = 0;
+  Completer<void>? saveGate;
+  bool failSave = false;
+
+  @override
+  Future<UserMemory> load(String userId) async {
+    loads++;
+    await Future<void>.delayed(Duration.zero);
+    return inner.load(userId);
+  }
+
+  @override
+  Future<void> save(String userId, UserMemory memory) async {
+    if (saveGate != null) await saveGate!.future;
+    if (failSave) throw StateError('disk full');
+    await inner.save(userId, memory);
+  }
+
+  @override
+  Future<void> clear(String userId) => inner.clear(userId);
 }

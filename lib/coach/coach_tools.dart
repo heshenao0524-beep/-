@@ -1,4 +1,5 @@
 import '../voice/realtime/realtime_bridge.dart';
+import 'persona_prompts.dart';
 
 /// 训练页教练可调用的工具（方案 7.1 的 M2 范围子集）。
 /// 其余工具在 M4 补。名字是给模型看的，不会出现在语音里。
@@ -106,6 +107,20 @@ const trainingTools = <ToolDef>[
         'text': {'type': 'string', 'description': '偏好，用他的原话，不超过 30 字'},
       },
       'required': ['text'],
+    },
+  ),
+  ToolDef(
+    name: 'recall_exercise_history',
+    description: recallExerciseDescription,
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'exercise': {
+          'type': 'string',
+          'description': recallExerciseParamDescription,
+        },
+      },
+      'required': ['exercise'],
     },
   ),
   ToolDef(

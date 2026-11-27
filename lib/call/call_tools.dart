@@ -1,3 +1,4 @@
+import '../coach/persona_prompts.dart';
 import '../voice/realtime/realtime_bridge.dart';
 
 /// 通话里教练能用的工具。
@@ -52,6 +53,20 @@ const callTools = <ToolDef>[
         'text': {'type': 'string'},
       },
       'required': ['text'],
+    },
+  ),
+  ToolDef(
+    name: 'recall_exercise_history',
+    description: recallExerciseDescription,
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'exercise': {
+          'type': 'string',
+          'description': recallExerciseParamDescription,
+        },
+      },
+      'required': ['exercise'],
     },
   ),
   ToolDef(

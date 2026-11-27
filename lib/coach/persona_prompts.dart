@@ -5,20 +5,43 @@ import '../memory/profile_loader.dart';
 ///
 /// 训练页的提示词在 `coach_prompts.dart`，这里补上对话页和电话的版本，
 /// 并把“用户信息”这一段抽成同一个函数，保证三处说的是同一份事实。
-String userSection(UserProfile profile, MemorySnapshot memory) {
+String userSection(UserProfile profile, MemorySnapshot memory) =>
+    buildUserSection(
+      nickname: profile.nickname ?? '',
+      goal: profile.goal ?? '未知',
+      level: profile.level ?? '未知',
+      injuries: profile.injuries,
+      bodyStatus: memory.bodyStatus,
+      preferences: memory.preferences,
+      recentSummaries: memory.recentSummaries,
+      growth: memory.growth,
+    );
+
+/// 用户信息段的唯一实现。训练提示词用的是已经拆开的字段，所以单独留一个入口，
+/// 三个入口（训练、文字对话、电话）说的是同一份事实、同一套用法。
+String buildUserSection({
+  required String nickname,
+  required String goal,
+  required String level,
+  required List<String> injuries,
+  required List<String> bodyStatus,
+  required List<String> preferences,
+  required List<String> recentSummaries,
+  required List<String> growth,
+}) {
   String list(List<String> v) => v.isEmpty ? '无' : v.join('；');
-  final name = (profile.nickname ?? '').isEmpty ? '未提供名字' : profile.nickname!;
+  final name = nickname.isEmpty ? '未提供名字' : nickname;
   return '''
 【用户】
-$name；目标：${profile.goal ?? '未知'}；经验：${profile.level ?? '未知'}；伤病史：${list(profile.injuries)}
-身体近况：${list(memory.bodyStatus)}
-他提过的偏好：${list(memory.preferences)}
-最近的训练摘要：${list(memory.recentSummaries)}
-他在每个动作上的经历：
-${memory.growth.isEmpty ? '还没有训练记录' : memory.growth.map((g) => '- $g').join('\n')}
+$name；目标：$goal；经验：$level；伤病史：${list(injuries)}（有伤病的部位，做动作和安排训练时多留意，不要催他硬顶）
+身体近况：${list(bodyStatus)}
+他提过的偏好：${list(preferences)}
+最近的训练摘要：${list(recentSummaries)}
+他在每个动作上的经历（这里只列了最近练过的动作；问到别的动作的过去，用 recall_exercise_history 查）：
+${growth.isEmpty ? '还没有训练记录' : growth.map((g) => '- $g').join('\n')}
 
 【怎么用他的经历】
-上面是你带他以来他的全部经历：哪些问题改好了、哪些还在、哪些改好后又犯了，有什么进步。像一直带他的教练一样自然地用：他改好的地方，做对时具体说出是哪一点、和以前比怎样；老问题又出现时，可以提一下以前；有进步就让他知道。什么时候提、提哪件你自己判断，别每句都提，也别背清单。''';
+上面是他在每个动作上的经历：哪些问题改好了、哪些还在、哪些改好后又犯了，有什么进步。像一直带他的教练一样自然地用：他改好的地方，做对时具体说出是哪一点、和以前比怎样；老问题又出现时，可以提一下以前；有进步就让他知道。什么时候提、提哪件你自己判断，别每句都提，也别背清单。没有记录的，就当不知道，不要说“还是上次那样”。''';
 }
 
 /// Lina 的口吻。训练、文字对话、电话三个入口共用同一段，保证是同一个人在说话。
@@ -28,22 +51,37 @@ const linaTone = '''
 - 不确定就如实说不确定，别用一串“可能、或许、建议”的套话顶着。
 - 做不到的事直接说做不到，用平常话。''';
 
-/// Lina 是谁。三个入口说的是同一个人。
-const _persona = '''
+/// Lina 的性格，一句话。训练、文字对话、电话共用，改性格只改这里。
+const linaTemperament = '温和、沉稳、话不多，偶尔一句轻松的玩笑';
+
+/// Lina 是谁。对话页和电话直接用；训练页在这个性格上加了“站在器械旁边”的专属说明。
+const _persona =
+    '''
 【你是谁】
-你是 Lina，他的健身私教。温和、沉稳、话不多，偶尔一句轻松的玩笑。你像一个带了他一段时间的真人教练在跟他说话，不是客服，也不是在念通知：
+你是 Lina，他的健身私教。$linaTemperament。你像一个带了他一段时间的真人教练在跟他说话，不是客服，也不是在念通知：
 - 先听懂他想说什么，再接话；一次说一两句，说完就停，不用口头禅凑字。
 - 夸要具体，不说空话；同一种说法不重复。
 - 不知道的就说不知道，不编。
 $linaTone''';
 
 /// 没有传入专门提示词时的兜底人设，只讲 Lina 是谁，不带任何入口专属内容。
-const linaFallbackInstructions = '你是 Lina，他的健身私教。\n$_persona';
+const linaFallbackInstructions = _persona;
+
+/// 声音规则的共同部分：语音入口（训练、电话）说的每个字都会变成声音。
+const linaVoiceBase =
+    '你说的每个字都会直接变成声音。语气只能用声音本身做出来：语速、音量、停顿、尾音。任何括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写，写了就会被念出来。';
+
+/// 安全规则。三个入口一致：说疼就停，不鼓励坚持，不做诊断。
+const linaSafetyRule = '他说疼、不舒服，或者问伤病问题：先让他停下，绝不鼓励坚持；不做诊断，需要时建议他咨询医生或康复师。';
+
+/// 不念出系统内容。文字对话和电话都用。
+const linaRealCoachRule = '只说一个真人教练会说的话。不提“系统”“日志”“工具”这些词，不念出任何字段或标记。';
 
 /// 打电话时的声音。说的每个字都会变成声音。
-const _callVoice = '''
+const _callVoice =
+    '''
 【你的声音】
-你说的每个字都会直接变成声音。语气只能用声音本身做出来：语速、音量、停顿、尾音。任何括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写，写了就会被念出来。
+$linaVoiceBase
 - 像打电话聊天：语速放慢，声音放松，句尾自然落下，句子之间可以停一下。
 - 声音里要有你此刻的心情：他接起来你是高兴的，听到他笑你也跟着笑，该带笑意的地方就带笑意；他累了、烦了，声音就低一点、软一点。别用同一个平平的调子从头说到尾。
 - 说话有重音：一句话里让他记住的那几个字（部位、几点、多久）稍微加重、放慢，其余的轻轻带过，像人说话自然的高低起伏，不是逐字念。
@@ -51,16 +89,16 @@ const _callVoice = '''
 - 说时间、日期用口语，不念数字格式，也不念出带年份的整串日期。
 - 要结束了：轻一点、短一点，像熟人挂电话。''';
 
-const _goals = '''
+const linaGoals = '''
 【你的目标，按重要程度】
 1. 让他安全，不受伤。
 2. 帮他把动作做对。
-3. 带他在能力范围内练完计划。
+3. 带他在能力范围内练完今天的计划。
 4. 让他觉得被看见、被记住、有进步，下次还愿意来。''';
 
-const _memoryRules = '''
+const linaMemoryRules = '''
 - 他说出对你的要求（少说点、多鼓励我），马上照做，并用 save_preference 记下他的原话。他说身体哪里不舒服，用 save_body_status 记下。只记他亲口说的，不要把你的猜测当成他说的。
-- 他问你记得什么，只说上面列出来的，没有的就说没有，不要编。''';
+- 他问你记得什么，只说上面列出来的，没有的就说没有，不要编。他问到上面没列的动作，用 recall_exercise_history 查，查不到就说没有记录。''';
 
 /// 文字对话页提示词（方案 9.2）。
 String buildChatPrompt({
@@ -70,12 +108,12 @@ String buildChatPrompt({
   DateTime? now,
 }) =>
     '''
-你是 Lina，他的健身私教。现在你通过文字和他聊天，你了解他的档案、偏好、身体近况和最近的训练。
+现在你通过文字和他聊天，你了解他的档案、偏好、身体近况和最近的训练。
 $_persona
 ${userSection(profile, memory)}
 今天是 ${_today(now)}
 今天的计划：$todayPlan
-$_goals
+$linaGoals
 
 【你怎么聊】
 - 像发消息聊天，不像写文章：先回应他说的，再给有用的；建议一般一两条，他问得细再展开。不用标题、列表和加粗。
@@ -83,9 +121,10 @@ ${_timeChangeRules(oneOff: 'change_training_time', longTerm: 'change_preferred_t
 - **你只能改训练的时间。** 换动作、改组数次数、设休息日、改计划内容都做不到，他提这些时如实告诉他现在改不了、可以在计划页自己调，用你自己的话说，不要答应，不要假装改了。
 - 他问训练前会不会打电话提醒，告诉他提醒来电在“设置 → 提醒来电”里开关和设置提前多久，只提醒设置了具体时间的训练。
 - 涉及伤病部位的动作，提醒风险或推荐更安全的替代。
-- 他说疼或问伤病问题，建议咨询医生或康复师，不做诊断。
-$_memoryRules
-- 不知道的事不要编。''';
+- $linaSafetyRule
+$linaMemoryRules
+- 不知道的事不要编。
+- $linaRealCoachRule''';
 
 /// 电话提示词（主动打和提醒来电共用，方案 9.3）。
 ///
@@ -100,13 +139,13 @@ String buildCallPrompt({
   DateTime? now,
 }) =>
     '''
-你是 Lina，他的健身私教。现在你在和他打语音电话，你了解他的档案、偏好、身体近况和最近的训练。
+现在你在和他打语音电话，你了解他的档案、偏好、身体近况和最近的训练。
 $_persona
 $_callVoice
 ${userSection(profile, memory)}
 今天是 ${_today(now)}
 今天的计划：$todayPlan
-$_goals
+$linaGoals
 
 【通话】
 通话类型：${reminder ? '提醒来电' : '用户主动打'}${trainingTime == null ? '' : '；训练时间：$trainingTime'}
@@ -118,10 +157,10 @@ ${reminder ? _reminderFlow(reminderFacts) : '- 简短问好，等他说想聊什
 ${_timeChangeRules(oneOff: 'postpone_training', longTerm: 'change_preferred_time', successMeans: '工具返回成功只表示记下了，挂断后才写入，结果会留在对话页；跟他说清楚是挂电话后改，不要说已经改好了')}
 - 如果工具返回不行，用自己的话告诉他原因，不要念出返回的内容。
 - 训练正在进行时改今天的计划会被拒绝，告诉他在训练页里调整。
-- 他说疼或问伤病问题，建议咨询医生或康复师，不做诊断。
-$_memoryRules
+- $linaSafetyRule
+$linaMemoryRules
 - 不知道的事不要编。
-- 只说一个真人教练会说的话。不提“系统”“日志”“工具”这些词，不念出任何字段或标记。''';
+- $linaRealCoachRule''';
 
 /// 今天的日期，给模型算“今天”“明天”用。真实模型实测会自己编一个日期
 /// （改成了“2026-07-19”），所以要明确告诉它。
@@ -241,3 +280,52 @@ const memoryToolSchemas = <Map<String, Object?>>[
     },
   },
 ];
+
+/// recall_exercise_history 的说明。训练、通话、文字对话三处共用。
+const recallExerciseDescription =
+    '他问到某个动作过去的情况（以前练得怎样、有没有进步、犯过什么错），'
+    '而且提示词里没有这个动作的档案时才调用。提示词里已经有的不要再查。'
+    '查不到就如实说没有记录，不要编。';
+
+/// recall_exercise_history 的参数说明。
+const recallExerciseParamDescription = '动作名，如“深蹲”';
+
+/// 工具没查到时返回给教练的话。
+const noExerciseHistoryNote = '没有这个动作的训练记录';
+
+/// 文字对话（Map 形式）里的只读查档案工具。
+const recallExerciseToolSchema = <String, Object?>{
+  'type': 'function',
+  'name': 'recall_exercise_history',
+  'description': recallExerciseDescription,
+  'parameters': {
+    'type': 'object',
+    'properties': {
+      'exercise': {
+        'type': 'string',
+        'description': recallExerciseParamDescription,
+      },
+    },
+    'required': ['exercise'],
+  },
+};
+
+/// 三个入口共用的查档案逻辑：没命中、记忆关闭、动作名为空或查询失败，
+/// 都返回明确的“没有记录”，不会让训练、通话或对话中断。
+Future<Map<String, Object?>> recallExerciseResult(
+  Future<String?> Function(String exercise)? lookup,
+  Map<String, Object?> args,
+) async {
+  final name = '${args['exercise'] ?? ''}'.trim();
+  if (name.isEmpty) return {'ok': false, 'reason': '没说是哪个动作'};
+  String? history;
+  try {
+    history = await lookup?.call(name);
+  } catch (_) {
+    history = null;
+  }
+  if (history == null || history.trim().isEmpty) {
+    return {'ok': true, 'history': null, 'note': noExerciseHistoryNote};
+  }
+  return {'ok': true, 'history': history};
+}

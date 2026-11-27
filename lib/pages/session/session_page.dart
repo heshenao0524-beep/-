@@ -14,6 +14,7 @@ import '../../coach/session_flow.dart';
 import '../../coach/speech_gate.dart';
 import '../../coach/session_plan.dart';
 import '../../coach/training_state.dart';
+import '../../coach/training_state_machine.dart';
 import '../../memory/memory_models.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
@@ -211,6 +212,15 @@ class _SessionPageState extends State<SessionPage> {
   }
 
   /// 流程阶段决定教练的收音和说话边界。
+  /// 状态机转移；被拒绝时记日志，方便查两个状态机对不上的情况。
+  void _go(TrainingStateMachine m, TrainingState to) {
+    final from = m.state;
+    if (from == to) return;
+    if (!m.tryGo(to)) {
+      linaLog('session', '状态机拒绝转移：$from -> $to（流程阶段 ${_flow.stage.name}）');
+    }
+  }
+
   void _applyVoiceBoundary() {
     final c = _coach;
     if (c == null) return;
@@ -218,25 +228,25 @@ class _SessionPageState extends State<SessionPage> {
     switch (_flow.stage) {
       case SessionStage.demo:
         // 演示页静音：状态回到 noSession，监听模式 muted。
-        m.tryGo(TrainingState.noSession);
+        _go(m, TrainingState.noSession);
       case SessionStage.inSet:
         // 由训练页启动一组。上一组结束后状态机停在 review，进入下一组要回到 ready，
         // 否则“看到你了”“开始”的回复都被当成休息中而不开口（第二组教练不说话）。
-        if (m.state == TrainingState.review) m.tryGo(TrainingState.ready);
+        if (m.state == TrainingState.review) _go(m, TrainingState.ready);
       case SessionStage.forcedReview:
       case SessionStage.rest:
         // 复盘类页面：不主动开口，只听意图。
         // 状态机要求 setEnd 之后才能进 review；教练还没收尾时先补上这一步。
-        if (m.state == TrainingState.inSet) m.tryGo(TrainingState.setEnd);
-        if (m.state == TrainingState.opening) m.tryGo(TrainingState.ready);
+        if (m.state == TrainingState.inSet) _go(m, TrainingState.setEnd);
+        if (m.state == TrainingState.opening) _go(m, TrainingState.ready);
         if (m.state == TrainingState.ready) {
-          m.tryGo(TrainingState.countdown);
-          m.tryGo(TrainingState.inSet);
-          m.tryGo(TrainingState.setEnd);
+          _go(m, TrainingState.countdown);
+          _go(m, TrainingState.inSet);
+          _go(m, TrainingState.setEnd);
         }
         c.session.enterReview();
       case SessionStage.done:
-        m.tryGo(TrainingState.closing);
+        _go(m, TrainingState.closing);
     }
   }
 
@@ -458,7 +468,14 @@ class _SessionPageState extends State<SessionPage> {
     await _ensureCoach();
   }
 
-  Future<void> _ensureCoach() async {
+  Future<void>? _ensuring;
+
+  /// 同一时刻只跑一次：重新连接按钮和演示页“看完了”同时触发时共用同一个 Future，
+  /// 不会建出两个教练运行时。
+  Future<void> _ensureCoach() =>
+      _ensuring ??= _ensureCoachImpl().whenComplete(() => _ensuring = null);
+
+  Future<void> _ensureCoachImpl() async {
     final existing = _coach;
     if (existing != null) {
       // 同一个教练连着带下一个动作：先换成这个动作的识别配置。
@@ -525,54 +542,34 @@ class _SessionPageState extends State<SessionPage> {
   /// 没有登录会话时用 id 为空的服务：读到空、写入被忽略，不会抛异常。
   MemoryService get _mem => _memorySvc ??= MemoryProvider.forUser('');
 
-  UserProfile _profile = const UserProfile();
-  bool _profileLoaded = false;
+  CoachContextLoader? _ctxLoader;
 
   /// 读档案和记忆，合成提示词输入和开场事实。任何一步失败都退回空，训练照常。
-  Future<CoachContext> _buildContext() async {
-    if (!_profileLoaded) {
-      try {
-        _profile = await (widget.profileLoader ?? ProfileLoader()).load(
-          fallbackNickname: widget.nickname,
-        );
-      } catch (_) {
-        _profile = UserProfile(nickname: widget.nickname);
-      }
-      _profileLoaded = true;
-    }
-    MemorySnapshot snap;
-    try {
-      snap = await _mem.snapshot(exerciseCode: _flow.exercise.code);
-    } catch (_) {
-      snap = const MemorySnapshot(firstTimeUser: false);
-    }
-    final ex = _flow.exercise;
-    linaLog(
-      'session',
-      '记忆：${snap.enabled ? '开' : '关'}，偏好 ${snap.preferences.length} 条，'
-          '身体 ${snap.bodyStatus.length} 条，摘要 ${snap.recentSummaries.length} 条，'
-          '成长档案 ${snap.growth.length} 个动作，'
-          '这个动作${snap.thisExerciseGrowth == null ? '没练过' : '：${snap.thisExerciseGrowth}'}',
+  /// 读取逻辑和识别页单独使用时共用 [CoachContextLoader]，Lina 在哪个入口都认识他。
+  Future<CoachContext> _buildContext() {
+    final loader = _ctxLoader ??= CoachContextLoader(
+      memory: _mem,
+      profileLoader: widget.profileLoader,
+      fallbackNickname: widget.nickname,
     );
-    return CoachContext.build(
-      profile: _profile,
-      memory: snap,
+    final ex = _flow.exercise;
+    return loader.load(
       exerciseName: ex.name,
+      exerciseCode: ex.code,
       todayPlan: widget.exercises.map((e) => e.name).join('、'),
       firstExerciseOfDay: _flow.exerciseIndex == 0,
       targetReps: ex.reps,
       totalSets: ex.sets,
-      partOfDay: _partOfDay(DateTime.now()),
     );
   }
 
-  static String _partOfDay(DateTime t) {
-    final h = t.hour;
-    if (h < 5) return '凌晨';
-    if (h < 11) return '早上';
-    if (h < 13) return '中午';
-    if (h < 18) return '下午';
-    return '晚上';
+  /// 用最新的档案和记忆重建重连提示词输入。失败就保留旧的。
+  Future<void> _refreshCoachPrompt() async {
+    try {
+      final ctx = await _buildContext();
+      if (!mounted) return;
+      _coach?.prompt = ctx.prompt;
+    } catch (_) {}
   }
 
   /// 换到后面的动作：让教练只说“这组是××”。
@@ -582,6 +579,7 @@ class _SessionPageState extends State<SessionPage> {
     final ctx = await _buildContext();
     if (!mounted) return;
     c.session.orchestrator.growth = ctx.exerciseGrowth;
+    c.prompt = ctx.prompt; // 换了动作，重连提示词跟着换
     c.session.begin(
       exerciseName: ctx.facts.exerciseName,
       firstExerciseOfDay: ctx.facts.firstExerciseOfDay,
@@ -636,17 +634,22 @@ class _SessionPageState extends State<SessionPage> {
       });
     };
     session.onMemoryRequested = (kind, text) async {
+      // 没有登录用户时服务不会保存任何内容，如实告诉教练没存上。
+      if (_mem.userId.isEmpty) return false;
       try {
         if (kind == 'preference') {
           await _mem.addPreference(text, source: MemorySource.training);
         } else {
           await _mem.addBodyStatus(text, source: MemorySource.training);
         }
+        // 新存的记忆要进重连提示词。
+        unawaited(_refreshCoachPrompt());
         return true;
       } catch (_) {
         return false;
       }
     };
+    session.onExerciseHistoryRequested = _mem.exerciseHistory;
     session.onRestExtended = _flow.setRestSeconds;
     session.onRestExtraRequested = _flow.extendRestBy;
     // 训练页的识别被系统停了（比如切到后台）：状态机看不到，问页面。

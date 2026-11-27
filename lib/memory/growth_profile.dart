@@ -12,18 +12,41 @@ class GrowthProfile {
 
   /// [history] 是这个用户全部的每组历史（新的在后）。返回每个动作一段话，
   /// 按最近练过的在前。没有历史返回空。
-  static List<String> describeAll(List<SetHistory> history, DateTime now) {
+  ///
+  /// [monthly] 是被压缩掉的更早记录（所有动作的，按动作代码对应）。
+  static List<String> describeAll(
+    List<SetHistory> history,
+    DateTime now, {
+    List<MonthlyStat> monthly = const [],
+  }) {
     final byCode = <String, List<SetHistory>>{};
     for (final h in history) {
       byCode.putIfAbsent(h.exerciseCode, () => []).add(h);
     }
     final codes = byCode.keys.toList()
       ..sort((a, b) => byCode[b]!.last.date.compareTo(byCode[a]!.last.date));
-    return [for (final c in codes) describe(byCode[c]!, now)];
+    return [
+      for (final c in codes)
+        describe(
+          byCode[c]!,
+          now,
+          monthly: [
+            for (final m in monthly)
+              if (m.exerciseCode == c) m,
+          ],
+        ),
+    ];
   }
 
   /// 一个动作的档案。[sets] 是这个动作的每组历史，旧的在前。
-  static String describe(List<SetHistory> sets, DateTime now) {
+  ///
+  /// [monthly] 是这个动作更早的月统计（旧的在前），只用来补一句“更早的记录”；
+  /// “改好了/在好转”仍然只看 [sets] 里的明细。
+  static String describe(
+    List<SetHistory> sets,
+    DateTime now, {
+    List<MonthlyStat> monthly = const [],
+  }) {
     final name = sets.last.exerciseName;
     final days = {for (final s in sets) _day(s.date)}.length;
     final out = <String>[
@@ -45,11 +68,44 @@ class GrowthProfile {
     final clean = sets.where((s) => s.problems.isEmpty && s.reps > 0).length;
     if (clean > 0 && problems.isNotEmpty) out.add('$clean 组全程没问题');
 
+    final earlier = _earlier(monthly);
+    if (earlier != null) out.add(earlier);
+
     final disputed = {for (final s in sets) ...s.disputed};
     if (disputed.isNotEmpty) {
       out.add('他说过没有这些问题：${disputed.join('、')}（提醒前要更有把握）');
     }
     return out.join('；');
+  }
+
+  /// 更早的记录：只写首尾月份、合计组数、重量区间和问题合计（最多 3 个）。
+  static String? _earlier(List<MonthlyStat> monthly) {
+    if (monthly.isEmpty) return null;
+    final ms = [...monthly]..sort((a, b) => a.month.compareTo(b.month));
+    final sets = ms.fold<int>(0, (a, m) => a + m.sets);
+    final range = ms.first.month == ms.last.month
+        ? ms.first.month
+        : '${ms.first.month} 至 ${ms.last.month}';
+    final b = StringBuffer('更早的记录（$range）共 $sets 组');
+    final mins = [for (final m in ms) ?m.minKg];
+    final maxs = [for (final m in ms) ?m.maxKg];
+    if (mins.isNotEmpty && maxs.isNotEmpty) {
+      final lo = mins.reduce((a, c) => a < c ? a : c);
+      final hi = maxs.reduce((a, c) => a > c ? a : c);
+      b.write(lo == hi ? '，重量${_kg(lo)}公斤' : '，重量${_kg(lo)}到${_kg(hi)}公斤');
+    }
+    final total = <String, int>{};
+    for (final m in ms) {
+      m.problems.forEach((k, v) => total[k] = (total[k] ?? 0) + v);
+    }
+    if (total.isNotEmpty) {
+      final top = total.entries.toList()
+        ..sort((a, c) => c.value.compareTo(a.value));
+      b.write(
+        '，出现过${top.take(3).map((e) => '${e.key} ${e.value} 组').join('、')}',
+      );
+    }
+    return b.toString();
   }
 
   /// 每个问题的来龙去脉：第一次、多少次、最近一次、改好了没有、改好后又犯没有。

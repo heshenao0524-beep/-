@@ -5,6 +5,7 @@ import '../voice/realtime/realtime_bridge.dart';
 import 'coach_config.dart';
 import 'orchestrator.dart';
 import 'perception_event.dart';
+import 'persona_prompts.dart';
 import 'safety_keywords.dart';
 import 'screen_awake.dart';
 import 'training_state.dart';
@@ -27,6 +28,15 @@ class CoachSession {
     machine.addListener((from, to) {
       // 状态变了，之前问过的“要不要结束”就不算数了。
       _finishAskedAtTurn = null;
+      // 说疼之后的暂停只在他明确恢复（暂停 -> 继续）或这一组收尾时才解除；
+      // 进暂停本身不解除，避免他还在疼时计数悄悄重新开始。
+      if (from == TrainingState.paused && to != TrainingState.closing) {
+        _clearSafety(notifyCoach: to == TrainingState.inSet);
+      } else if (to == TrainingState.setEnd ||
+          to == TrainingState.review ||
+          to == TrainingState.ready) {
+        _clearSafety();
+      }
       _applyListenMode(to);
       unawaited(_awake.update(to));
       onStateChanged?.call(to);
@@ -47,6 +57,14 @@ class CoachSession {
   bool _safetyActive = false;
 
   bool get safetyActive => _safetyActive;
+
+  /// 解除“说疼后暂停计数”。[notifyCoach] 时告诉教练记录已恢复（不让它开口）。
+  void _clearSafety({bool notifyCoach = false}) {
+    if (!_safetyActive) return;
+    _safetyActive = false;
+    if (!notifyCoach) return;
+    bridge.sendObservation('[观察] 他恢复训练了，动作识别和计数重新开始', respond: false);
+  }
 
   /// 感知事件入口。
   void onPerception(PerceptionEvent e) {
@@ -188,9 +206,14 @@ class CoachSession {
 
   /// 这一组刚开始就停了，不算：回到准备状态重新来。
   void redoSet({int reps = 0}) {
+    if (machine.state == TrainingState.ready) return;
+    // 暂停着先恢复，否则状态机走不到准备状态。
+    if (machine.state == TrainingState.paused && !machine.resume()) return;
     machine.tryGo(TrainingState.setEnd);
     machine.tryGo(TrainingState.review);
     machine.tryGo(TrainingState.ready);
+    // 没能回到准备状态时不发“回到准备状态”的观察，免得和实际矛盾。
+    if (machine.state != TrainingState.ready) return;
     bridge.sendObservation(
       '[观察] 这一组只做了$reps次就停了，不算一组，页面回到准备状态，不进复盘页\n'
       '[需要回应] 该你开口了',
@@ -248,10 +271,17 @@ class CoachSession {
     switch (e) {
       case UserTranscript():
         if (SafetyKeywords.triggered(e.text)) {
-          // 他说疼不算回答“要不要结束”。
+          // 他说疼不算回答“要不要结束”，之前问过的也作废。
+          _finishAskedAtTurn = null;
           _handleSafety(e.text);
         } else {
           _userTurns++;
+          // 提问之后只有紧接着的这一次回答算数；再之后的话说明那次询问已经过期，
+          // 模型要结束训练必须重新问。是不是同意由模型判断，这里不解析。
+          final asked = _finishAskedAtTurn;
+          if (asked != null && _userTurns > asked + 1) {
+            _finishAskedAtTurn = null;
+          }
           _answerUser(e.text);
         }
       case ToolCallEvent():
@@ -304,6 +334,9 @@ class CoachSession {
   /// 教练要求记住偏好或身体状况。页面写入统一记忆（记忆关闭时会被忽略）。
   /// 返回 false 表示没能保存，教练会被告知。
   Future<bool> Function(String kind, String text)? onMemoryRequested;
+
+  /// 教练要查某个动作的成长档案（只读）。返回 null 表示没有记录。
+  Future<String?> Function(String exercise)? onExerciseHistoryRequested;
 
   /// 一次动作错误被记录（通过闸门后）。页面用它汇总本组错误。
   void Function(String type, int rep)? onErrorRecorded;
@@ -444,6 +477,10 @@ class CoachSession {
           unawaited(_saveMemory(call, kind, text));
           return;
         }
+      case 'recall_exercise_history':
+        // 只读，异步查；不管成败都回传，教练必须能如实告诉他结果。
+        unawaited(_recallHistory(call));
+        return;
       case 'record_weight':
         final kg = call.arguments['kg'];
         if (kg is! num || kg <= 0 || kg > 500) {
@@ -479,7 +516,18 @@ class CoachSession {
       return machine.resume() ? {'ok': true} : deny('没能恢复');
     }
     if (!onResumeRequested!()) return deny('现在没有在做的一组，没有可恢复的');
+    // 识别被停着的那种恢复，状态机没有变化，监听器不会触发。
+    if (machine.state == TrainingState.inSet) _clearSafety(notifyCoach: true);
     return machine.state != TrainingState.paused ? {'ok': true} : deny('没能恢复');
+  }
+
+  Future<void> _recallHistory(ToolCall call) async {
+    final result = await recallExerciseResult(
+      onExerciseHistoryRequested,
+      call.arguments,
+    );
+    // 他问了才查，结果要让教练说出来，复盘和暂停里也一样。
+    bridge.sendToolResult(call.callId, result, respond: true);
   }
 
   Future<void> _saveMemory(ToolCall call, String kind, String text) async {

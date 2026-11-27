@@ -335,7 +335,11 @@ class _AiCoachPageState extends State<AiCoachPage> {
   }
 
   /// 教练要求记住偏好或身体状况。写本地记忆；记忆关闭时会被忽略。
-  static const _chatTools = [...memoryToolSchemas, ...chatPlanToolSchemas];
+  static const _chatTools = [
+    ...memoryToolSchemas,
+    recallExerciseToolSchema,
+    ...chatPlanToolSchemas,
+  ];
 
   late final PlanTools _plan = PlanTools(widget.planEditor ?? PlanEditor());
 
@@ -356,6 +360,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
         return _changeTime(args);
       case 'change_preferred_time':
         return _changePreferredTime(args);
+      case 'recall_exercise_history':
+        return recallExerciseResult(_mem.exerciseHistory, args);
     }
     final text = '${args['text'] ?? ''}'.trim();
     if (text.isEmpty) return {'ok': false, 'reason': '没有要记的内容'};

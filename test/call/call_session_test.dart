@@ -223,6 +223,7 @@ void main() {
       'postpone_training',
       'change_preferred_time',
       'save_preference',
+      'recall_exercise_history',
       'save_body_status',
       'end_call',
     });
@@ -253,6 +254,10 @@ void main() {
     test('the call ends at once and says why', () async {
       bridge.failConnect = true;
       final s = await start(CallMode.userInitiated);
+      // 收尾（关连接、落通知）做完才置 ended，这里等它几个微任务。
+      for (var i = 0; i < 20; i++) {
+        await Future<void>.delayed(Duration.zero);
+      }
       expect(s.controller.phase, CallPhase.ended);
       expect(s.controller.endReason, CallEndReason.connectFailed);
       expect(bridge.observations, isEmpty);

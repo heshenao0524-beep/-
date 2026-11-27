@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../coach/persona_prompts.dart';
 import '../coach/safety_keywords.dart';
 import '../memory/memory_models.dart';
 import '../memory/memory_service.dart';
@@ -56,6 +57,9 @@ class CallController {
   bool _userSpoke = false;
   bool _coachSpeaking = false;
   bool _endAfterSpeech = false;
+
+  /// 正在挂断收尾（写计划、落通知）：此时 phase 还没到 ended，防重入用。
+  bool _finishing = false;
   StreamSubscription<BridgeEvent>? _sub;
 
   CallPhase get phase => _phase;
@@ -94,7 +98,7 @@ class CallController {
 
   /// 结束语说完：像真人一样停一下再挂。
   void _hangUpAfterPause() {
-    if (_pause != null || _phase == CallPhase.ended) return;
+    if (_pause != null || _finishing || _phase == CallPhase.ended) return;
     _pause = Timer(limits.hangUpPause, () => unawaited(_finish()));
   }
 
@@ -158,6 +162,12 @@ class CallController {
           result = await _postpone(call.arguments);
         case 'change_preferred_time':
           result = await _longTerm(call.arguments);
+        case 'recall_exercise_history':
+          // 只读：不改记忆，查到什么就让她如实说；查不到也要回传，别让通话悬着。
+          result = await recallExerciseResult(
+            memory.exerciseHistory,
+            call.arguments,
+          );
         case 'save_preference':
         case 'save_body_status':
           final text = '${call.arguments['text'] ?? ''}'.trim();
@@ -188,7 +198,7 @@ class CallController {
     } catch (_) {
       result = {'ok': false, 'reason': '这次没有成功'};
     }
-    if (_phase == CallPhase.ended) return;
+    if (_phase == CallPhase.ended || _finishing) return;
     bridge.sendToolResult(call.callId, result, respond: respond);
   }
 
@@ -211,7 +221,10 @@ class CallController {
 
   /// 长期改时间：和改单次一样挂断后才生效。一通电话里只留最后一次。
   Future<Map<String, Object?>> _longTerm(Map<String, Object?> args) async {
-    final r = await _plan.planLongTerm(args);
+    final r = await _plan.planLongTerm(
+      args,
+      trainingInProgress: trainingInProgress,
+    );
     final c = r.change;
     if (c == null) return r.result;
     _pending.removeWhere((p) => p.kind == 'preferred_time');
@@ -226,7 +239,9 @@ class CallController {
 
   /// 触发结束：让教练说句结束语，说完再挂。已经在说就等它说完。
   Future<void> _end(CallEndReason reason, {bool wrapUp = true}) async {
-    if (_phase == CallPhase.ended || _phase == CallPhase.ending) return;
+    if (_finishing || _phase == CallPhase.ended || _phase == CallPhase.ending) {
+      return;
+    }
     _endReason = reason;
     _silence?.cancel();
     if (!wrapUp || _phase == CallPhase.connecting) {
@@ -261,9 +276,9 @@ class CallController {
 
   /// 真正挂断：关闭会话，把挂断后才生效的改动写入，落回对话框。只执行一次。
   Future<void> _finish() async {
-    if (_phase == CallPhase.ended) return;
+    if (_phase == CallPhase.ended || _finishing) return;
+    _finishing = true;
     _endReason ??= CallEndReason.coachEnded;
-    _setPhase(CallPhase.ended);
     _silence?.cancel();
     _maxTimer?.cancel();
     _farewell?.cancel();
@@ -277,8 +292,13 @@ class CallController {
 
     // 再让挂断后才生效的改动生效，并落回对话框。
     final results = <AppliedChange>[];
-    for (final c in _pending) {
-      results.add(await editor.apply(c));
+    // 每条改动单独 try：一条抛异常不能让后面的改动被跳过。
+    for (final c in List.of(_pending)) {
+      try {
+        results.add(await editor.apply(c));
+      } catch (_) {
+        results.add(AppliedChange(change: c, ok: false, reason: '这次没有成功'));
+      }
     }
     _applied = results;
     // 改了时间：提醒来电要按新时间重排。
@@ -286,11 +306,13 @@ class CallController {
     try {
       await inbox.recordCallChanges(results, callId: callId);
     } catch (_) {}
+    // 数据都落完再置 ended：页面看到 ended 时 applied 和通知已经就绪。
+    _setPhase(CallPhase.ended);
   }
 
   /// 页面被销毁时的兜底：不弹窗，只保证改动和连接不丢。
   Future<void> dispose() async {
-    if (_phase != CallPhase.ended) {
+    if (_phase != CallPhase.ended && !_finishing) {
       _endReason ??= CallEndReason.userHangup;
       await _finish();
     }

@@ -157,6 +157,84 @@ void main() {
     });
   });
 
+  group('safety hold release', () {
+    test(
+      'hurt -> pause -> resume lets perception events through again',
+      () async {
+        await toInSet();
+        bridge.controller.add(const UserTranscript('我膝盖有点疼'));
+        await pump();
+        session.pause();
+        expect(session.safetyActive, isTrue, reason: '进暂停不解除');
+        session.resume();
+        expect(session.safetyActive, isFalse);
+        final last = bridge.observations.last;
+        expect(last.text, contains('恢复训练'));
+        expect(last.respond, isFalse);
+        final before = bridge.observations.length;
+        session.onPerception(
+          const RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1),
+        );
+        expect(bridge.observations.length, greaterThan(before));
+      },
+    );
+
+    test('the set ending clears the hold without a coach note', () async {
+      await toInSet();
+      bridge.controller.add(const UserTranscript('好痛'));
+      await pump();
+      final n = bridge.observations.length;
+      machine.go(TrainingState.setEnd);
+      expect(session.safetyActive, isFalse);
+      expect(bridge.observations.length, n);
+    });
+  });
+
+  group('finish_training confirmation expires', () {
+    test('a stale ask cannot finish after unrelated speech', () async {
+      var finished = 0;
+      session.onFinishRequested = (_) => finished++;
+      call('finish_training');
+      await pump();
+      expect(bridge.toolResults['c-finish_training']!['ok'], isFalse);
+      bridge.controller.add(const UserTranscript('嗯，我再想想'));
+      await pump();
+      bridge.controller.add(const UserTranscript('再来一组吧'));
+      await pump();
+      call('finish_training');
+      await pump();
+      expect(finished, 0);
+      expect(bridge.toolResults['c-finish_training']!['ok'], isFalse);
+    });
+
+    test('the very next answer still lets the second call through', () async {
+      var finished = 0;
+      session.onFinishRequested = (_) => finished++;
+      call('finish_training');
+      await pump();
+      bridge.controller.add(const UserTranscript('好，结束吧'));
+      await pump();
+      call('finish_training');
+      await pump();
+      expect(finished, 1);
+      expect(bridge.toolResults['c-finish_training']!['ok'], isTrue);
+    });
+
+    test('pain after the ask voids it', () async {
+      var finished = 0;
+      session.onFinishRequested = (_) => finished++;
+      call('finish_training');
+      await pump();
+      bridge.controller.add(const UserTranscript('膝盖疼'));
+      await pump();
+      bridge.controller.add(const UserTranscript('嗯'));
+      await pump();
+      call('finish_training');
+      await pump();
+      expect(finished, 0);
+    });
+  });
+
   group('he talks during training', () {
     test('mid-set: she answers him first, ahead of counting', () async {
       await toInSet();
@@ -394,6 +472,66 @@ void main() {
     });
   });
 
+  group('recall_exercise_history', () {
+    test('returns the profile the page found', () async {
+      String? asked;
+      session.onExerciseHistoryRequested = (q) async {
+        asked = q;
+        return '深蹲：塌腰改好了';
+      };
+      await toInSet();
+      call('recall_exercise_history', {'exercise': ' 深蹲 '});
+      await pump();
+      await pump();
+      expect(asked, '深蹲');
+      expect(bridge.toolResults['c-recall_exercise_history'], {
+        'ok': true,
+        'history': '深蹲：塌腰改好了',
+      });
+      expect(bridge.toolReplies['c-recall_exercise_history'], isTrue);
+    });
+
+    test('no record says so plainly', () async {
+      session.onExerciseHistoryRequested = (q) async => null;
+      await toInSet();
+      call('recall_exercise_history', {'exercise': '硬拉'});
+      await pump();
+      await pump();
+      final r = bridge.toolResults['c-recall_exercise_history']!;
+      expect(r['ok'], true);
+      expect(r['history'], isNull);
+      expect(r['note'], contains('没有这个动作的训练记录'));
+    });
+
+    test(
+      'a failing lookup or missing hook does not break the session',
+      () async {
+        session.onExerciseHistoryRequested = (q) async => throw StateError('x');
+        await toInSet();
+        call('recall_exercise_history', {'exercise': '深蹲'});
+        await pump();
+        await pump();
+        expect(
+          bridge.toolResults['c-recall_exercise_history']!['note'],
+          contains('没有这个动作'),
+        );
+        session.onExerciseHistoryRequested = null;
+        call('recall_exercise_history', {'exercise': '深蹲'});
+        await pump();
+        await pump();
+        expect(bridge.toolResults['c-recall_exercise_history']!['ok'], true);
+      },
+    );
+
+    test('empty exercise is refused', () async {
+      await toInSet();
+      call('recall_exercise_history', {'exercise': '  '});
+      await pump();
+      await pump();
+      expect(bridge.toolResults['c-recall_exercise_history']!['ok'], false);
+    });
+  });
+
   group('memory tools', () {
     Future<void> inSet() async {
       await toInSet();
@@ -617,6 +755,25 @@ void main() {
         expect(text, isNot(contains('像真人教练')), reason: '怎么说由教练自己定');
       },
     );
+
+    test(
+      'redoSet while paused resumes first, then goes back to ready',
+      () async {
+        await toInSet();
+        session.pause();
+        session.redoSet(reps: 1);
+        expect(machine.state, TrainingState.ready);
+        expect(bridge.observations.last.text, contains('不算一组'));
+      },
+    );
+
+    test('redoSet that cannot reach ready sends no contradictory note', () {
+      machine.go(TrainingState.closing);
+      final n = bridge.observations.length;
+      session.redoSet(reps: 1);
+      expect(machine.state, isNot(TrainingState.ready));
+      expect(bridge.observations.length, n);
+    });
 
     test('the rest reminder only speaks while resting', () async {
       session.restEnding(secondsLeft: 10, next: '第2组');
