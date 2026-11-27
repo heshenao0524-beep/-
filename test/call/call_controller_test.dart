@@ -158,6 +158,18 @@ void main() {
       });
     });
 
+    test('the wrap-up note lets her hang up without saying goodbye twice', () {
+      fakeAsync((a) {
+        final c = make(CallMode.userInitiated)..markConnected();
+        a.elapse(const Duration(minutes: 3, seconds: 1));
+        final text = bridge.observations.last.text;
+        // 真机：她已经道过别，静默计时到了又让她道了一次别，也没调 end_call。
+        expect(text, contains('end_call'));
+        expect(text, contains('已经是道别'));
+        expect(c.endReason, CallEndReason.silenceTimeout);
+      });
+    });
+
     test('the user speaking restarts the 3 minutes', () {
       fakeAsync((a) {
         final c = make(CallMode.userInitiated)..markConnected();

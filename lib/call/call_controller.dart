@@ -238,7 +238,10 @@ class CallController {
     _endAfterSpeech = true;
     bridge.sendObservation(
       '[观察] ${_reasonText(reason)}，这通电话要结束了\n'
-      '[需要回应] 该你开口了',
+      // 真机：她已经道过别（“一会儿见”），静默计时到了又让她开口，她又道了一次别，
+      // 而且没调 end_call。事实写清楚：已经道过别就只挂断，不再说。
+      '[需要回应] 要挂断了：你上一句已经是道别，就只调用 end_call，不用再说；'
+      '还没道别，说一句再调用 end_call',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 60,
