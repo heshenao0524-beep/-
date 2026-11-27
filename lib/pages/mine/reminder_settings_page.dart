@@ -74,7 +74,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error = '读取设置失败，显示的是默认值';
+        _error = '设置没读到，先给你显示默认值';
       });
     }
   }
@@ -92,7 +92,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       if (!mounted) return;
       setState(() {
         _s = before;
-        _error = '保存失败，请稍后再试';
+        _error = '这次没存上，再试一次';
       });
     }
   }
@@ -356,7 +356,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
         const SizedBox(width: 10),
         const Expanded(
           child: Text(
-            '系统通知权限没有开，App 不在前台时收不到提醒来电。',
+            '通知权限没开，App 不在前台时我的提醒来电你会收不到。',
             style: TextStyle(
               fontSize: 13,
               color: Color(0xFF7A4A00),

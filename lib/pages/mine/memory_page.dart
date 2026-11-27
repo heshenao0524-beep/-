@@ -70,7 +70,7 @@ class _MemoryPageState extends State<MemoryPage> {
       if (!_loading && _error == null) return;
       setState(() {
         _loading = false;
-        _error = '加载记忆失败，请稍后再试';
+        _error = '我这会儿没读到记忆，过一会儿再试';
       });
     }
   }
@@ -86,7 +86,7 @@ class _MemoryPageState extends State<MemoryPage> {
     } catch (_) {
       if (mounted) {
         setState(() => _enabled = !value);
-        Modal.of(context).msg('保存失败，请稍后再试');
+        Modal.of(context).msg('这次没存上，再试一次');
       }
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -98,7 +98,7 @@ class _MemoryPageState extends State<MemoryPage> {
       await _svc.removeEntry(e);
       await _reload();
     } catch (_) {
-      if (mounted) Modal.of(context).msg('删除失败，请稍后再试');
+      if (mounted) Modal.of(context).msg('这次没删掉，再试一次');
     }
   }
 
@@ -107,7 +107,7 @@ class _MemoryPageState extends State<MemoryPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('清除全部记忆'),
-        content: const Text('教练记住的偏好和身体状况会被删除，无法恢复。训练记录不受影响。'),
+        content: const Text('我记住的偏好和身体状况会被删掉，找不回来。训练记录不受影响。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -126,7 +126,7 @@ class _MemoryPageState extends State<MemoryPage> {
       await _svc.clear();
       await _reload();
     } catch (_) {
-      if (mounted) Modal.of(context).msg('清除失败，请稍后再试');
+      if (mounted) Modal.of(context).msg('这次没清掉，再试一次');
     }
   }
 

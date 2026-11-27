@@ -120,7 +120,7 @@ class _AppVersionPageState extends State<AppVersionPage> {
     }
     final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
     if (!launched && mounted) {
-      _toast('无法打开下载地址，请稍后重试');
+      _toast('下载地址没打开，你过一会儿再试');
     }
   }
 

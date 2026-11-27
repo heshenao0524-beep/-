@@ -105,7 +105,7 @@ class _DemoPageState extends State<DemoPage> {
                   ),
                   const Expanded(
                     child: Text(
-                      'AI 实时指导',
+                      'Lina 实时指导',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 18,
@@ -142,7 +142,7 @@ class _DemoPageState extends State<DemoPage> {
                   LimeButton(title: '看完了，摆放手机', onPressed: widget.onReady),
                   const SizedBox(height: 10),
                   const Text(
-                    '看完后点按钮，把手机摆好再开始',
+                    '看完点按钮，我们把手机摆好再开始',
                     key: ValueKey('demo-hint'),
                     style: TextStyle(
                       fontSize: 12,
@@ -174,7 +174,7 @@ class _DemoPageState extends State<DemoPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'AI 私教 · ${widget.coachName}',
+                widget.coachName,
                 style: const TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w800,
@@ -217,8 +217,8 @@ class _DemoPageState extends State<DemoPage> {
       content = Center(
         child: Text(
           _failed
-              ? '视频加载失败'
-              : (url == null || url.isEmpty ? '这个动作暂无演示视频' : '视频加载中…'),
+              ? '视频没加载出来'
+              : (url == null || url.isEmpty ? '这个动作我还没有演示视频' : '视频加载中…'),
           key: const ValueKey('demo-video-state'),
           style: const TextStyle(color: SessionColors.forestSoft),
         ),

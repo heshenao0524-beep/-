@@ -213,7 +213,7 @@ class _HomePageState extends State<HomePage> {
       logUiError('加载 AI 指导动作失败', error, stackTrace);
       if (mounted) {
         setState(() => _startingAi = false);
-        Modal.of(context).msg('加载动作失败，请稍后再试');
+        Modal.of(context).msg('动作没加载出来，再试一次');
       }
       return;
     }
@@ -222,7 +222,7 @@ class _HomePageState extends State<HomePage> {
     if (result.isEmpty) {
       final why = result.skipped.isEmpty
           ? '今天没有支持 AI 指导的动作'
-          : '今天的动作暂时都不能 AI 指导：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}';
+          : '今天的动作我暂时都指导不了：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}';
       Modal.of(context).msg(why);
       return;
     }
@@ -361,7 +361,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// 切到底部「AI教练」Tab。
+  /// 切到底部「Lina教练」Tab。
   void _openAiCoach() {
     FocusManager.instance.primaryFocus?.unfocus();
     AppTabs.index.value = AppTabs.coach;
@@ -731,7 +731,7 @@ class _CoachTip extends StatelessWidget {
                       ),
                       SizedBox(height: 5),
                       Text(
-                        '和教练聊聊，再决定训练强度',
+                        '先跟我聊聊，再定今天练多狠',
                         style: TextStyle(color: _hint, fontSize: 11),
                       ),
                     ],

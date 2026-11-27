@@ -62,7 +62,7 @@ class _LiNaMobileAppState extends State<LiNaMobileApp> {
           ?..hideCurrentSnackBar()
           ..showSnackBar(
             const SnackBar(
-              content: Text('登录已过期，请重新登录'),
+              content: Text('登录过期了，重新登录一下'),
               behavior: SnackBarBehavior.floating,
             ),
           );

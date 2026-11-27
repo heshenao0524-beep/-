@@ -192,12 +192,16 @@ void main() {
     expect(p, contains('还有30分钟'));
     expect(p, contains('提醒他别忘了今天的训练'), reason: '这通电话的目的');
     expect(p, contains('别一个个报动作'));
-    expect(p, contains('按“现在”的时段问好'));
-    expect(p, contains('待会见'));
+    expect(p, contains('按“现在”的时段来'));
+    expect(p, contains('别把事实一条条列完'));
+    expect(p, contains('真心惦记'));
+    expect(p, contains('重音落在他需要记住的那几个字上'));
     expect(p, contains('end_call'));
     expect(p, contains('说完等他回应'));
     // 真机实测：名字被单独拎出来、一字一顿地念。
-    expect(p, contains('顺口带出来'));
+    expect(p, contains('名字顺口带进句子里，不要单独念'));
+    // 示例台词会被模型原样念，结束语也不给现成的词。
+    expect(p, isNot(contains('待会见')));
   });
 
   test(
@@ -312,6 +316,8 @@ void main() {
       }
       expect(call, contains('【你的声音】'));
       expect(call, contains('括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写'));
+      expect(call, contains('声音里要有你此刻的心情'));
+      expect(call, contains('叫他名字像熟人随口一叫'));
       expect(chat, isNot(contains('【你的声音】')), reason: '文字聊天没有声音');
     },
   );

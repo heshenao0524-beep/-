@@ -141,7 +141,7 @@ class _CallPageState extends State<CallPage> {
       onPhase: _onPhase,
       onSafety: (t) {
         if (mounted) {
-          setState(() => _safetyNote = '听到你说不舒服，记得先停下休息，有需要就咨询医生。');
+          setState(() => _safetyNote = '听你说不舒服，先停下来歇一歇。要是一直不好，去看看医生。');
         }
       },
       onMissed: () => widget.onMissed?.call(),
@@ -186,7 +186,7 @@ class _CallPageState extends State<CallPage> {
       if (mounted) {
         setState(() {
           _phase = CallPhase.ended;
-          _failure = '电话没有打通，请检查网络后再试';
+          _failure = '电话没打通，你看看网络，我们再试一次';
         });
       }
     }
@@ -208,7 +208,7 @@ class _CallPageState extends State<CallPage> {
       _tick?.cancel();
       final c = _session?.controller;
       _applied = c?.applied ?? const [];
-      if (!_everConnected) _failure = '电话没有打通，请检查网络后再试';
+      if (!_everConnected) _failure = '电话没打通，你看看网络，我们再试一次';
     }
     setState(() => _phase = p);
     // 通话结束直接回到上一页，不停在结束页等用户点“完成”。
@@ -296,7 +296,7 @@ class _CallPageState extends State<CallPage> {
       CallPhase.connecting =>
         widget.mode == CallMode.reminder ? '来电中…' : '正在拨号…',
       CallPhase.active => _muted ? '你已静音，Lina 听不到你' : _clock(_elapsed),
-      CallPhase.ending => '通话即将结束…',
+      CallPhase.ending => '马上挂电话了…',
       CallPhase.ended => '通话已结束',
     };
   }
@@ -498,7 +498,7 @@ class _CallPageState extends State<CallPage> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Text(
-                  '这通电话里改了计划',
+                  '这通电话里，我们改了计划',
                   style: TextStyle(
                     color: Colors.white,
                     fontWeight: FontWeight.w700,
@@ -520,7 +520,7 @@ class _CallPageState extends State<CallPage> {
                   ),
                 const SizedBox(height: 4),
                 const Text(
-                  '详情已经发到 AI 教练的对话里',
+                  '详情我已经发到和 Lina 的对话里了',
                   style: TextStyle(color: Colors.white38, fontSize: 12),
                 ),
               ],

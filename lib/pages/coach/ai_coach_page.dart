@@ -22,6 +22,7 @@ import '../call/call_page.dart';
 import '../../voice/qwen_realtime_client.dart';
 import '../../voice/realtime/audio_sink.dart';
 import '../../voice/realtime/pcm_player_sink.dart';
+import '../../voice/realtime/qwen_realtime_bridge.dart';
 
 /// AI 教练：对话式入口，参考商用设计稿的 coach 页面，
 /// 配色与首页一致（深色 Hero + 薄荷绿点缀）。
@@ -62,11 +63,21 @@ class AiCoachPage extends StatefulWidget {
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
     onToolCall,
+    String? voice,
   })?
   clientFactory;
 
   /// 作为底部 Tab 内嵌时隐藏返回键（由 MainShell 负责切换）。
   final bool embedded;
+
+  /// 音色：和训练、电话用同一个配置（`LINA_COACH_VOICE`）。
+  /// 空或 `default` 表示不指定，返回 null，客户端就不会往会话里写 voice 字段；
+  /// 写一个空字符串过去，服务端会当成无效音色。
+  @visibleForTesting
+  static String? clientVoice(String configured) {
+    final v = configured.trim();
+    return v.isEmpty || v == 'default' ? null : v;
+  }
 
   @override
   State<AiCoachPage> createState() => _AiCoachPageState();
@@ -228,41 +239,84 @@ class _AiCoachPageState extends State<AiCoachPage> {
     return _memorySvc = svc;
   }
 
-  /// 第一次发送时才建立：先读档案和记忆，拼好提示词，再连千问。
-  /// 档案或记忆读取失败只是少一部分信息，聊天照常。
-  Future<QwenRealtimeClient> _getClient() {
-    return _clientFuture ??= () async {
-      UserProfile profile = const UserProfile();
-      try {
-        String? fallback;
-        try {
-          fallback = AppSessionScope.of(context).name;
-        } catch (_) {}
-        profile = await (widget.profileLoader ?? ProfileLoader()).load(
-          fallbackNickname: fallback,
-        );
-      } catch (_) {}
-      MemorySnapshot memory = const MemorySnapshot(firstTimeUser: false);
-      try {
-        memory = await _mem.snapshot();
-      } catch (_) {}
+  /// 建立客户端时记下的“外部记忆指纹”，见 [_memoryMark]。
+  Object? _builtMemoryMark;
 
-      final prompt = buildChatPrompt(profile: profile, memory: memory);
-      final factory = widget.clientFactory;
-      final client = factory != null
-          ? factory(
-              instructions: prompt,
-              tools: _chatTools,
-              onToolCall: _onToolCall,
-            )
-          : QwenRealtimeClient(
-              instructions: prompt,
-              tools: _chatTools,
-              onToolCall: _onToolCall,
-            );
-      _clientInstance = client;
-      return client;
-    }();
+  /// 记忆里不是这个对话自己写的那部分的指纹：训练、通话写的摘要和每组历史，
+  /// 在记忆页里删改的条目，记忆开关。
+  /// 对话页在 IndexedStack 里不销毁，提示词里的记忆只在建客户端时读一次，
+  /// 训练结束后回到这里，教练会不知道刚练完的事。每次发送前比一下指纹，
+  /// 变了才重建；没变就沿用，不丢当前对话的上下文。读不到时返回 null，当作没变。
+  Future<Object?> _memoryMark() async {
+    try {
+      final m = await _mem.raw();
+      return Object.hashAll([
+        m.enabled,
+        ...m.preferences.map((n) => n.text),
+        ...m.bodyStatus.map((n) => n.text),
+        ...m.summaries.map((s) => '${s.at.microsecondsSinceEpoch}${s.text}'),
+        ...m.history.map(
+          (h) =>
+              '${h.date.microsecondsSinceEpoch}${h.exerciseCode}${h.setIndex}',
+        ),
+      ]);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 取客户端。没有就新建：先读档案和记忆，拼好提示词，再连千问。
+  /// 已有的客户端，如果记忆在外面被改过（训练、通话写了新摘要），丢掉重建，
+  /// 让教练带着最新的记忆说话。档案或记忆读取失败只是少一部分信息，聊天照常。
+  Future<QwenRealtimeClient> _getClient() async {
+    if (_clientFuture != null) {
+      final now = await _memoryMark();
+      final built = _builtMemoryMark;
+      if (now != null && built != null && now != built) {
+        linaLog('chat', '记忆在对话外被更新，重建会话');
+        _dropClient();
+      }
+    }
+    return _clientFuture ??= _buildClient();
+  }
+
+  Future<QwenRealtimeClient> _buildClient() async {
+    // context 只能在第一个 await 之前用，所以先取名字再读别的。
+    String? fallback;
+    try {
+      fallback = AppSessionScope.of(context).name;
+    } catch (_) {}
+    // 先记指纹再读快照：读的过程中又变了，下一次发送会再重建，不会漏。
+    _builtMemoryMark = await _memoryMark();
+    UserProfile profile = const UserProfile();
+    try {
+      profile = await (widget.profileLoader ?? ProfileLoader()).load(
+        fallbackNickname: fallback,
+      );
+    } catch (_) {}
+    MemorySnapshot memory = const MemorySnapshot(firstTimeUser: false);
+    try {
+      memory = await _mem.snapshot();
+    } catch (_) {}
+
+    final prompt = buildChatPrompt(profile: profile, memory: memory);
+    final voice = AiCoachPage.clientVoice(QwenRealtimeBridge.coachVoiceDefault);
+    final factory = widget.clientFactory;
+    final client = factory != null
+        ? factory(
+            instructions: prompt,
+            tools: _chatTools,
+            onToolCall: _onToolCall,
+            voice: voice,
+          )
+        : QwenRealtimeClient(
+            instructions: prompt,
+            tools: _chatTools,
+            onToolCall: _onToolCall,
+            voice: voice,
+          );
+    _clientInstance = client;
+    return client;
   }
 
   /// 丢掉当前客户端，下一次发送会新建会话（重新读档案和记忆）。
@@ -316,6 +370,9 @@ class _AiCoachPageState extends State<AiCoachPage> {
       default:
         return {'ok': false, 'reason': '不支持这个操作'};
     }
+    // 这条是对话自己写的，模型已经在上下文里知道了：更新指纹，
+    // 不然下一次发送会误判成“外部改动”而重建会话、丢掉上下文。
+    _builtMemoryMark = await _memoryMark();
     return {'ok': true};
   }
 
@@ -331,14 +388,14 @@ class _AiCoachPageState extends State<AiCoachPage> {
       final applied = await _plan.editor.apply(c);
       if (!applied.ok) {
         linaLog('chat', '改时间保存失败：${applied.reason}');
-        return {'ok': false, 'reason': applied.reason ?? '保存失败'};
+        return {'ok': false, 'reason': applied.reason ?? '没存上'};
       }
       linaLog('chat', '已改时间：${c.summary}');
       ScheduleChanges.notify();
       return {'ok': true, 'summary': c.summary, 'note': '已经改好，提醒来电也按新时间'};
     } catch (e) {
       linaLog('chat', '改时间出错：$e');
-      return {'ok': false, 'reason': '保存失败，请稍后在计划页修改'};
+      return {'ok': false, 'reason': '这次没存上，你到计划页自己改一下'};
     }
   }
 
@@ -359,7 +416,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
         '长期改时间：${c.summary}${applied.ok ? '' : '，失败：${applied.reason}'}',
       );
       ScheduleChanges.notify();
-      if (!applied.ok) return {'ok': false, 'reason': applied.reason ?? '保存失败'};
+      if (!applied.ok) return {'ok': false, 'reason': applied.reason ?? '没存上'};
       return {
         'ok': true,
         'summary': c.summary,
@@ -367,7 +424,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       };
     } catch (e) {
       linaLog('chat', '长期改时间出错：$e');
-      return {'ok': false, 'reason': '保存失败，请稍后在计划页修改'};
+      return {'ok': false, 'reason': '这次没存上，你到计划页自己改一下'};
     }
   }
 
@@ -403,7 +460,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
         _messages.add(
           _ChatMessage(
             role: _ChatRole.system,
-            text: '没有连上教练，这条消息没有发出去',
+            text: '我这边没连上，这条没发出去，你再发一次',
             retryText: text,
           ),
         );
@@ -427,7 +484,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       granted = (await Permission.microphone.request()).isGranted;
     }
     if (!granted) {
-      _showComingSoon('需要麦克风权限才能语音提问');
+      _showComingSoon('要用语音问我，得先允许麦克风');
       return;
     }
 
@@ -445,7 +502,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       _micSub = stream.listen(_pcm.add);
       if (mounted) setState(() => _recording = true);
     } catch (error) {
-      _showComingSoon('开麦失败：$error');
+      _showComingSoon('麦克风没打开：$error');
     }
   }
 
@@ -497,7 +554,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
         _messages.add(
           const _ChatMessage(
             role: _ChatRole.system,
-            text: '语音没有发出去，可以再录一次或直接打字',
+            text: '这段语音我没收到，再说一次，或者直接打字',
           ),
         );
       });
@@ -592,7 +649,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
                 ),
               const Expanded(
                 child: Text(
-                  'AI 教练',
+                  'Lina',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white,
@@ -610,7 +667,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
               _HeroIconButton(
                 icon: Icons.history_rounded,
                 tooltip: '历史对话',
-                onTap: () => _showComingSoon('历史对话即将上线'),
+                onTap: () => _showComingSoon('历史对话还在做，过阵子就有'),
               ),
             ],
           ),
@@ -731,7 +788,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
                   onSubmitted: (_) => _send(),
                   style: const TextStyle(fontSize: 13, color: _ink),
                   decoration: InputDecoration(
-                    hintText: '和教练说点什么…',
+                    hintText: '和 Lina 说点什么…',
                     hintStyle: const TextStyle(color: _hint, fontSize: 13),
                     filled: true,
                     fillColor: const Color(0xFFF4F7FB),
@@ -1049,7 +1106,7 @@ class _TypingBubble extends StatelessWidget {
                 ),
                 SizedBox(width: 8),
                 Text(
-                  '教练正在思考…',
+                  'Lina 正在想…',
                   style: TextStyle(
                     color: _AiCoachPageState._hint,
                     fontSize: 11,

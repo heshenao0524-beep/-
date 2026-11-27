@@ -634,7 +634,7 @@ void main() {
                 if (!sawSecondRep && find.text('2 次').evaluate().isNotEmpty) {
                   sawSecondRep = true;
                   expect(find.textContaining('• 左腕保持中立'), findsNothing);
-                  expect(find.textContaining('腕部识别不可用'), findsOneWidget);
+                  expect(find.textContaining('腕部我看不清'), findsOneWidget);
                 }
               },
             );
@@ -1230,7 +1230,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 20));
         }
         expect(find.text('0 次'), findsOneWidget);
-        expect(find.textContaining('请先坐正'), findsOneWidget);
+        expect(find.textContaining('先坐正'), findsOneWidget);
         expect(find.text('查看全部'), findsNothing);
         await stop(tester);
         expect(find.text('查看全部'), findsNothing);

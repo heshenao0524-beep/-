@@ -467,4 +467,39 @@ void main() {
       expect(text, isNot(contains('塌腕')));
     });
   });
+
+  group('the set number the coach is told follows setIndex', () {
+    // 页面进入下一组时把 setIndex 同步过来（见 session_page 的 _onCounterStarted）。
+    // 编排器自己不数组数，所以观察里的“第N组”只能跟着它走。
+    test('a peak says the set the page last reported', () {
+      o.setIndex = 2;
+      o.onPerception(peak(1));
+      expect(bridge.sent.single.text, contains('第2组 第1/12次'));
+      expect(bridge.sent.single.text, isNot(contains('第1组')));
+    });
+
+    test('the set end wrap-up says the same set', () {
+      o.setIndex = 3;
+      o.onPerception(peak(12));
+      bridge.sent.clear();
+      o.endSet();
+      expect(bridge.sent.single.text, contains('第3组结束'));
+    });
+
+    test('starting the next set keeps the number the page gave', () {
+      o.setIndex = 2;
+      o.startSet(targetReps: 10);
+      o.onPerception(peak(1));
+      expect(o.setIndex, 2, reason: 'startSet 不该把组号清回 1');
+      expect(bridge.sent.single.text, contains('第2组 第1/10次'));
+    });
+
+    test('a change mid-session shows from the next observation on', () {
+      o.onPerception(peak(1));
+      expect(bridge.sent.last.text, contains('第1组 第1/12次'));
+      o.setIndex = 2;
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.text, contains('第2组 第2/12次'));
+    });
+  });
 }

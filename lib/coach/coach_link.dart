@@ -20,10 +20,10 @@ extension CoachLinkText on CoachLink {
   /// 给用户看的短文案。idle 不显示。
   String? get label => switch (this) {
     CoachLink.idle => null,
-    CoachLink.connecting => '教练连接中…',
-    CoachLink.ready => '教练在线',
-    CoachLink.reconnecting => '网络较差，教练重连中，计数继续',
-    CoachLink.unavailable => '教练不可用，计数和纠错继续',
+    CoachLink.connecting => 'Lina 连接中…',
+    CoachLink.ready => 'Lina 在线',
+    CoachLink.reconnecting => '网络不太好，我在重连，计数不受影响',
+    CoachLink.unavailable => 'Lina 不在线，计数和纠错照常',
   };
 
   bool get isWarning =>

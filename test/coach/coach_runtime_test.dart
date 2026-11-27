@@ -305,9 +305,9 @@ void main() {
   );
 
   test('link labels shown on the page match the states', () {
-    expect(CoachLink.connecting.label, '教练连接中…');
-    expect(CoachLink.ready.label, '教练在线');
-    expect(CoachLink.unavailable.label, contains('计数和纠错继续'));
+    expect(CoachLink.connecting.label, 'Lina 连接中…');
+    expect(CoachLink.ready.label, 'Lina 在线');
+    expect(CoachLink.unavailable.label, contains('计数和纠错照常'));
   });
 
   group('several exercises in one session', () {

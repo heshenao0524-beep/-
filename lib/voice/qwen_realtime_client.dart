@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../coach/persona_prompts.dart' show linaFallbackInstructions;
 import 'realtime/realtime_transport.dart';
 
 /// 千问实时语音（qwen-audio-realtime）WebSocket 客户端。
@@ -78,9 +79,7 @@ class QwenRealtimeClient {
   BytesBuilder _audio = BytesBuilder();
   bool _disposed = false;
 
-  static const _instructions =
-      '你是聆悦健身的 AI 教练。回答简洁、专业，先给结论，'
-      '再给 1 到 3 条可执行建议，不要编造用户数据。';
+  static const _instructions = linaFallbackInstructions;
 
   Future<void> _ensureConnected() async {
     if (_disposed) throw StateError('QwenRealtimeClient 已释放');

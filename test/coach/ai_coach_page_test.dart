@@ -120,6 +120,7 @@ void main() {
   /// 设了它，客户端每次建连都走它（用来模拟没网、服务端报错、第二次才成功）。
   Future<RealtimeTransport> Function()? transportBuilder;
   String? capturedInstructions;
+  String? capturedVoice;
   List<Map<String, Object?>>? capturedTools;
   Future<Map<String, Object?>> Function(String, Map<String, Object?>)?
   toolHandler;
@@ -138,6 +139,7 @@ void main() {
     transportBuilder = null;
     clientsBuilt = 0;
     capturedInstructions = null;
+    capturedVoice = null;
     capturedTools = null;
     toolHandler = null;
     schedules = FakeSchedule([]);
@@ -165,15 +167,22 @@ void main() {
           planEditor: PlanEditor(api: schedules, now: () => now),
           voiceSink: sink,
           clientFactory:
-              ({required instructions, required tools, required onToolCall}) {
+              ({
+                required instructions,
+                required tools,
+                required onToolCall,
+                voice,
+              }) {
                 clientsBuilt++;
                 capturedInstructions = instructions;
+                capturedVoice = voice;
                 capturedTools = tools;
                 toolHandler = onToolCall;
                 return QwenRealtimeClient(
                   instructions: instructions,
                   tools: tools,
                   onToolCall: onToolCall,
+                  voice: voice,
                   transportFactory: () =>
                       transportBuilder?.call() ?? Future.value(transport),
                 );
@@ -252,6 +261,80 @@ void main() {
       expect(reminder, contains('不提“系统”“日志”“工具”'));
     },
   );
+
+  group('the chat coach uses the same voice setting as training and calls', () {
+    test('an empty or default setting means no voice is specified', () {
+      expect(AiCoachPage.clientVoice(''), isNull);
+      expect(AiCoachPage.clientVoice('  '), isNull);
+      expect(AiCoachPage.clientVoice('default'), isNull);
+      expect(AiCoachPage.clientVoice('longanlingxin'), 'longanlingxin');
+    });
+
+    testWidgets('with nothing configured the session carries no voice field', (
+      t,
+    ) async {
+      await open(t);
+      await send(t, '你好');
+      expect(capturedVoice, isNull);
+      final update = transport.sent.firstWhere(
+        (e) => e['type'] == 'session.update',
+      );
+      expect((update['session'] as Map).containsKey('voice'), isFalse);
+    });
+  });
+
+  group('the chat coach picks up memory written outside the conversation', () {
+    testWidgets('a summary written after training reaches the next message', (
+      t,
+    ) async {
+      await open(t);
+      await send(t, '你好');
+      expect(clientsBuilt, 1);
+      expect(capturedInstructions, isNot(contains('蝴蝶机夹胸做了3组')));
+
+      // 训练结束写入摘要；对话页在 Tab 里一直没销毁。
+      await t.runAsync(
+        () => memory.addSummary('蝴蝶机夹胸做了3组', MemorySource.training),
+      );
+      await send(t, '我刚练完');
+
+      expect(clientsBuilt, 2, reason: '外部写了新记忆，下一条消息前要重新读');
+      expect(capturedInstructions, contains('蝴蝶机夹胸做了3组'));
+    });
+
+    testWidgets('without outside changes the session and its context stay', (
+      t,
+    ) async {
+      await open(t);
+      await send(t, '你好');
+      await send(t, '再问一句');
+      expect(clientsBuilt, 1, reason: '不能每条消息都重连');
+    });
+
+    testWidgets('what the coach saved itself does not trigger a rebuild', (
+      t,
+    ) async {
+      await open(t);
+      await send(t, '你好');
+      final r = await t.runAsync(
+        () => toolHandler!('save_preference', {'text': '组中少说点'}),
+      );
+      expect(r!['ok'], isTrue);
+      await send(t, '好的');
+      expect(clientsBuilt, 1, reason: '这条是对话里自己写的，模型已经知道，重建会丢上下文');
+    });
+
+    testWidgets('switching memory off outside also rebuilds', (t) async {
+      await memory.addPreference('组中少说点');
+      await open(t);
+      await send(t, '你好');
+      expect(capturedInstructions, contains('组中少说点'));
+      await t.runAsync(() => memory.setEnabled(false));
+      await send(t, '在吗');
+      expect(clientsBuilt, 2);
+      expect(capturedInstructions, isNot(contains('组中少说点')));
+    });
+  });
 
   testWidgets(
     'the first message builds the client with memory and the save tools',
@@ -500,11 +583,11 @@ void main() {
         AppliedChange(
           change: change('今天的训练：19:00 → 20:30'),
           ok: false,
-          reason: '保存失败，请稍后在计划页修改',
+          reason: '这次没存上，你到计划页自己改一下',
         ),
       ], callId: 'c1');
       await openWith(t, inbox: inbox);
-      expect(find.textContaining('没有成功'), findsOneWidget);
+      expect(find.text('刚才电话里说的修改没改成，你到计划页自己改一下'), findsOneWidget);
       expect(find.textContaining('没改成：'), findsOneWidget);
     });
 
@@ -549,7 +632,12 @@ void main() {
             inbox: ChatInbox(store: kv, userId: 'u1'),
             profileLoader: _ThrowingProfile(),
             clientFactory:
-                ({required instructions, required tools, required onToolCall}) {
+                ({
+                  required instructions,
+                  required tools,
+                  required onToolCall,
+                  voice,
+                }) {
                   capturedInstructions = instructions;
                   return QwenRealtimeClient(
                     instructions: instructions,
@@ -683,7 +771,7 @@ void main() {
     'when the model cannot be reached, the app never answers as the coach',
     () {
       const question = '今天有点累，训练怎么调整？';
-      const notice = '没有连上教练，这条消息没有发出去';
+      const notice = '我这边没连上，这条没发出去，你再发一次';
       final localAdvice = ['组数减半', '3×12', '我在。', '按首页的排期'];
 
       Future<void> settle(WidgetTester t) async {

@@ -182,9 +182,8 @@ void main() {
   test('a reminder call tells Lina to remind him about the training', () async {
     final s = await start(CallMode.reminder, trainingTime: '19:00');
     expect(bridge.observations.single.text, contains('提醒来电'));
-    expect(bridge.observations.single.text, contains('一次说完'));
-    expect(bridge.observations.single.text, contains('要让他知道'));
-    expect(bridge.observations.single.text, contains('停下来等他'));
+    expect(bridge.observations.single.text, contains('让他知道上面的安排'));
+    expect(bridge.observations.single.text, contains('不调用工具'));
     // 只给事实和要做到的事，不再规定一步步怎么说。
     expect(bridge.observations.single.text, isNot(contains('叫他名字')));
     expect(bridge.prompt, contains('19:00'));

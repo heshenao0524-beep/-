@@ -176,7 +176,7 @@ class ForcedReviewPage extends StatelessWidget {
               const SizedBox(height: 4),
               Text(
                 // errorReps 是这个错误在本组出现过的所有次数，不一定连续。
-                '本组$error出现 ${errorReps.length} 次，训练已暂停。',
+                '这一组$error出现了 ${errorReps.length} 次，我先让你停一下。',
                 key: const ValueKey('forced-reason'),
                 style: const TextStyle(fontSize: 13, color: SessionColors.warn),
               ),

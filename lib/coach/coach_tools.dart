@@ -41,7 +41,7 @@ const trainingTools = <ToolDef>[
     parameters: {
       'type': 'object',
       'properties': {
-        'error': {'type': 'string', 'description': '错误名称，用观察里的说法'},
+        'error': {'type': 'string', 'description': '错误名称，用现场情况里的说法'},
       },
       'required': ['error'],
     },

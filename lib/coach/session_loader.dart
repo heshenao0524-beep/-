@@ -65,7 +65,10 @@ class SessionLoader {
       return (entry: null, skipped: null); // 不是 AI 动作：不算被跳过，本来就不在范围
     }
     if (item.targetType == 'duration') {
-      return (entry: null, skipped: SkippedExercise(name, '计时类动作暂不支持 AI 实时指导'));
+      return (
+        entry: null,
+        skipped: SkippedExercise(name, '计时类动作 Lina 暂时还不能实时指导'),
+      );
     }
     Exercise? exercise;
     try {

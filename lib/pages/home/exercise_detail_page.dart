@@ -4,6 +4,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../api/business/exercise_api.dart';
 import '../../api/system/dict/dict_service.dart';
+import '../../app/app_session.dart';
 import '../../app/app_tabs.dart';
 import '../../app/home_refresh.dart';
 import '../../app/modal.dart';
@@ -372,9 +373,20 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
         builder: (_) => SessionPage(
           exercises: [_plannedExercise(exercise)],
           exerciseModels: [exercise],
+          nickname: _nickname(),
         ),
       ),
     );
+  }
+
+  /// 昵称交给训练页，开场才叫得出名字；取不到（没登录、测试里没有会话）就不传。
+  String? _nickname() {
+    try {
+      final name = AppSessionScope.of(context).name.trim();
+      return name.isEmpty ? null : name;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 这个动作在今天计划里的组数、次数和要领。缺的字段用默认值，不编造。

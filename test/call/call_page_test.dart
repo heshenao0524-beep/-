@@ -361,7 +361,7 @@ void main() {
     bridge.failConnect = true;
     await open(t);
     await settle(t);
-    expect(find.text('电话没有打通，请检查网络后再试'), findsOneWidget);
+    expect(find.text('电话没打通，你看看网络，我们再试一次'), findsOneWidget);
     expect(find.text('完成'), findsNothing);
     expect(await inbox.all(), isEmpty);
     await t.binding.handlePopRoute();

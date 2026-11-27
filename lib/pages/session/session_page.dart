@@ -220,7 +220,9 @@ class _SessionPageState extends State<SessionPage> {
         // 演示页静音：状态回到 noSession，监听模式 muted。
         m.tryGo(TrainingState.noSession);
       case SessionStage.inSet:
-        break; // 由训练页启动一组
+        // 由训练页启动一组。上一组结束后状态机停在 review，进入下一组要回到 ready，
+        // 否则“看到你了”“开始”的回复都被当成休息中而不开口（第二组教练不说话）。
+        if (m.state == TrainingState.review) m.tryGo(TrainingState.ready);
       case SessionStage.forcedReview:
       case SessionStage.rest:
         // 复盘类页面：不主动开口，只听意图。
@@ -834,6 +836,8 @@ class _SessionPageState extends State<SessionPage> {
   }
 
   void _onCounterStarted() {
+    // 教练观察里的组号：之前一直是第 1 组。
+    _coach?.session.orchestrator.setIndex = _flow.setIndex;
     if (!mounted || _setStarted) return;
     setState(() => _setStarted = true);
   }

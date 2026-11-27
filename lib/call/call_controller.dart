@@ -237,7 +237,8 @@ class CallController {
     _setPhase(CallPhase.ending);
     _endAfterSpeech = true;
     bridge.sendObservation(
-      '[观察] ${_reasonText(reason)}，这通电话要结束了\n[需要回应] 该你开口了',
+      '[观察] ${_reasonText(reason)}，这通电话要结束了\n'
+      '[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 60,
@@ -248,7 +249,8 @@ class CallController {
   }
 
   String _reasonText(CallEndReason r) => switch (r) {
-    CallEndReason.silenceTimeout => '他一直没有说话',
+    // 他说过话、后来静下来，和一直没开口，是两回事，写成事实。
+    CallEndReason.silenceTimeout => _userSpoke ? '你上一句话之后他没有再出声' : '他一直没有说话',
     CallEndReason.durationLimit => '这通提醒电话时间到了',
     CallEndReason.coachEnded => '他表示知道了',
     _ => '通话要结束了',

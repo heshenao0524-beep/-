@@ -216,7 +216,7 @@ void main() {
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
       expect(obs.text, contains('蝴蝶机夹胸'));
-      expect(obs.text, contains('打招呼'));
+      expect(obs.text, endsWith('[需要回应] 该你开口了'));
       expect(orchestrator.targetReps, 12);
       await s.dispose();
     });
@@ -500,13 +500,11 @@ void main() {
   });
 
   test(
-    'a leak makes the coach hear a quiet reminder, without asking him to speak',
+    'a leak adds nothing to the conversation: no reminder carrying marks',
     () async {
       bridge.controller.add(const LeakDetected('marker', 'r1'));
       await pump();
-      final obs = bridge.observations.single;
-      expect(obs.respond, isFalse);
-      expect(obs.text, contains('不要念出来'));
+      expect(bridge.observations, isEmpty);
     },
   );
 
@@ -530,7 +528,7 @@ void main() {
       expect(bridge.observations.last.respond, isTrue);
     });
 
-    test('seeing him during the opening waits until the opening is done', () {
+    test('seeing him during the opening does not add a second line', () {
       machine = TrainingStateMachine();
       orchestrator = Orchestrator(bridge: bridge, machine: machine);
       session = CoachSession(
@@ -550,8 +548,33 @@ void main() {
       expect(bridge.observations.length, before, reason: '开场白还在说，不插话');
       bridge.controller.add(const CoachAudioEnd('opening'));
       return pump().then((_) {
-        expect(told('看到他了'), 1, reason: '开场说完再说');
+        expect(told('看到他了'), 0, reason: '开场里已经让他准备好了告诉你，不再为认出人多说一句');
       });
+    });
+
+    test('in the rest between sets seeing him is not worth a turn', () {
+      // 休息页（review）教练保持安静；认出人的那一句只属于“准备开始”的 ready。
+      session.startSet(targetReps: 12);
+      session.beginSetNow();
+      machine.go(TrainingState.setEnd);
+      machine.go(TrainingState.review);
+      final before = bridge.observations.length;
+      session.personSeen();
+      expect(bridge.observations.length, before);
+    });
+
+    test('the next set goes back to ready, and then seeing him speaks', () {
+      // 页面进入下一组时把 review 拉回 ready（session_page 的 _applyVoiceBoundary）。
+      // 回不到 ready，第二组教练认出人也不开口。
+      session.startSet(targetReps: 12);
+      session.beginSetNow();
+      machine.go(TrainingState.setEnd);
+      machine.go(TrainingState.review);
+      expect(machine.tryGo(TrainingState.ready), isTrue);
+      session.personSeen();
+      expect(told('看到他了'), 1);
+      expect(bridge.observations.last.respond, isTrue);
+      expect(bridge.observations.last.priority, ObservationPriority.high);
     });
 
     test('he can say start before the camera has found him', () async {

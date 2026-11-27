@@ -66,7 +66,7 @@ class _MinePageState extends State<MinePage> {
                       _SettingEntry(
                         icon: Icons.person_outline_rounded,
                         title: '用户偏好',
-                        subtitle: '查看您的历史问卷记录',
+                        subtitle: '查看你的历史问卷记录',
                         onTap: () => _openPreferencesOrLogin(context, session),
                       ),
                       _SettingEntry(
@@ -78,14 +78,14 @@ class _MinePageState extends State<MinePage> {
                       _SettingEntry(
                         icon: Icons.bar_chart_rounded,
                         title: '训练档案',
-                        subtitle: '记录您的每一次训练信息',
+                        subtitle: '记录你的每一次训练信息',
                         onTap: () =>
                             _openTrainingRecordsOrLogin(context, session),
                       ),
                       _SettingEntry(
                         icon: Icons.bar_chart_rounded,
                         title: '训练计划',
-                        subtitle: '您安排的每一次训练计划',
+                        subtitle: '你安排的每一次训练计划',
                         onTap: () => _openTrainingPlan(context, session),
                       ),
                     ],
@@ -221,7 +221,7 @@ class _MinePageState extends State<MinePage> {
     _push(context, const TrainingRecordsPage());
   }
 
-  /// 训练计划：您安排的训练计划页面。
+  /// 训练计划：你安排的训练计划页面。
   void _openTrainingPlan(BuildContext context, AppSession session) {
     if (!session.isLoggedIn) {
       _gotoLogin(context);

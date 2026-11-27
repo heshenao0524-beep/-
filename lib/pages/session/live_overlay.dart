@@ -217,10 +217,10 @@ class LiveOverlay extends StatelessWidget {
 
   Widget _linkChip() {
     final label = switch (link) {
-      CoachLink.ready => 'AI 正在识别',
-      CoachLink.connecting => '教练连接中…',
+      CoachLink.ready => 'Lina 正在看',
+      CoachLink.connecting => 'Lina 连接中…',
       CoachLink.reconnecting => '网络较差，重连中',
-      CoachLink.unavailable => '教练不可用',
+      CoachLink.unavailable => 'Lina 不在线',
       CoachLink.idle => '',
     };
     if (label.isEmpty) return const SizedBox.shrink();
@@ -317,8 +317,8 @@ class LiveOverlay extends StatelessWidget {
                   Text(
                     // 没连上时不能说「正在指导」，连接状态由旁边的标签说。
                     muted
-                        ? 'AI 私教 · 已静音'
-                        : (link == CoachLink.ready ? 'AI 私教 · 正在指导' : 'AI 私教'),
+                        ? 'Lina · 已静音'
+                        : (link == CoachLink.ready ? 'Lina · 正在指导' : 'Lina'),
                     key: const ValueKey('live-coach-title'),
                     style: const TextStyle(
                       color: Colors.white,
@@ -375,7 +375,7 @@ class LiveOverlay extends StatelessWidget {
           children: [
             _round(
               muted ? Icons.volume_off : Icons.volume_up,
-              muted ? '取消静音' : '静音教练',
+              muted ? '取消静音' : '静音 Lina',
               onToggleMute,
               key: const ValueKey('live-mute'),
             ),

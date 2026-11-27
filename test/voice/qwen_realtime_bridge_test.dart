@@ -1371,4 +1371,220 @@ void main() {
       await b.close();
     });
   });
+
+  group('observations in the session history carry no markers', () {
+    // 取出写进会话历史的那条用户消息的文本。
+    List<String> historyTexts(FakeTransport t) => [
+      for (final e in t.sent)
+        if (e['type'] == 'conversation.item.create' &&
+            (e['item'] as Map)['type'] == 'message')
+          (((e['item'] as Map)['content'] as List).first as Map)['text']
+              as String,
+    ];
+
+    test('the observation marker is removed from the history text', () {
+      bridge.sendObservation('[观察] 第7次，节奏稳', respond: false);
+      final texts = historyTexts(transport);
+      expect(texts, hasLength(1));
+      expect(texts.single, '第7次，节奏稳');
+      expect(texts.single, isNot(contains('[观察]')));
+    });
+
+    test('the respond marker becomes a plain "your turn" lead-in', () {
+      bridge.sendObservation('[需要回应] 他说：开始吧', respond: true);
+      final texts = historyTexts(transport);
+      expect(texts.single, '你的回合：他说：开始吧');
+      expect(texts.single, isNot(contains('[需要回应]')));
+      expect(texts.single, isNot(contains('[')));
+    });
+
+    test('both markers in one text are handled', () {
+      bridge.sendObservation('[观察] 他停了\n[需要回应] 该你开口了', respond: false);
+      final text = historyTexts(transport).single;
+      expect(text, isNot(contains('[观察]')));
+      expect(text, isNot(contains('[需要回应]')));
+      expect(text, contains('你的回合：该你开口了'));
+    });
+  });
+
+  group('training: a leaked reply to him is redone, counting is not', () {
+    const leakText = '[观察] 他刚说';
+
+    // 让当前这条回复开口就念出系统标记，然后服务端把它报成已取消。
+    Future<void> leakAndCancel() async {
+      transport.push({
+        'type': 'response.created',
+        'response': {'id': 'r'},
+      });
+      transport.push({
+        'type': 'response.audio_transcript.delta',
+        'delta': leakText,
+      });
+      await pump();
+    }
+
+    Future<void> cancelledDone() async {
+      transport.push({
+        'type': 'response.done',
+        'response': {'status': 'cancelled'},
+      });
+      await pump();
+    }
+
+    test('a high priority reply is redone once its cancel has ended', () async {
+      bridge.sendObservation(
+        '[需要回应] 他说：开始吧',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.count('response.create'), 1);
+      await leakAndCancel();
+      expect(events.whereType<LeakDetected>(), hasLength(1));
+      expect(
+        transport.count('response.create'),
+        1,
+        reason: '取消的这条还没结束，不能马上再要一条',
+      );
+      await cancelledDone();
+      expect(transport.count('response.create'), 2, reason: '他的话没人回，补一条');
+    });
+
+    test(
+      'the redo keeps the length cap of the reply that was caught',
+      () async {
+        bridge.sendObservation(
+          '[需要回应] 休息快结束了',
+          respond: true,
+          priority: ObservationPriority.high,
+          maxOutputTokens: 40,
+        );
+        await leakAndCancel();
+        await cancelledDone();
+        final creates = transport.sent
+            .where((m) => m['type'] == 'response.create')
+            .toList();
+        expect(creates, hasLength(2));
+        expect(creates.last['response'], {'max_output_tokens': 40});
+      },
+    );
+
+    test('a safety reply that leaked is redone as a safety reply', () async {
+      bridge.sendObservation(
+        '[需要回应] 他说疼',
+        respond: true,
+        priority: ObservationPriority.safety,
+      );
+      await leakAndCancel();
+      await cancelledDone();
+      expect(transport.count('response.create'), 2);
+      // 补发的还是安全回复：静音时也要让他听到。
+      bridge.setOutputMuted(true);
+      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink.written, 1);
+    });
+
+    test('a counting turn waits while the redo is pending', () async {
+      bridge.sendObservation(
+        '[需要回应] 他说：开始吧',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      await leakAndCancel();
+      // 取消的那条还没结束，补发在等：这时来的报数只进上下文，不再 create。
+      bridge.sendObservation('[观察] 第7次', respond: true);
+      expect(transport.count('response.create'), 1);
+      await cancelledDone();
+      expect(transport.count('response.create'), 2, reason: '只有补发的那一条');
+    });
+
+    test('a normal priority rep that leaked is not redone', () async {
+      bridge.sendObservation('[观察] 第7次', respond: true);
+      expect(transport.count('response.create'), 1);
+      await leakAndCancel();
+      await cancelledDone();
+      expect(events.whereType<LeakDetected>(), hasLength(1));
+      expect(transport.count('response.create'), 1, reason: '报数过期就过期，不补');
+    });
+
+    test('the same user turn gets at most one redo', () async {
+      bridge.sendObservation(
+        '[需要回应] 他说：开始吧',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      await leakAndCancel();
+      await cancelledDone();
+      expect(transport.count('response.create'), 2);
+
+      // 补的这条又泄露：同一句话不再补第二次。
+      await leakAndCancel();
+      await cancelledDone();
+      expect(events.whereType<LeakDetected>(), hasLength(2));
+      expect(transport.count('response.create'), 2);
+    });
+
+    test('a new user transcript allows another redo', () async {
+      bridge.sendObservation(
+        '[需要回应] 他说：开始吧',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      await leakAndCancel();
+      await cancelledDone();
+      await leakAndCancel();
+      await cancelledDone();
+      expect(transport.count('response.create'), 2);
+
+      // 他又说了一句，要一个新的高优先级回合。
+      transport.push({
+        'type': 'conversation.item.input_audio_transcription.completed',
+        'transcript': '开始吧',
+      });
+      await pump();
+      bridge.sendObservation(
+        '[需要回应] 他说：开始吧',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.count('response.create'), 3);
+      await leakAndCancel();
+      await cancelledDone();
+      expect(transport.count('response.create'), 4, reason: '新的一句话，又有一次补的机会');
+    });
+
+    test(
+      'a new request that wants an answer gets its own redo chance',
+      () async {
+        bridge.sendObservation(
+          '[需要回应] 他说：开始吧',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
+        await leakAndCancel();
+        await cancelledDone();
+        await leakAndCancel();
+        await cancelledDone();
+        expect(transport.count('response.create'), 2);
+
+        transport.push({
+          'type': 'conversation.item.input_audio_transcription.completed',
+          'transcript': '  ',
+        });
+        await pump();
+        bridge.sendObservation(
+          '[需要回应] 他没出声',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
+        await leakAndCancel();
+        await cancelledDone();
+        expect(
+          transport.count('response.create'),
+          4,
+          reason: '休息提醒、收尾这类回合之间没有用户转写，新请求自己重新算补发机会',
+        );
+      },
+    );
+  });
 }

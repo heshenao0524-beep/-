@@ -187,7 +187,7 @@ void main() {
         FakeSchedule([]),
       ).apply(const PendingChange(kind: 'replace_exercise', summary: 'x'));
       expect(r.ok, isFalse);
-      expect(r.reason, '暂不支持这种修改');
+      expect(r.reason, '这种改法我还做不了');
     });
 
     test('incomplete information is refused', () async {

@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 import 'package:flutter_lina/api/business/exercise_api.dart';
+import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/fitness/fitness_action.dart';
 import 'package:flutter_lina/models/dict_item.dart';
 import 'package:flutter_lina/models/exercise.dart';
@@ -12,6 +13,7 @@ import 'package:flutter_lina/models/plan_template.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/home/exercise_detail_page.dart';
+import 'package:flutter_lina/pages/session/session_page.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -207,6 +209,77 @@ void main() {
       );
     }
   }
+
+  /// 点“开始 AI 指导”，等训练流程页出现，返回它收到的昵称。
+  Future<String?> nicknamePassedToSession(
+    WidgetTester tester, {
+    String? sessionName,
+  }) async {
+    // 用已登记的动作编码，不然进不了训练页。
+    final supported = {..._exerciseJson, 'code': 'pec_fly_handle'};
+    Widget home = MaterialApp(
+      home: ExerciseDetailPage(
+        item: const PlanTemplateItem(
+          exerciseId: 1,
+          exerciseName: '跪姿俯卧撑',
+          exerciseCode: 'pec_fly_handle',
+          recordMode: 'ai_coaching',
+        ),
+        api: _FakeExerciseApi(supported),
+        dictLoader: _fakeDict,
+      ),
+    );
+    if (sessionName != null) {
+      home = AppSessionScope(
+        session: AppSession()..name = sessionName,
+        child: home,
+      );
+    }
+    await tester.pumpWidget(home);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('开始 AI 指导'));
+    for (
+      var i = 0;
+      i < 150 && find.byType(SessionPage).evaluate().isEmpty;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(find.byType(SessionPage), findsOneWidget);
+    final nickname = tester
+        .widget<SessionPage>(find.byType(SessionPage))
+        .nickname;
+    await tester.pumpWidget(const SizedBox());
+    return nickname;
+  }
+
+  testWidgets(
+    '从动作详情开始训练时把登录用户的昵称交给训练页',
+    (tester) async {
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      expect(await nicknamePassedToSession(tester, sessionName: '林一'), '林一');
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    '没有登录会话时昵称为空，训练页自己兜底，不因此崩',
+    (tester) async {
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      expect(await nicknamePassedToSession(tester), isNull);
+      expect(tester.takeException(), isNull);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
 
   for (final fromPlan in [false, true]) {
     testWidgets(

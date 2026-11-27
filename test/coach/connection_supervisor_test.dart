@@ -116,7 +116,7 @@ void main() {
     expect(CoachLink.ready.isWarning, isFalse);
     expect(CoachLink.reconnecting.isWarning, isTrue);
     expect(CoachLink.unavailable.isWarning, isTrue);
-    expect(CoachLink.reconnecting.label, contains('计数继续'));
+    expect(CoachLink.reconnecting.label, contains('计数不受影响'));
   });
 
   group('retryNow (the user taps reconnect)', () {

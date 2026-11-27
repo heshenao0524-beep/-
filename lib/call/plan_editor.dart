@@ -142,13 +142,13 @@ class PlanEditor {
   Future<AppliedChange> apply(PendingChange c) async {
     if (c.kind == 'preferred_time') return _applyLongTerm(c);
     if (!supportedKinds.contains(c.kind)) {
-      return AppliedChange(change: c, ok: false, reason: '暂不支持这种修改');
+      return AppliedChange(change: c, ok: false, reason: '这种改法我还做不了');
     }
     final id = c.scheduleId;
     final to = c.to;
     final planId = c.detail['planTemplateId'];
     if (id == null || to == null || planId is! int) {
-      return AppliedChange(change: c, ok: false, reason: '改动信息不完整');
+      return AppliedChange(change: c, ok: false, reason: '这次改动的信息不全，我没法改');
     }
     try {
       await _api.updateSchedule(
@@ -161,7 +161,7 @@ class PlanEditor {
       );
       return AppliedChange(change: c, ok: true);
     } catch (e) {
-      return AppliedChange(change: c, ok: false, reason: '保存失败，请稍后在计划页修改');
+      return AppliedChange(change: c, ok: false, reason: '我这边没存上，你可以在计划页自己改一下');
     }
   }
 
@@ -201,15 +201,15 @@ class PlanEditor {
         minute: c.detail['minute'] as int,
       );
     } on UnsupportedError {
-      note = '已排好的训练改好了；问卷里的偏好时间暂时改不了，之后新排的训练可能还是原来的时间';
+      note = '已排好的训练我改好了；问卷里的偏好时间暂时改不了，之后新排的训练可能还是原来的时间';
     } catch (_) {
-      note = '已排好的训练改好了；偏好时间保存失败，请稍后在偏好设置里改';
+      note = '已排好的训练我改好了；偏好时间没存上，你在偏好设置里再改一下';
     }
     if (failed > 0) {
       return AppliedChange(
         change: c,
         ok: false,
-        reason: '有 $failed 次训练没改成，请稍后在计划页修改',
+        reason: '有 $failed 次训练我没改成，你在计划页自己调一下',
       );
     }
     return AppliedChange(change: c, ok: true, reason: note);

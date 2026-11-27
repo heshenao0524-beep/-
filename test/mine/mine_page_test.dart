@@ -33,10 +33,10 @@ void main() {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.text('隐私与账号'), findsNothing);
-    expect(find.text('查看您的历史问卷记录'), findsOneWidget);
+    expect(find.text('查看你的历史问卷记录'), findsOneWidget);
     expect(find.text('查看体重与体脂变化'), findsOneWidget);
-    expect(find.text('记录您的每一次训练信息'), findsOneWidget);
-    expect(find.text('您安排的每一次训练计划'), findsOneWidget);
+    expect(find.text('记录你的每一次训练信息'), findsOneWidget);
+    expect(find.text('你安排的每一次训练计划'), findsOneWidget);
     expect(find.text('聆悦健身 · 陪你把训练变成习惯'), findsOneWidget);
     expect(tester.takeException(), isNull);
 

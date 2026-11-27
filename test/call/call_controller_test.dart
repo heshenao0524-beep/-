@@ -434,7 +434,7 @@ void main() {
       api.fail = true;
       await c.hangUp();
       final notice = (await inbox.all()).single;
-      expect(notice.text, contains('没有成功'));
+      expect(notice.text, contains('没改成'));
     });
 
     test('changing the same day twice keeps only the last', () async {

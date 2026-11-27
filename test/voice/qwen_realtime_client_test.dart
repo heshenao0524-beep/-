@@ -61,7 +61,7 @@ void main() {
       final f = ask(c, '你好');
       await tick(5);
       final update = transport.ofType('session.update').single;
-      expect(update['session']['instructions'], contains('聆悦健身的 AI 教练'));
+      expect(update['session']['instructions'], contains('你是 Lina'));
       expect(update['session'].containsKey('tools'), isFalse);
       transport.push({'type': 'response.text.delta', 'delta': '你好呀'});
       transport.push({'type': 'response.done'});

@@ -214,11 +214,20 @@ class QwenRealtimeBridge implements RealtimeBridge {
         'type': 'message',
         'role': 'user',
         'content': [
-          {'type': 'input_text', 'text': text},
+          {'type': 'input_text', 'text': _asContext(text)},
         ],
       },
     });
     if (!respond) return;
+
+    // 补发的回复正等着取消的那条结束：这时槽是空的，平常的回合（报数）拿到槽会
+    // 在服务端还有回复时再 create，两条撞车，补发的那条（回他的话）就丢了。只进上下文。
+    if (_toolReplyPending && priority == ObservationPriority.normal) {
+      latency.start(id, 'dropped', t0: t1)
+        ..t1 = t1
+        ..expired = true;
+      return;
+    }
 
     final request = SlotRequest(
       id: id,
@@ -243,6 +252,13 @@ class QwenRealtimeBridge implements RealtimeBridge {
     }
     if (_slot.acquire(request) != null) {
       cancelCurrentResponse();
+    }
+    _activeMaxTokens = maxOutputTokens;
+    if (priority != ObservationPriority.normal) {
+      // 一条新的、要回答的请求自己会带着上下文回答：等着补发的那条不用了，
+      // 并且这一轮的泄露补发机会重新算（休息提醒、收尾这类回合之间没有用户转写）。
+      _toolReplyPending = false;
+      _leakRetried = false;
     }
 
     _record = latency.start(id, priority.name, t0: t1)
@@ -467,18 +483,34 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 工具结果已经交给了服务端，等当前回复结束后再让教练说一句。
   bool _toolReplyPending = false;
 
+  /// 观察写进会话历史时去掉方括号标记。
+  ///
+  /// 真机：历史里每一条用户轮都以“[观察]”开头，模型开口就接着念“[观察]”“[工具]”，
+  /// 被泄露检测拦掉，用户的话没人回。标记只是我们代码里区分事实和回合的记号，
+  /// 模型不需要看到方括号。
+  static String _asContext(String text) =>
+      text.replaceAll('[观察] ', '').replaceAll('[需要回应] ', '你的回合：');
+
   /// 这句用户的话已经因为泄露被拦过一次并补发过回复，不再补第二次，免得循环。
   bool _leakRetried = false;
 
-  void _startToolReply() {
+  /// 当前占着槽的请求的输出上限，泄露补发时沿用。
+  int? _activeMaxTokens;
+
+  /// 补发回复沿用被拦那条的优先级和长度上限：安全回复补发后还是安全回复，
+  /// 收尾和休息提醒补发后仍然很短。
+  ObservationPriority _pendingReplyPriority = ObservationPriority.high;
+  int? _pendingReplyMaxTokens;
+
+  void _startToolReply({
+    ObservationPriority priority = ObservationPriority.high,
+    int? maxOutputTokens,
+  }) {
     // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
     final id = ++_nextId;
+    _activeMaxTokens = maxOutputTokens;
     _slot.acquire(
-      SlotRequest(
-        id: id,
-        priority: ObservationPriority.high,
-        createdAt: DateTime.now(),
-      ),
+      SlotRequest(id: id, priority: priority, createdAt: DateTime.now()),
     );
     _record = latency.start(id, 'tool_result', t0: _nowMs())
       ..t1 = _nowMs()
@@ -487,7 +519,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _responseCreatedForSlot = false;
     _transcript.clear();
     _leaked = false;
-    _send({'type': 'response.create'});
+    _send({
+      'type': 'response.create',
+      if (maxOutputTokens != null)
+        'response': {'max_output_tokens': maxOutputTokens},
+    });
   }
 
   void _onMessage(String raw) {
@@ -557,11 +593,16 @@ class QwenRealtimeBridge implements RealtimeBridge {
         // 等这条回复结束才能发的工具结果回复，现在发。
         if (_toolReplyPending) {
           _toolReplyPending = false;
-          _startToolReply();
+          final priority = _pendingReplyPriority;
+          final tokens = _pendingReplyMaxTokens;
+          _pendingReplyPriority = ObservationPriority.high;
+          _pendingReplyMaxTokens = null;
+          _startToolReply(priority: priority, maxOutputTokens: tokens);
         }
       case 'conversation.item.input_audio_transcription.completed':
         final text = '${decoded['transcript'] ?? ''}'.trim();
         linaLog(_area, '听到用户：$text');
+        if (text.isNotEmpty) _leakRetried = false;
         if (text.isNotEmpty) _events.add(UserTranscript(text));
       case 'input_audio_buffer.speech_started':
         linaLog(_area, '检测到用户开口${_slot.active != null ? '（教练正在说）' : ''}');
@@ -613,12 +654,20 @@ class QwenRealtimeBridge implements RealtimeBridge {
     cancelCurrentResponse();
     final active = _slot.active;
     if (active != null) _slot.release(active.id);
-    // 通话里这条是服务端替用户那句话自发生成的：拦下来以后用户的话就没人回了
-    // （实测：他问了计划，教练要念 [观察]，被拦，他只好再说一遍）。
-    // 每句用户的话只补一次，等取消的这条结束后重新生成一条。
-    if (serverVad && !_leakRetried) {
+    // 这条是在回答用户的话：通话里由服务端自发生成，训练里是他说话那一轮（高优先级）。
+    // 拦下来以后他的话就没人回了（实测：他说“开始吧”，教练要念 [观察]，被拦，
+    // 他只好再说一遍，连说三次）。每句用户的话只补一次，等取消的这条结束后重新生成。
+    // 组中报数（普通优先级）过期就过期，不补。
+    final answeringUser =
+        serverVad ||
+        (active != null && active.priority != ObservationPriority.normal);
+    if (answeringUser && !_leakRetried) {
       _leakRetried = true;
       _toolReplyPending = true;
+      _pendingReplyPriority = active?.priority == ObservationPriority.safety
+          ? ObservationPriority.safety
+          : ObservationPriority.high;
+      _pendingReplyMaxTokens = _activeMaxTokens;
     }
     _events.add(LeakDetected(kind, rid));
   }

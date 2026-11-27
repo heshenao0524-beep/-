@@ -81,7 +81,7 @@ class _MainShellState extends State<MainShell> {
             NavigationDestination(
               icon: Icon(Icons.chat_bubble_outline_rounded),
               selectedIcon: Icon(Icons.chat_bubble_rounded),
-              label: 'AI教练',
+              label: 'Lina教练',
             ),
             NavigationDestination(
               icon: Icon(Icons.person_outline),

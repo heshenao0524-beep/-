@@ -156,13 +156,13 @@ class ChatInbox {
         r.reason == null
             ? r.change.summary
             : '${r.change.summary}（${r.reason}）',
-      for (final r in failed) '没改成：${r.change.summary}（${r.reason ?? '保存失败'}）',
+      for (final r in failed) '没改成：${r.change.summary}（${r.reason ?? '没存上'}）',
     ];
     final text = ok.isNotEmpty && failed.isEmpty
         ? '刚才电话里说好的，我已经帮你改好了'
         : ok.isEmpty
-        ? '刚才电话里说的修改没有成功，需要你在计划页自己改一下'
-        : '刚才电话里说的修改，有一部分没有成功';
+        ? '刚才电话里说的修改没改成，你到计划页自己改一下'
+        : '刚才电话里说的修改，有一部分没改成';
     final n = InboxNotice(
       id: 'call-$callId',
       kind: InboxNotice.planChanged,
@@ -183,7 +183,7 @@ class ChatInbox {
       InboxNotice(
         id: 'missed-$callId',
         kind: InboxNotice.missedCall,
-        text: '训练前的提醒来电你没有接到',
+        text: '训练前我给你打过电话，你没接到',
         at: _now(),
         lines: [
           '${scheduledAt.hour.toString().padLeft(2, '0')}:'

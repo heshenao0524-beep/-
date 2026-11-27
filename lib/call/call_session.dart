@@ -25,8 +25,7 @@ import 'reminder_brief.dart';
 String reminderOpening(ReminderBrief? brief) {
   final facts = brief == null ? '' : '\n${brief.facts()}';
   return '[观察] 电话接通了，这是训练前的提醒来电，他刚接起来还没开口$facts\n'
-      '[需要回应] 该你开口了。这一轮把提醒一次说完：上面的安排要让他知道，说完停下来等他；'
-      '这一轮只说话，不调用工具';
+      '[需要回应] 该你开口了。这通电话是为了让他知道上面的安排；这一轮只说话，不调用工具';
 }
 
 /// 创建桥接层的函数，测试可替换。

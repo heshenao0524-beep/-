@@ -47,9 +47,9 @@ void main() {
 
     test('a failed change is reported honestly and not as done', () async {
       final r = await inbox().recordCallChanges([
-        bad('今天的训练：19:00 → 20:30', '保存失败，请稍后在计划页修改'),
+        bad('今天的训练：19:00 → 20:30', '这次没存上，你到计划页自己改一下'),
       ], callId: 'c1');
-      expect(r!.text, contains('没有成功'));
+      expect(r!.text, contains('没改成'));
       expect(r.text, isNot(contains('改好了')));
       expect(r.lines.single, startsWith('没改成：'));
     });
@@ -59,7 +59,7 @@ void main() {
         ok('甲'),
         bad('乙'),
       ], callId: 'c1');
-      expect(r!.text, contains('一部分没有成功'));
+      expect(r!.text, contains('一部分没改成'));
       expect(r.lines, hasLength(2));
     });
 

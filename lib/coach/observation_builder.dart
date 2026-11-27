@@ -3,7 +3,8 @@ import 'set_stats.dart';
 /// 把状态写成观察消息。只陈述事实，不规定措辞（方案 6.3 节）。
 ///
 /// 观察是只给模型看的背景，提示词要求教练绝不念出来；
-/// 标记 `[观察]`、`[需要回应]` 同时是泄露检测的依据。
+/// 标记 `[观察]`、`[需要回应]` 是代码这一侧的记号，也是泄露检测的依据；
+/// 写进会话历史时桥接层会去掉方括号，模型看不到它们。
 class ObservationBuilder {
   const ObservationBuilder();
 
@@ -142,12 +143,7 @@ class ObservationBuilder {
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
     b.writeln('他还没开始，等他说准备好了或点按钮');
-    b.write(
-      firstExerciseOfDay
-          ? '[需要回应] 像熟人见面一样自然地打招呼，名字顺口带出来，别把名字单独停一下；'
-                '说今天练什么，然后让他准备好就告诉你'
-          : '[需要回应] 只说这组是什么动作，让他准备好就告诉你',
-    );
+    b.write('[需要回应] 该你开口了');
     return b.toString();
   }
 

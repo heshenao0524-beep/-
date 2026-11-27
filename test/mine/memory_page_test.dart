@@ -159,7 +159,7 @@ void main() {
     MemoryProvider.syncTick.value++;
     await t.pumpAndSettle();
     expect(find.text('组中少说点'), findsOneWidget);
-    expect(find.text('加载记忆失败，请稍后再试'), findsNothing);
+    expect(find.text('我这会儿没读到记忆，过一会儿再试'), findsNothing);
   });
 
   testWidgets('a storage failure shows a retry instead of a blank page', (
@@ -174,7 +174,7 @@ void main() {
     });
     await t.pumpWidget(MaterialApp(home: MemoryPage(service: broken)));
     await t.pumpAndSettle();
-    expect(find.text('加载记忆失败，请稍后再试'), findsOneWidget);
+    expect(find.text('我这会儿没读到记忆，过一会儿再试'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);
   });
 

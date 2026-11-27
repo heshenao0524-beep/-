@@ -164,10 +164,9 @@ void main() {
       expect(text, contains('他最近说过：最近膝盖不舒服'));
       expect(text, contains('第一次使用'));
       expect(text, contains('3组，每组12次'));
-      expect(
-        text,
-        allOf(contains('打招呼'), contains('说今天练什么'), contains('准备好就告诉你')),
-      );
+      // 只给事实，不写“先打招呼、再说练什么”这样的稿子；怎么开口由她定。
+      expect(text, endsWith('[需要回应] 该你开口了'));
+      expect(text, isNot(contains('打招呼')));
     });
 
     test('later exercises only ask for a short intro', () {
@@ -183,7 +182,7 @@ void main() {
       expect(text, contains('换到下一个动作：坐姿推胸'));
       expect(text, isNot(contains('小雨')));
       expect(text, isNot(contains('现在是')));
-      expect(text, endsWith('[需要回应] 只说这组是什么动作，让他准备好就告诉你'));
+      expect(text, endsWith('[需要回应] 该你开口了'));
     });
 
     test('missing facts are left out, never invented', () {

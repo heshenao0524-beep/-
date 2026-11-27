@@ -300,7 +300,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       if (!mounted || _exitRequested) return;
       setState(() {
         _action = action;
-        _status = '请站入画面，将自动选定训练者';
+        _status = '站进画面里，我会自动认出是你';
       });
     } catch (e) {
       if (!mounted || _exitRequested) return;
@@ -402,7 +402,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           linaLog('counter', '画面里认不出人了（检测到 $_rawDetections 个目标，没有一个能当人用）');
           setState(() {
             _selectedPerson = null;
-            _status = '未检测到人，请站入画面';
+            _status = '我没看到你，站进画面里吧';
           });
         } else if (nowMs - _lastNoPersonLogMs > 5000) {
           // 一直认不出人时每 5 秒记一次，看是没有检测还是检测了但不合格。
@@ -523,12 +523,12 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           : row['valid'] != true
           ? '暂不能评价：${_reasonLabel(row['reason'])}'
           : row['shoulder_setup_blocked'] == true
-          ? '请先坐正，保持双肩水平后再开始动作'
+          ? '先坐正，双肩放平，再开始动作'
           : const [
               'WAITING_FOR_STABLE_OPEN',
               'WAITING_FOR_OBSERVED_OPEN',
             ].contains(row['automatic_reference_status'])
-          ? '准备中：请充分打开并保持稳定，参照固定后再做动作'
+          ? '准备中：先把动作充分打开，稳住，我记好参照后再开始'
           : '连续评价中';
     } catch (e) {
       if (mounted && generation == _generation) {
@@ -594,8 +594,10 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   bool _goRequested = false;
 
   void _go() {
-    _goRequested = true;
+    // 已经在准备或做组时再说“开始”不用记着：这个标志只有 _start() 会清，
+    // 记下来的话这一组做完后重新认出人会自动再开一组。
     if (_phase != _SetPhase.idle) return;
+    _goRequested = true;
     if (_selectedPerson != null) {
       unawaited(_start());
     } else {
@@ -650,6 +652,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         _action == null) {
       return;
     }
+    // “准备好了”只管这一次开始。不清掉的话，这一组结束后重新认出人会自动再开一组
+    // （目标次数到了以后，教练收尾的几秒里计数被重置）。
+    _goRequested = false;
     final selectedPerson = _selectedPerson!;
     setState(() {
       _phase = _SetPhase.preparing;
@@ -671,7 +676,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           ? null
           : TrainerLock(selectedPerson, latest.timestamp).match(latest);
       if (selected == null) {
-        throw StateError('未能确认已选定的训练者，请重新选定后开始');
+        throw StateError('我没能确认是你，再站进画面重新认一下');
       }
       final log = File(
         '${directory.path}/fitness_${DateTime.now().microsecondsSinceEpoch}.jsonl',
@@ -933,7 +938,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     setState(() {
       _clearSelection();
       if (_action != null && _logError == null) {
-        _status = '请站入画面，将自动选定训练者';
+        _status = '站进画面里，我会自动认出是你';
       }
       _elapsedSeconds = 0;
       _result = null;
@@ -1038,7 +1043,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   void _markWristUnavailable() {
     _wristUnavailable = true;
     _invalidateWristEvidence();
-    _wristStatus.value = '腕部识别不可用，请重新进入 AI 指导';
+    _wristStatus.value = '腕部我看不清，退出后重新进入指导试试';
     _repFeedback.flush();
   }
 
@@ -1192,12 +1197,12 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     final emb = widget.embedded;
     if (emb == null) return;
     final s = _status;
-    if (s.startsWith('未检测到人') || s.startsWith('训练者丢失')) {
-      emb.onStatus('未检测到人，请站入画面', false);
-    } else if (s.startsWith('请先坐正')) {
-      emb.onStatus('请先坐正，保持双肩水平', false);
+    if (s.startsWith('我没看到你') || s.startsWith('训练者丢失')) {
+      emb.onStatus('我没看到你，站进画面里吧', false);
+    } else if (s.startsWith('先坐正')) {
+      emb.onStatus('先坐正，双肩放平', false);
     } else if (s.startsWith('准备中')) {
-      emb.onStatus('准备中，请先充分打开并保持稳定', true);
+      emb.onStatus('准备中，先把动作打开，稳住', true);
     } else if (_running && s.startsWith('连续评价中')) {
       emb.onStatus('', true);
     }

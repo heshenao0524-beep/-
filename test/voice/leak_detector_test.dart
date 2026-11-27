@@ -22,6 +22,12 @@ void main() {
     expect(detector.check('[需要回应] 先报七'), 'marker');
   });
 
+  test('the your-turn hint and a made-up tool tag are caught', () {
+    expect(detector.check('你的回合：他说开始吧'), 'marker');
+    expect(detector.check('你的回合，他说开始吧'), isNull, reason: '平常口语不拦');
+    expect(detector.check('[工具] 好了'), 'marker');
+  });
+
   test('state names are caught', () {
     expect(detector.check('现在是 IN_SET 状态'), 'state');
     expect(detector.check('进入 REVIEW'), 'state');

@@ -163,7 +163,7 @@ class _RestReviewPageState extends State<RestReviewPage> {
                   LimeButton(title: _nextTitle(flow), onPressed: widget.onNext),
                   const SizedBox(height: 10),
                   Text(
-                    flow.isLastOfAll ? '全部完成，点按钮查看训练总结' : '也可以说“开始下一组”',
+                    flow.isLastOfAll ? '今天的都练完了，点按钮看总结' : '也可以说“开始下一组”',
                     key: const ValueKey('rest-hint'),
                     style: const TextStyle(
                       fontSize: 12,
@@ -336,13 +336,13 @@ class _RestReviewPageState extends State<RestReviewPage> {
       detail = '在第 ${s.mainErrorReps.join('、')} 次。';
     } else if (result.stoppedEarly) {
       title = '这一组提前结束了';
-      detail = '完成了 ${result.reps} 次，已经记录。';
+      detail = '你完成了 ${result.reps} 次，我记下了。';
     } else if (result.forcedReview) {
       // 中途被教练叫停过，但没有记到具体错误：不能再说“没有检测到错误”。
       title = '这一组中途暂停过一次';
       detail = '';
     } else {
-      title = '这一组没有检测到动作错误';
+      title = '这一组我没看到动作错误';
       detail = '';
     }
     return Container(

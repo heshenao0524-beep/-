@@ -96,9 +96,10 @@ void main() {
       expect(p, contains('报数是一回事，评语和提醒是另一回事'));
     });
 
-    test('the [需要回应] marker means she must answer', () {
-      expect(p, contains('[需要回应] 是该你开口的时候'));
-      expect(p, contains('组中每一下动作的观察没有这个标记'));
+    test('the your-turn hint means she must answer', () {
+      expect(p, contains('写着“你的回合”的，是该你开口的时候'));
+      expect(p, contains('组中每一下动作的情况说明没有这个提示'));
+      expect(p, isNot(contains('[观察]')), reason: '模型看到的历史里没有方括号标记，提示词也别引用');
     });
 
     test('no fixed praise words she would repeat', () {

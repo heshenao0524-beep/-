@@ -629,6 +629,63 @@ void main() {
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
   });
 
+  group('entering the next set', () {
+    /// 做完第 1 组，点“开始第 2 组”回到训练页。
+    Future<void> intoSecondSet(WidgetTester t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      await endSetAndWrapUp(t, 12);
+      await t.tap(find.text('开始第 2 组'));
+      await t.pump();
+    }
+
+    testWidgets('the rest leaves the state machine in review', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      await endSetAndWrapUp(t, 12);
+      expect(embedded!.runtime()!.machine.state, TrainingState.review);
+    });
+
+    testWidgets('going to the next set takes it back from review to ready', (
+      t,
+    ) async {
+      await intoSecondSet(t);
+      expect(embedded!.runtime()!.machine.state, TrainingState.ready);
+    });
+
+    testWidgets('seeing him in the second set gets a turn, as in the first', (
+      t,
+    ) async {
+      await intoSecondSet(t);
+      final before = bridge.observations.length;
+      embedded!.onSeen?.call();
+      final told = bridge.observations
+          .skip(before)
+          .where((o) => o.text.contains('看到他了'));
+      expect(told, hasLength(1));
+      expect(told.single.respond, isTrue);
+    });
+
+    testWidgets('the set number follows the page into the second set', (
+      t,
+    ) async {
+      await intoSecondSet(t);
+      final o = embedded!.runtime()!.session.orchestrator;
+      expect(o.setIndex, 1, reason: '训练页还没开始数，组号等它确认');
+      embedded!.onStarted?.call();
+      expect(o.setIndex, 2);
+      cameraStartsSet(12);
+      await endSetAndWrapUp(t, 12);
+      final wrap = bridge.observations.lastWhere(
+        (o) => o.text.contains('一句收尾'),
+      );
+      expect(wrap.text, contains('第2组结束'));
+      expect(wrap.text, isNot(contains('第1组结束')));
+    });
+  });
+
   testWidgets('finishing the last set gives a finish button and a summary', (
     t,
   ) async {
@@ -1877,7 +1934,7 @@ void main() {
       await openWithFlakyCoach(t, failures: 1);
       expect(attempts, 2);
       expect(find.byKey(const ValueKey('live-reconnect')), findsNothing);
-      expect(find.text('AI 正在识别'), findsOneWidget);
+      expect(find.text('Lina 正在看'), findsOneWidget);
     });
 
     testWidgets('it gives up after the retries and shows a reconnect button', (
@@ -1885,7 +1942,7 @@ void main() {
     ) async {
       await openWithFlakyCoach(t, failures: 99);
       expect(attempts, 2, reason: '1 次加 1 次自动重试');
-      expect(find.text('教练不可用'), findsOneWidget);
+      expect(find.text('Lina 不在线'), findsOneWidget);
       expect(find.byKey(const ValueKey('live-reconnect')), findsOneWidget);
     });
 
@@ -1896,7 +1953,7 @@ void main() {
       await pumpAsync(t);
       expect(attempts, 3);
       expect(find.byKey(const ValueKey('live-reconnect')), findsNothing);
-      expect(find.text('AI 正在识别'), findsOneWidget);
+      expect(find.text('Lina 正在看'), findsOneWidget);
     });
 
     testWidgets('no button while the coach is online', (t) async {

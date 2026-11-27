@@ -96,7 +96,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('这个动作暂无演示视频'), findsOneWidget);
+      expect(find.text('这个动作我还没有演示视频'), findsOneWidget);
     });
 
     testWidgets('without key points the card is simply not drawn', (t) async {
@@ -205,7 +205,7 @@ void main() {
       await open(t);
       expect(find.text('100%'), findsOneWidget);
       expect(find.text('0 项'), findsOneWidget);
-      expect(find.text('这一组没有检测到动作错误'), findsOneWidget);
+      expect(find.text('这一组我没看到动作错误'), findsOneWidget);
     });
 
     testWidgets('the notice states facts: no advice, no coach face', (t) async {
@@ -240,7 +240,7 @@ void main() {
       expect(find.text('这一组提前结束了'), findsOneWidget);
       expect(
         t.widget<Text>(find.byKey(const ValueKey('review-detail'))).data,
-        '完成了 7 次，已经记录。',
+        '你完成了 7 次，我记下了。',
       );
     });
 
@@ -251,7 +251,7 @@ void main() {
       flow.finishSet(result(forced: true));
       await open(t);
       expect(find.text('这一组中途暂停过一次'), findsOneWidget);
-      expect(find.text('这一组没有检测到动作错误'), findsNothing);
+      expect(find.text('这一组我没看到动作错误'), findsNothing);
     });
 
     testWidgets('the extend and skip buttons change the clock', (t) async {
@@ -347,9 +347,9 @@ void main() {
       );
       expect(find.text('训练已暂停'), findsOneWidget);
       expect(find.text('徒手深蹲 · 第 1 组 · 已完成 9 / 12 次'), findsOneWidget);
-      expect(find.text('本组右膝内扣出现 3 次，训练已暂停。'), findsOneWidget);
+      expect(find.text('这一组右膝内扣出现了 3 次，我先让你停一下。'), findsOneWidget);
       expect(find.textContaining('连续'), findsNothing, reason: '次数不一定连续');
-      expect(find.textContaining('教练会盯紧'), findsNothing);
+      expect(find.textContaining('Lina 会盯紧'), findsNothing);
       expect(find.text('第 6、8、9 次'), findsOneWidget);
       expect(find.text('09 / 12 次'), findsOneWidget);
       expect(find.text('从第 9 次继续，还有 3 次'), findsOneWidget);
@@ -475,7 +475,7 @@ void main() {
       expect(find.text('06'), findsOneWidget);
       expect(find.text('/ 12'), findsOneWidget);
       expect(find.text('第 1 / 3 组'), findsOneWidget);
-      expect(find.text('AI 正在识别'), findsOneWidget);
+      expect(find.text('Lina 正在看'), findsOneWidget);
     });
 
     testWidgets('the bubble shows what the coach actually said', (t) async {
@@ -505,7 +505,7 @@ void main() {
       await t.pumpWidget(
         wrap(Scaffold(body: overlay(link: CoachLink.unavailable))),
       );
-      expect(find.text('教练不可用'), findsOneWidget);
+      expect(find.text('Lina 不在线'), findsOneWidget);
     });
 
     testWidgets('consecutive errors are shown as a fact, not a countdown', (
@@ -548,7 +548,7 @@ void main() {
     ) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay())));
-      expect(find.text('AI 私教 · 正在指导'), findsOneWidget);
+      expect(find.text('Lina · 正在指导'), findsOneWidget);
       for (final link in [
         CoachLink.connecting,
         CoachLink.reconnecting,
@@ -556,8 +556,8 @@ void main() {
         CoachLink.idle,
       ]) {
         await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
-        expect(find.text('AI 私教 · 正在指导'), findsNothing, reason: '$link');
-        expect(find.text('AI 私教'), findsOneWidget, reason: '$link');
+        expect(find.text('Lina · 正在指导'), findsNothing, reason: '$link');
+        expect(find.text('Lina'), findsOneWidget, reason: '$link');
       }
     });
 
@@ -580,15 +580,15 @@ void main() {
     testWidgets('muted coach says so', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
-      expect(find.text('AI 私教 · 已静音'), findsOneWidget);
+      expect(find.text('Lina · 已静音'), findsOneWidget);
     });
 
     testWidgets('the status pill only shows when there is a status', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay())));
       expect(find.byKey(const ValueKey('live-status')), findsNothing);
-      await t.pumpWidget(wrap(Scaffold(body: overlay(status: '未检测到人，请站入画面'))));
-      expect(find.text('未检测到人，请站入画面'), findsOneWidget);
+      await t.pumpWidget(wrap(Scaffold(body: overlay(status: '我没看到你，站进画面里吧'))));
+      expect(find.text('我没看到你，站进画面里吧'), findsOneWidget);
     });
   });
 

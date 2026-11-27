@@ -117,7 +117,7 @@ class PrivacyConsentPanel extends StatelessWidget {
             '· 手机号用于注册登录与账号安全；\n'
             '· 身高、体重、伤病与训练记录用于生成训练计划；\n'
             '· 摄像头与麦克风画面只在本机识别，不上传、不保存；\n'
-            '· 我们不会向第三方出售您的个人信息。',
+            '· 我们不会向第三方出售你的个人信息。',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.75,

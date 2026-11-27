@@ -21,7 +21,8 @@ class LeakDetector {
     'CLOSING',
   ];
 
-  static final _marker = RegExp(r'\[(观察|需要回应|背景|系统)\]');
+  // “你的回合：”是我们写进会话历史的回合提示；“[工具]”是真机上模型自己编的标签。
+  static final _marker = RegExp(r'\[(观察|需要回应|背景|系统|工具)\]|你的回合[:：]');
   static final _snake = RegExp(r'\b[a-z]+(?:_[a-z0-9]+)+\b');
   static final _stack = RegExp(
     r'(Exception|Error:|StackTrace|#\d+\s+\S+\s+\(|at\s+\S+\.dart|Traceback)',

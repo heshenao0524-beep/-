@@ -101,16 +101,13 @@ class CoachSession {
   }
 
   Timer? _openingTimer;
-  bool _seenWhileOpening = false;
 
   void _finishOpening() {
     _openingTimer?.cancel();
     _openingTimer = null;
     machine.tryGo(TrainingState.ready);
-    if (_seenWhileOpening) {
-      _seenWhileOpening = false;
-      personSeen();
-    }
+    // 开场里已经让他准备好了就告诉你；开场期间认出了人，不再为此多说一句
+    // （实测：开场一句、“准备好了就开始”又一句，像念稿）。
   }
 
   /// 按钮或语音：开始一组。
@@ -162,9 +159,8 @@ class CoachSession {
   /// 镜头里看到他了，等他说准备好。
   void personSeen() {
     final s = machine.state;
-    // 开场白还在说：不打断它（真机上两条回复撞在一起，后一条把观察念了出来）。
-    // 开场说完再说“看到你了”。
-    if (s == TrainingState.opening) _seenWhileOpening = true;
+    // 开场白还在说时认出了人：不插话，开场说完也不再补一句（开场里已经让他准备好了
+    // 就告诉你，补一句只会重复）。
     if (s != TrainingState.ready) return;
     bridge.sendObservation(
       '[观察] 镜头里看到他了，位置可以，这一组还没开始，等他说准备好或点开始\n'
@@ -266,11 +262,9 @@ class CoachSession {
       case CoachTranscript():
         orchestrator.noteCoachUtterance(e.text);
       case LeakDetected():
-        // 泄露：桥接层已取消回复。下一条观察里提醒一次。
-        bridge.sendObservation(
-          '[观察] 刚才你说出了不该说的内容。那些只是背景，不要念出来，只说一个真人教练会说的话',
-          respond: false,
-        );
+        // 泄露：桥接层已取消回复，并会为他的话补发一次。不再往会话里塞一条提醒：
+        // 它自己也带着标记，会让模型更想念标记。
+        break;
       default:
         break;
     }
