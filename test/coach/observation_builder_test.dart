@@ -11,7 +11,7 @@ void main() {
       ..addError('塌腕', 4, side: 'right')
       ..addError('塌腕', 6)
       ..addError('塌腕', 7)
-      ..concentricMs.addAll([1800, 1800, 1800, 2250, 2250, 2250]);
+      ..concentricMs.addAll([1800, 1800, 1800, 2200, 2200, 2200]);
     final text = builder.peak(
       setIndex: 2,
       repIndex: 7,
@@ -24,7 +24,9 @@ void main() {
     expect(text, contains('[观察] 第2组 第7/12次 到顶点'));
     expect(text, contains('塌腕（右手）'));
     expect(text, contains('本组塌腕第3次（第4、6、7次）'));
-    expect(text, contains('最近3次明显变慢'));
+    expect(text, contains('每次用力阶段的用时：前3次平均1.8秒，最近3次平均2.2秒'));
+    expect(text, isNot(contains('慢')), reason: '只给数字，不下结论');
+    expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
     expect(text, endsWith('[需要回应] 先报“7”，后面说不说、说什么你判断，不超过12个字'));
   });
@@ -38,7 +40,7 @@ void main() {
       recentUtterances: const [],
     );
     expect(text, isNot(contains('本次')));
-    expect(text, isNot(contains('速度')));
+    expect(text, isNot(contains('用时')));
     expect(text, isNot(contains('你最近说过')));
     expect(text, contains('[需要回应]'));
   });
@@ -70,21 +72,66 @@ void main() {
     expect(text, contains('他认为没有这个问题'));
   });
 
-  test('set end asks for a real wrap-up and sends him to the phone', () {
-    final stats = SetStats()
+  group('set end carries facts, not a verdict', () {
+    SetStats stats() => SetStats()
       ..addError('塌腕', 4)
-      ..addError('塌腕', 6);
-    final text = builder.setEnd(
+      ..addError('塌腕', 6)
+      ..concentricMs.addAll([1200, 1300, 1200, 1600, 1800, 2100]);
+
+    String build({bool clean = false, int? target = 12}) => builder.setEnd(
       setIndex: 2,
       reps: 12,
-      stats: stats,
+      stats: stats(),
+      targetReps: target,
       weightKg: 20,
       rest: const Duration(seconds: 90),
+      clean: clean,
     );
-    expect(text, contains('第2组结束，完成12次，重量20公斤'));
-    expect(text, contains('塌腕2次'));
-    expect(text, contains('休息90秒'));
-    expect(text, allOf(contains('[需要回应] 一句收尾'), contains('让他去看手机上的复盘')));
+
+    test('it lists what happened and where', () {
+      final text = build();
+      expect(text, contains('第2组结束，完成12次，重量20公斤'));
+      expect(text, contains('目标12次'));
+      expect(text, contains('塌腕2次（第4、6次）'));
+      expect(text, contains('每次用力阶段的用时（秒）：1.2、1.3、1.2、1.6、1.8、2.1'));
+    });
+
+    test('a disputed error says so', () {
+      final s = SetStats()
+        ..addError('塌腕', 4)
+        ..dispute('塌腕');
+      final text = builder.setEnd(
+        setIndex: 1,
+        reps: 10,
+        stats: s,
+        rest: const Duration(seconds: 90),
+      );
+      expect(text, contains('塌腕1次（第4次），他认为没有这个问题'));
+    });
+
+    test('where the page goes next is a fact, not praise or an order', () {
+      final review = build();
+      expect(review, contains('接下来：进复盘页，休息90秒'));
+      final stay = build(clean: true);
+      expect(stay, contains('接下来：不进复盘页，留在训练画面休息90秒'));
+      for (final text in [review, stay]) {
+        for (final verdict in ['做得很好', '不用看复盘', '具体夸他', '让他去看手机']) {
+          expect(text, isNot(contains(verdict)), reason: verdict);
+        }
+        expect(text, contains('[需要回应] 一句收尾'));
+        expect(text, contains('按这一组实际的情况说'));
+      }
+    });
+
+    test('without timing data there is no pace line', () {
+      final text = builder.setEnd(
+        setIndex: 1,
+        reps: 12,
+        stats: SetStats(),
+        rest: const Duration(seconds: 90),
+      );
+      expect(text, isNot(contains('用时')));
+    });
   });
 
   group('opening', () {

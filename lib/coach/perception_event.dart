@@ -19,7 +19,8 @@ class RepPhaseEvent extends PerceptionEvent {
   /// 第几次，从 1 开始。
   final int repIndex;
 
-  /// 向心阶段耗时，用来判断疲劳。通常在 end 时才有。
+  /// 向心阶段耗时（毫秒）。适配器在顶点事件上给出；拿不到时为空。
+  /// 只作为原始数字交给教练，本地不据此下结论。
   final int? concentricMs;
 }
 

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter_lina/coach/coach_config.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/perception_event.dart';
+import 'package:flutter_lina/coach/sdk_perception_adapter.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
@@ -171,7 +172,9 @@ void main() {
       expect(s.respond, isTrue);
       expect(s.priority, ObservationPriority.high);
       expect(s.text, contains('完成12次'));
-      expect(s.text, contains('让他去看手机上的复盘'));
+      expect(s.text, contains('接下来：进复盘页'));
+      expect(s.text, contains('目标12次'));
+      expect(s.text, isNot(contains('让他去看手机')));
     });
 
     test('endSet is ignored outside inSet', () {
@@ -194,18 +197,59 @@ void main() {
     expect(text, isNot(contains('“话3”')));
   });
 
-  test('concentric time feeds fatigue', () {
+  test('the time of each rep rides on its peak and reaches the coach', () {
+    // 真实适配器把向心时长放在顶点事件上；结束事件不带。
     for (var i = 1; i <= 6; i++) {
       o.onPerception(
         RepPhaseEvent(
           0,
-          phase: RepPhase.end,
+          phase: RepPhase.peak,
           repIndex: i,
           concentricMs: i <= 3 ? 1800 : 2520,
         ),
       );
     }
+    final text = bridge.sent.last.text;
+    expect(text, contains('前3次平均1.8秒，最近3次平均2.5秒'));
+    expect(text, isNot(contains('吃力')));
+  });
+
+  test('an end event adds no time of its own', () {
+    for (var i = 1; i <= 6; i++) {
+      o.onPerception(
+        RepPhaseEvent(0, phase: RepPhase.end, repIndex: i, concentricMs: 2000),
+      );
+    }
     o.onPerception(peak(7));
-    expect(bridge.sent.single.text, contains('非常慢'));
+    expect(bridge.sent.single.text, isNot(contains('用时')));
+  });
+
+  test('what the real adapter sends is what reaches the coach', () {
+    // 单元测试自己造的事件会和真实适配器对不上（以前时长放错了事件，真机上一直没有）。
+    // 这里用真实适配器的输出，经过编排器，看教练收到的观察。
+    final a = SdkPerceptionAdapter(
+      effortPhase: 'PUSHING',
+      returnPhase: 'RETURNING',
+    );
+    Map<String, dynamic> frame(String phase) => {
+      'row': {'valid': true, 'phase': phase},
+      'completed_reps': 0,
+      'events': <Map<String, dynamic>>[],
+    };
+    var t = 0;
+    for (var rep = 1; rep <= 7; rep++) {
+      final effort = rep <= 3 ? 1000 : 1600;
+      for (final e in a.onFrame(frame('PUSHING'), t)) {
+        o.onPerception(e);
+      }
+      t += effort;
+      for (final e in a.onFrame(frame('RETURNING'), t)) {
+        o.onPerception(e);
+      }
+      t += 700;
+    }
+    expect(bridge.sent, hasLength(7));
+    expect(bridge.sent.last.text, contains('第7/12次'));
+    expect(bridge.sent.last.text, contains('前3次平均1.0秒，最近3次平均1.6秒'));
   });
 }

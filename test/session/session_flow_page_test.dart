@@ -511,7 +511,8 @@ void main() {
         final wrap = bridge.observations.firstWhere(
           (o) => o.text.contains('一句收尾'),
         );
-        expect(wrap.text, contains('不用看复盘'));
+        expect(wrap.text, contains('不进复盘页'));
+        expect(wrap.text, isNot(contains('做得很好')));
         expect(wrap.text, isNot(contains('去看手机上的复盘')));
       },
     );

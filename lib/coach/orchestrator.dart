@@ -48,10 +48,7 @@ class Orchestrator {
   String? _currentErrorSide;
   String? _pendingError;
 
-  SetStats _newStats() => SetStats(
-    fatigueRising: config.fatigueRising,
-    fatigueHigh: config.fatigueHigh,
-  );
+  SetStats _newStats() => SetStats();
 
   /// 记录教练说过的话，观察里会带最近几句，帮助教练换说法。
   void noteCoachUtterance(String text) {
@@ -108,10 +105,12 @@ class Orchestrator {
     switch (e.phase) {
       case RepPhase.peak:
         repCount = e.repIndex;
-        _announcePeak(e);
-      case RepPhase.end:
+        // 向心时长随顶点事件一起到（适配器在顶点算出来），要在报数前记下，
+        // 这样本次的用时也在本次的观察里。
         final ms = e.concentricMs;
         if (ms != null) stats.concentricMs.add(ms);
+        _announcePeak(e);
+      case RepPhase.end:
       case RepPhase.start:
         break;
     }
@@ -149,6 +148,7 @@ class Orchestrator {
         setIndex: setIndex,
         reps: repCount,
         stats: stats,
+        targetReps: targetReps,
         weightKg: weightKg,
         rest: config.defaultRest,
         growth: growth,

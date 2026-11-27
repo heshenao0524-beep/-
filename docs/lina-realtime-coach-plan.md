@@ -196,14 +196,14 @@ interface MemoryService {
   "session": {"state": "IN_SET", "exercise_index": 0, "set_index": 2, "rep_count": 7,
               "target_reps": 12, "weight_kg": 20, "review_used_this_set": false},
   "set_stats": {"errors": {"塌腕": {"reps": [4, 6, 7], "side": "right", "disputed": false}},
-                "concentric_ms": [1800, 1850, 1900, 2300, 2600, 2700, 2900], "fatigue": "rising"},
+                "concentric_ms": [1800, 1850, 1900, 2300, 2600, 2700, 2900]},
   "session_stats": {"errors_by_set": {}, "pain_reports": [], "reviews": 0},
   "recent_summaries": ["上次夹胸最后一组塌腕明显，重量 17.5 公斤"],
   "coach_recent_utterances": ["六，手腕立住", "七"]
 }
 ```
 
-疲劳只看速度：最近 3 次向心时长比本组前 3 次均值长 25% 以上为 rising，40% 以上为 high。
+疲劳不由代码判断。只把每次发力阶段的用时（向心时长）作为原始数字交给教练：组中满 6 次后带“前 3 次平均、最近 3 次平均”，组末带每次的用时。越做越慢是不是累了，由教练结合动作变形和用户的话自己判断。（2026-11-27 修订：去掉 25% / 40% 的 rising / high 标签。）
 
 ### 6.3 观察消息
 
@@ -212,7 +212,7 @@ interface MemoryService {
 ```text
 [观察] 第2组 第7/12次 到顶点
 本次：塌腕（右手）。本组塌腕第3次（第4、6、7次）
-速度：最近3次明显变慢（rising）
+每次用力阶段的用时：前3次平均1.8秒，最近3次平均2.7秒
 你最近说过：“六，手腕立住”
 [需要回应] 先报“七”，后面说不说、说什么你判断，不超过12个字
 ```
@@ -538,7 +538,7 @@ interface MemoryService {
 | 检测不到人判定 / 提醒间隔 | 5 秒 / 10 秒 |
 | 组中停下判定 | 8 秒 |
 | 默认组间休息 | 90 秒 |
-| 疲劳阈值 rising / high | 25% / 40% |
+| 疲劳 | 不设阈值，用时作为原始数字交给教练 |
 | 暂停后轻问是否继续 | 10 分钟 |
 | 提醒来电提前时间 | 30 分钟 |
 | 提醒来电静默挂断 / 时长上限 | 8 秒 / 2 分钟 |

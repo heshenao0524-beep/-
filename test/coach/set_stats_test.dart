@@ -2,34 +2,24 @@ import 'package:flutter_lina/coach/set_stats.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('fatigue needs six reps', () {
+  test('pace needs six timed reps, fewer gives nothing to compare', () {
     final s = SetStats()..concentricMs.addAll([1800, 1800, 1800, 3000, 3000]);
-    expect(s.fatigue, Fatigue.none);
+    expect(s.paceSeconds, isNull);
   });
 
-  test('fatigue none when speed is steady', () {
+  test('pace is the plain average of the first three and the last three', () {
     final s = SetStats()
-      ..concentricMs.addAll([1800, 1850, 1900, 1900, 1950, 2000]);
-    expect(s.fatigue, Fatigue.none);
+      ..concentricMs.addAll([1800, 1800, 1800, 2000, 2520, 2520, 2520]);
+    final p = s.paceSeconds!;
+    expect(p.first, closeTo(1.8, 1e-9));
+    expect(p.last, closeTo(2.52, 1e-9));
   });
 
-  test('fatigue rising at 25 percent slower', () {
-    // 前 3 次均值 1800，最近 3 次均值 2250，慢 25%
+  test('the numbers carry no verdict, however slow it gets', () {
     final s = SetStats()
-      ..concentricMs.addAll([1800, 1800, 1800, 2250, 2250, 2250]);
-    expect(s.fatigue, Fatigue.rising);
-  });
-
-  test('fatigue high at 40 percent slower', () {
-    final s = SetStats()
-      ..concentricMs.addAll([1800, 1800, 1800, 2520, 2520, 2520]);
-    expect(s.fatigue, Fatigue.high);
-  });
-
-  test('thresholds are configurable', () {
-    final s = SetStats(fatigueRising: 0.5, fatigueHigh: 0.9)
-      ..concentricMs.addAll([1800, 1800, 1800, 2520, 2520, 2520]);
-    expect(s.fatigue, Fatigue.none);
+      ..concentricMs.addAll([1000, 1000, 1000, 9000, 9000, 9000]);
+    expect(s.paceSeconds!.last, closeTo(9.0, 1e-9));
+    expect(s.concentricSeconds, [1.0, 1.0, 1.0, 9.0, 9.0, 9.0]);
   });
 
   test('errors accumulate per type without duplicate reps', () {

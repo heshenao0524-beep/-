@@ -58,6 +58,7 @@ List<ReplayStep> parseReplay(String source) {
             t,
             phase: RepPhase.peak,
             repIndex: (item['peak'] as num).toInt(),
+            concentricMs: (item['concentricMs'] as num?)?.toInt(),
           ),
         ),
       );
@@ -69,7 +70,6 @@ List<ReplayStep> parseReplay(String source) {
             t,
             phase: RepPhase.end,
             repIndex: (item['end'] as num).toInt(),
-            concentricMs: (item['concentricMs'] as num?)?.toInt(),
           ),
         ),
       );

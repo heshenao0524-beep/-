@@ -7,8 +7,6 @@ class CoachConfig {
     this.personLostReminderGap = const Duration(seconds: 10),
     this.idleInSetAfter = const Duration(seconds: 8),
     this.defaultRest = const Duration(seconds: 90),
-    this.fatigueRising = 0.25,
-    this.fatigueHigh = 0.40,
     this.pausedAskAfter = const Duration(minutes: 10),
     this.reviewPerSetLimit = 1,
     this.recentUtterances = 5,
@@ -24,10 +22,6 @@ class CoachConfig {
   final Duration personLostReminderGap;
   final Duration idleInSetAfter;
   final Duration defaultRest;
-
-  /// 最近 3 次向心时长比本组前 3 次均值长多少算 rising / high。
-  final double fatigueRising;
-  final double fatigueHigh;
 
   final Duration pausedAskAfter;
   final int reviewPerSetLimit;

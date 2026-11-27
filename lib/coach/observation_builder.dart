@@ -38,8 +38,12 @@ class ObservationBuilder {
       }
     }
     if (pendingError != null) b.writeln('上一次：$pendingError');
-    final fatigue = _fatigue(stats.fatigue);
-    if (fatigue != null) b.writeln('速度：$fatigue');
+    final pace = stats.paceSeconds;
+    if (pace != null) {
+      b.writeln(
+        '每次用力阶段的用时：前3次平均${_sec(pace.first)}秒，最近3次平均${_sec(pace.last)}秒',
+      );
+    }
     if (recentUtterances.isNotEmpty) {
       b.writeln('你最近说过：${recentUtterances.map((e) => '“$e”').join('、')}');
     }
@@ -53,10 +57,15 @@ class ObservationBuilder {
   }
 
   /// 一组结束。
+  ///
+  /// 只写事实：做了几次、错误出现在第几次、每次用时、接下来页面去哪。
+  /// 这一组好不好、要不要夸、要不要看复盘，由教练自己判断，这里不下结论。
+  /// [clean] 只决定页面去向（留在训练画面还是进复盘页），作为事实告诉教练。
   String setEnd({
     required int setIndex,
     required int reps,
     required SetStats stats,
+    int? targetReps,
     double? weightKg,
     required Duration rest,
     String? growth,
@@ -67,31 +76,31 @@ class ObservationBuilder {
         '[观察] 第$setIndex组结束，完成$reps次'
         '${weightKg == null ? '' : '，重量${_kg(weightKg)}公斤'}',
       );
-    if (stats.errors.isNotEmpty) {
-      final parts = [
-        for (final e in stats.errors.entries)
-          if (e.value.count > 0) '${e.key}${e.value.count}次',
-      ];
-      if (parts.isNotEmpty) b.writeln('本组：${parts.join('，')}');
+    if (targetReps != null) b.writeln('目标$targetReps次');
+    final errors = [
+      for (final e in stats.errors.entries)
+        if (e.value.count > 0)
+          '${e.key}${e.value.count}次（第${e.value.reps.join('、')}次）'
+              '${e.value.disputed ? '，他认为没有这个问题' : ''}',
+    ];
+    if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
+    final seconds = stats.concentricSeconds;
+    if (seconds.isNotEmpty) {
+      b.writeln('每次用力阶段的用时（秒）：${seconds.map(_sec).join('、')}');
     }
-    final fatigue = _fatigue(stats.fatigue);
-    if (fatigue != null) b.writeln('速度：$fatigue');
     if (growth != null) b.writeln('他这个动作以前的经历：$growth');
     if (clean) {
       b.writeln(
-        '这一组做得很好，他不用看复盘，留在训练画面休息${rest.inSeconds}秒；休息时你保持安静，剩10秒时系统会再叫你提醒他',
-      );
-      b.write(
-        '[需要回应] 一句收尾：真人教练会说的那种，具体夸他这一组好在哪；'
-        '和他以前比有进步或改好了，可以让他知道。然后让他放松休息',
+        '接下来：不进复盘页，留在训练画面休息${rest.inSeconds}秒；'
+        '休息时你保持安静，剩10秒时系统会再叫你提醒他',
       );
     } else {
-      b.writeln('接下来：复盘页，休息${rest.inSeconds}秒；他需要看手机上的复盘');
-      b.write(
-        '[需要回应] 一句收尾：真人教练会说的那种，有具体的肯定或一个重点；'
-        '和他以前比有进步或改好了，可以让他知道。然后让他去看手机上的复盘',
-      );
+      b.writeln('接下来：进复盘页，休息${rest.inSeconds}秒，手机上会显示这一组的复盘');
     }
+    b.write(
+      '[需要回应] 一句收尾：真人教练会说的那种，按这一组实际的情况说；'
+      '和他以前比有进步或改好了，可以让他知道。再按“接下来”说他该做什么',
+    );
     return b.toString();
   }
 
@@ -137,11 +146,7 @@ class ObservationBuilder {
   /// 不需要开口、只更新上下文的信息，如重量记录成功。
   String context(String fact) => '[观察] $fact';
 
-  static String? _fatigue(Fatigue f) => switch (f) {
-    Fatigue.none => null,
-    Fatigue.rising => '最近3次明显变慢',
-    Fatigue.high => '最近3次非常慢，吃力明显',
-  };
+  static String _sec(double s) => s.toStringAsFixed(1);
 
   static String _side(String side) => side == 'left' ? '左手' : '右手';
 
