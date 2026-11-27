@@ -231,22 +231,26 @@ void main() {
       effortPhase: 'PUSHING',
       returnPhase: 'RETURNING',
     );
-    Map<String, dynamic> frame(String phase) => {
+    Map<String, dynamic> frame(String phase, int completed) => {
       'row': {'valid': true, 'phase': phase},
-      'completed_reps': 0,
+      'completed_reps': completed,
       'events': <Map<String, dynamic>>[],
     };
     var t = 0;
     for (var rep = 1; rep <= 7; rep++) {
       final effort = rep <= 3 ? 1000 : 1600;
-      for (final e in a.onFrame(frame('PUSHING'), t)) {
+      for (final e in a.onFrame(frame('PUSHING', rep - 1), t)) {
         o.onPerception(e);
       }
       t += effort;
-      for (final e in a.onFrame(frame('RETURNING'), t)) {
+      for (final e in a.onFrame(frame('RETURNING', rep - 1), t)) {
         o.onPerception(e);
       }
       t += 700;
+      // SDK 在回位做完时确认这一次。
+      for (final e in a.onFrame(frame('RETURNING', rep), t)) {
+        o.onPerception(e);
+      }
     }
     expect(bridge.sent, hasLength(7));
     expect(bridge.sent.last.text, contains('第7/12次'));
@@ -330,5 +334,22 @@ void main() {
     final text = bridge.sent.single.text;
     expect(text, contains('完成7次'));
     expect(text, isNot(contains('第8次')));
+  });
+
+  test('the coach never counts past the target', () {
+    for (var i = 1; i <= 14; i++) {
+      o.onPerception(peak(i));
+    }
+    expect(bridge.sent, hasLength(12));
+    expect(o.repCount, 12);
+  });
+
+  test('the set end tells the coach the count on the screen', () {
+    for (var i = 1; i <= 6; i++) {
+      o.onPerception(peak(i));
+    }
+    bridge.sent.clear();
+    o.endSet(reps: 4); // 屏幕只确认了 4 次
+    expect(bridge.sent.single.text, contains('完成4次'));
   });
 }

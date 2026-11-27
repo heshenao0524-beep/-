@@ -138,10 +138,10 @@ class CoachSession {
   /// 倒计时结束，进入组中。
   void beginSetNow() => machine.tryGo(TrainingState.inSet);
 
-  void endSet({bool clean = false}) {
+  void endSet({bool clean = false, int? reps}) {
     // 暂停着就结束这一组：先回到组中，否则状态机进不了“一组结束”，教练收不到收尾。
     if (machine.state == TrainingState.paused) machine.resume();
-    orchestrator.endSet(clean: clean);
+    orchestrator.endSet(clean: clean, reps: reps);
   }
 
   /// 一组结束后进入复盘页（教练收尾播完之后由页面调用）。

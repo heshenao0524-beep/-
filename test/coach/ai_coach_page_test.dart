@@ -679,160 +679,174 @@ void main() {
     });
   });
 
-  group('when the model cannot be reached, the app never answers as the coach', () {
-    const question = '今天有点累，训练怎么调整？';
-    const notice = '没有连上教练，这条消息没有发出去';
-    final localAdvice = ['组数减半', '3×12', '我在。', '按首页的排期'];
+  group(
+    'when the model cannot be reached, the app never answers as the coach',
+    () {
+      const question = '今天有点累，训练怎么调整？';
+      const notice = '没有连上教练，这条消息没有发出去';
+      final localAdvice = ['组数减半', '3×12', '我在。', '按首页的排期'];
 
-    Future<void> settle(WidgetTester t) async {
-      for (var i = 0; i < 20; i++) {
-        await t.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)),
-        );
-        await t.pump();
+      Future<void> settle(WidgetTester t) async {
+        for (var i = 0; i < 20; i++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await t.pump();
+        }
       }
-    }
 
-    testWidgets('no network: a plain notice with a retry, no coaching text', (
-      t,
-    ) async {
-      transportBuilder = () async => throw StateError('no network');
-      await open(t);
-      await send(t, question);
-      expect(find.text(notice), findsOneWidget);
-      expect(find.text('重试'), findsOneWidget);
-      expect(find.byKey(const ValueKey('chat-system-notice')), findsOneWidget);
-      for (final fragment in localAdvice) {
-        expect(find.textContaining(fragment), findsNothing);
-      }
-    });
-
-    testWidgets('a server error event is shown the same way', (t) async {
-      transportBuilder = () async => _ErrorTransport();
-      await open(t);
-      await send(t, '你好');
-      expect(find.text(notice), findsOneWidget);
-      expect(find.byKey(const ValueKey('chat-system-notice')), findsOneWidget);
-    });
-
-    testWidgets('retry sends the same question again without duplicating it', (
-      t,
-    ) async {
-      var attempts = 0;
-      transportBuilder = () async {
-        attempts++;
-        if (attempts == 1) throw StateError('no network');
-        return transport;
-      };
-      await open(t);
-      await send(t, question);
-      expect(find.text(question), findsOneWidget);
-
-      await t.tap(find.text('重试'));
-      await settle(t);
-      expect(find.text(notice), findsNothing);
-      expect(find.text(question), findsOneWidget);
-      expect(find.text('好的'), findsOneWidget);
-      expect(attempts, 2);
-    });
-
-    testWidgets('a server error keeps the session and its context', (t) async {
-      final erroring = _ErrorTransport();
-      transportBuilder = () async => erroring;
-      await open(t);
-      await send(t, '你好');
-      expect(find.text(notice), findsOneWidget);
-      await t.tap(find.text('重试'));
-      await settle(t);
-      expect(clientsBuilt, 1, reason: '服务端报错连接还在，不该把对话上下文一起丢掉');
-    });
-
-    testWidgets('a failed connection starts a fresh session on retry', (
-      t,
-    ) async {
-      var attempts = 0;
-      transportBuilder = () async {
-        attempts++;
-        if (attempts == 1) throw StateError('no network');
-        return transport;
-      };
-      await open(t);
-      await send(t, question);
-      expect(clientsBuilt, 1);
-      await t.tap(find.text('重试'));
-      await settle(t);
-      expect(clientsBuilt, 2, reason: '连接没建起来，重试要重新读档案和记忆');
-      expect(find.text('好的'), findsOneWidget);
-    });
-
-    testWidgets('retry does not wipe what he is typing meanwhile', (t) async {
-      var attempts = 0;
-      transportBuilder = () async {
-        attempts++;
-        if (attempts == 1) throw StateError('no network');
-        return transport;
-      };
-      await open(t);
-      await send(t, question);
-      await t.enterText(find.byType(TextField), '另一句还没发的话');
-      await t.pump();
-      await t.tap(find.text('重试'));
-      await settle(t);
-      expect(find.text('好的'), findsOneWidget);
-      final field = t.widget<TextField>(find.byType(TextField));
-      expect(field.controller!.text, '另一句还没发的话');
-    });
-
-    testWidgets('an old notice cannot be retried once he moved on', (t) async {
-      var attempts = 0;
-      transportBuilder = () async {
-        attempts++;
-        if (attempts == 1) throw StateError('no network');
-        return transport;
-      };
-      await open(t);
-      await send(t, question);
-      expect(find.text('重试'), findsOneWidget);
-      await send(t, '换个问题');
-      expect(find.text('好的'), findsOneWidget);
-      expect(find.text('重试'), findsNothing);
-    });
-
-    testWidgets('the failure is logged with its exception type', (t) async {
-      final logs = <String>[];
-      final old = debugPrint;
-      debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
-      try {
+      testWidgets('no network: a plain notice with a retry, no coaching text', (
+        t,
+      ) async {
         transportBuilder = () async => throw StateError('no network');
         await open(t);
         await send(t, question);
-      } finally {
-        // 测试结束前必须还原，否则框架会报「基础变量被改动」。
-        debugPrint = old;
-      }
-      expect(
-        logs.any((l) => l.contains('[Lina][chat] 文字提问失败：StateError')),
-        isTrue,
-      );
-    });
+        expect(find.text(notice), findsOneWidget);
+        expect(find.text('重试'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chat-system-notice')),
+          findsOneWidget,
+        );
+        for (final fragment in localAdvice) {
+          expect(find.textContaining(fragment), findsNothing);
+        }
+      });
 
-    testWidgets('a good reply is logged by length only, never by content', (
-      t,
-    ) async {
-      final logs = <String>[];
-      final old = debugPrint;
-      debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
-      try {
+      testWidgets('a server error event is shown the same way', (t) async {
+        transportBuilder = () async => _ErrorTransport();
         await open(t);
         await send(t, '你好');
-      } finally {
-        debugPrint = old;
-      }
-      expect(find.text('好的'), findsOneWidget);
-      expect(logs.any((l) => l.contains('[Lina][chat] 教练回复 2 字')), isTrue);
-      expect(logs.any((l) => l.contains('好的')), isFalse);
-    });
-  });
+        expect(find.text(notice), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('chat-system-notice')),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets(
+        'retry sends the same question again without duplicating it',
+        (t) async {
+          var attempts = 0;
+          transportBuilder = () async {
+            attempts++;
+            if (attempts == 1) throw StateError('no network');
+            return transport;
+          };
+          await open(t);
+          await send(t, question);
+          expect(find.text(question), findsOneWidget);
+
+          await t.tap(find.text('重试'));
+          await settle(t);
+          expect(find.text(notice), findsNothing);
+          expect(find.text(question), findsOneWidget);
+          expect(find.text('好的'), findsOneWidget);
+          expect(attempts, 2);
+        },
+      );
+
+      testWidgets('a server error keeps the session and its context', (
+        t,
+      ) async {
+        final erroring = _ErrorTransport();
+        transportBuilder = () async => erroring;
+        await open(t);
+        await send(t, '你好');
+        expect(find.text(notice), findsOneWidget);
+        await t.tap(find.text('重试'));
+        await settle(t);
+        expect(clientsBuilt, 1, reason: '服务端报错连接还在，不该把对话上下文一起丢掉');
+      });
+
+      testWidgets('a failed connection starts a fresh session on retry', (
+        t,
+      ) async {
+        var attempts = 0;
+        transportBuilder = () async {
+          attempts++;
+          if (attempts == 1) throw StateError('no network');
+          return transport;
+        };
+        await open(t);
+        await send(t, question);
+        expect(clientsBuilt, 1);
+        await t.tap(find.text('重试'));
+        await settle(t);
+        expect(clientsBuilt, 2, reason: '连接没建起来，重试要重新读档案和记忆');
+        expect(find.text('好的'), findsOneWidget);
+      });
+
+      testWidgets('retry does not wipe what he is typing meanwhile', (t) async {
+        var attempts = 0;
+        transportBuilder = () async {
+          attempts++;
+          if (attempts == 1) throw StateError('no network');
+          return transport;
+        };
+        await open(t);
+        await send(t, question);
+        await t.enterText(find.byType(TextField), '另一句还没发的话');
+        await t.pump();
+        await t.tap(find.text('重试'));
+        await settle(t);
+        expect(find.text('好的'), findsOneWidget);
+        final field = t.widget<TextField>(find.byType(TextField));
+        expect(field.controller!.text, '另一句还没发的话');
+      });
+
+      testWidgets('an old notice cannot be retried once he moved on', (
+        t,
+      ) async {
+        var attempts = 0;
+        transportBuilder = () async {
+          attempts++;
+          if (attempts == 1) throw StateError('no network');
+          return transport;
+        };
+        await open(t);
+        await send(t, question);
+        expect(find.text('重试'), findsOneWidget);
+        await send(t, '换个问题');
+        expect(find.text('好的'), findsOneWidget);
+        expect(find.text('重试'), findsNothing);
+      });
+
+      testWidgets('the failure is logged with its exception type', (t) async {
+        final logs = <String>[];
+        final old = debugPrint;
+        debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
+        try {
+          transportBuilder = () async => throw StateError('no network');
+          await open(t);
+          await send(t, question);
+        } finally {
+          // 测试结束前必须还原，否则框架会报「基础变量被改动」。
+          debugPrint = old;
+        }
+        expect(
+          logs.any((l) => l.contains('[Lina][chat] 文字提问失败：StateError')),
+          isTrue,
+        );
+      });
+
+      testWidgets('a good reply is logged by length only, never by content', (
+        t,
+      ) async {
+        final logs = <String>[];
+        final old = debugPrint;
+        debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
+        try {
+          await open(t);
+          await send(t, '你好');
+        } finally {
+          debugPrint = old;
+        }
+        expect(find.text('好的'), findsOneWidget);
+        expect(logs.any((l) => l.contains('[Lina][chat] 教练回复 2 字')), isTrue);
+        expect(logs.any((l) => l.contains('好的')), isFalse);
+      });
+    },
+  );
 
   group('the chat coach speaks in Lina\'s own voice', () {
     testWidgets('a typed message does not speak', (t) async {

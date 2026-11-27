@@ -53,12 +53,66 @@ void main() {
     for (var i = 0; i < 3; i++) {
       for (final p in ['PUSHING', 'RETURNING']) {
         t += 800;
-        for (final e in reps(a.onFrame(frame(phase: p), t))) {
+        // SDK 在回位做完后确认这一次（completed_reps 加一）。
+        final out = a.onFrame(frame(phase: p, completed: i), t);
+        for (final e in reps(out)) {
           if (e.phase == RepPhase.peak) peaks.add(e.repIndex);
         }
       }
+      t += 300;
+      a.onFrame(frame(phase: 'RETURNING', completed: i + 1), t);
     }
     expect(peaks, [1, 2, 3]);
+  });
+
+  test('a phase that flips back and forth inside one rep is one peak', () {
+    // 真机：屏幕 12 次时教练报到 17。一次动作里相位来回翻、或者 SDK 不认的半次，
+    // 都不能多报一个数。上一次没被确认，就不报新的。
+    final a = newAdapter();
+    final peaks = <int>[];
+    var t = 0;
+    void flip(String p, int completed) {
+      t += 200;
+      for (final e in reps(
+        a.onFrame(frame(phase: p, completed: completed), t),
+      )) {
+        if (e.phase == RepPhase.peak) peaks.add(e.repIndex);
+      }
+    }
+
+    flip('PUSHING', 0);
+    flip('RETURNING', 0); // 第 1 次到顶点
+    flip('PUSHING', 0); // 抖了一下
+    flip('RETURNING', 0);
+    flip('PUSHING', 0);
+    flip('RETURNING', 0);
+    expect(peaks, [1], reason: 'SDK 还没确认第 1 次，后面的翻转不算新的一次');
+    flip('RETURNING', 1); // 确认第 1 次
+    flip('PUSHING', 1);
+    flip('RETURNING', 1);
+    expect(peaks, [1, 2]);
+  });
+
+  test('a rep the SDK confirms without a clean flip still gets its peak', () {
+    // 第 2 次的翻转被压掉了（上一次还没确认），确认的时候补上，不会漏报。
+    final a = newAdapter();
+    final peaks = <int>[];
+    var t = 0;
+    void f(String p, int completed) {
+      t += 300;
+      for (final e in reps(
+        a.onFrame(frame(phase: p, completed: completed), t),
+      )) {
+        if (e.phase == RepPhase.peak) peaks.add(e.repIndex);
+      }
+    }
+
+    f('PUSHING', 0);
+    f('RETURNING', 0); // 第 1 次顶点
+    f('PUSHING', 0);
+    f('RETURNING', 0); // 第 2 次的翻转来得比第 1 次的确认早：压掉
+    f('RETURNING', 2); // SDK 一次确认了两次
+    expect(peaks, [1, 2]);
   });
 
   test('missing phase labels fall back to peak at completion', () {

@@ -173,38 +173,41 @@ void main() {
     // 真机实测：调用工具的那条回复还没 response.done 时马上发 response.create，
     // 服务端报 “Cannot create response while another response is in progress”，
     // 这次回复丢了，发声槽还被占着。
-    test('while the reply is still going, the follow-up is held back', () async {
-      bridge.sendObservation('他说暂停', respond: true);
-      transport.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
-      await pump();
-      final before = transport.count('response.create');
+    test(
+      'while the reply is still going, the follow-up is held back',
+      () async {
+        bridge.sendObservation('他说暂停', respond: true);
+        transport.push({
+          'type': 'response.created',
+          'response': {'id': 'r1'},
+        });
+        await pump();
+        final before = transport.count('response.create');
 
-      bridge.sendToolResult('c1', {'ok': true});
-      expect(
-        transport.count('response.create'),
-        before,
-        reason: '那条回复还没结束，不能再发 response.create',
-      );
-      expect(
-        transport.sent.last['item']['type'],
-        'function_call_output',
-        reason: '但工具结果本身要先交给服务端',
-      );
+        bridge.sendToolResult('c1', {'ok': true});
+        expect(
+          transport.count('response.create'),
+          before,
+          reason: '那条回复还没结束，不能再发 response.create',
+        );
+        expect(
+          transport.sent.last['item']['type'],
+          'function_call_output',
+          reason: '但工具结果本身要先交给服务端',
+        );
 
-      transport.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      expect(
-        transport.count('response.create'),
-        before + 1,
-        reason: '结束以后才让教练接着说',
-      );
-    });
+        transport.push({
+          'type': 'response.done',
+          'response': {'status': 'completed'},
+        });
+        await pump();
+        expect(
+          transport.count('response.create'),
+          before + 1,
+          reason: '结束以后才让教练接着说',
+        );
+      },
+    );
 
     test('with nothing going on, it is sent at once', () {
       bridge.sendToolResult('c1', {'ok': true});
@@ -777,40 +780,43 @@ void main() {
   });
 
   group('reconnecting', () {
-    test('a reply left hanging by the old connection no longer blocks new ones', () async {
-      final transports = [FakeTransport(), FakeTransport()];
-      var n = 0;
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => transports[n++],
-        audioSink: FakeSink(),
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      // 安全回复说到一半断线，永远等不到 response.done。
-      b.sendObservation(
-        '疼',
-        respond: true,
-        priority: ObservationPriority.safety,
-      );
-      expect(transports[0].count('response.create'), 1);
+    test(
+      'a reply left hanging by the old connection no longer blocks new ones',
+      () async {
+        final transports = [FakeTransport(), FakeTransport()];
+        var n = 0;
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => transports[n++],
+          audioSink: FakeSink(),
+        );
+        await b.connect(systemPrompt: 'p', tools: const []);
+        // 安全回复说到一半断线，永远等不到 response.done。
+        b.sendObservation(
+          '疼',
+          respond: true,
+          priority: ObservationPriority.safety,
+        );
+        expect(transports[0].count('response.create'), 1);
 
-      await b.rollover('p2');
-      // 重连后的衔接和报数都要能开口。
-      b.sendObservation(
-        '刚才网络断了一下',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      expect(transports[1].count('response.create'), 1);
-      // 衔接说完以后，报数也能开口。
-      transports[1].push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      b.sendObservation('七', respond: true);
-      expect(transports[1].count('response.create'), 2);
-      await b.close();
-    });
+        await b.rollover('p2');
+        // 重连后的衔接和报数都要能开口。
+        b.sendObservation(
+          '刚才网络断了一下',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
+        expect(transports[1].count('response.create'), 1);
+        // 衔接说完以后，报数也能开口。
+        transports[1].push({
+          'type': 'response.done',
+          'response': {'status': 'completed'},
+        });
+        await pump();
+        b.sendObservation('七', respond: true);
+        expect(transports[1].count('response.create'), 2);
+        await b.close();
+      },
+    );
 
     test('a late end-of-response from the old connection is ignored', () async {
       final transports = [FakeTransport(), FakeTransport()];
@@ -839,23 +845,26 @@ void main() {
       await b.close();
     });
 
-    test('mute survives a reconnect: the new connection stays silent', () async {
-      final transports = [FakeTransport(), FakeTransport()];
-      var n = 0;
-      final sink3 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => transports[n++],
-        audioSink: sink3,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.setOutputMuted(true);
-      await b.rollover('p2');
-      b.sendObservation('七', respond: true);
-      transports[1].push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink3.written, 0);
-      await b.close();
-    });
+    test(
+      'mute survives a reconnect: the new connection stays silent',
+      () async {
+        final transports = [FakeTransport(), FakeTransport()];
+        var n = 0;
+        final sink3 = FakeSink();
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => transports[n++],
+          audioSink: sink3,
+        );
+        await b.connect(systemPrompt: 'p', tools: const []);
+        b.setOutputMuted(true);
+        await b.rollover('p2');
+        b.sendObservation('七', respond: true);
+        transports[1].push({'type': 'response.audio.delta', 'delta': pcm()});
+        await pump();
+        expect(sink3.written, 0);
+        await b.close();
+      },
+    );
   });
 
   group('coach mute silences the voice, not the count', () {
@@ -935,11 +944,7 @@ void main() {
       final flushedBefore = sink4.flushed;
       b.setOutputMuted(true);
       await pump();
-      expect(
-        sink4.flushed,
-        flushedBefore,
-        reason: '安全提醒正在说，按静音不能把它掐掉',
-      );
+      expect(sink4.flushed, flushedBefore, reason: '安全提醒正在说，按静音不能把它掐掉');
       await b.close();
     });
 

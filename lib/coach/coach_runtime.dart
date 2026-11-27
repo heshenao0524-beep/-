@@ -291,8 +291,9 @@ class CoachRuntime {
   }
 
   /// 一组结束（用户点停止或达到目标）。
-  void onSetStopped({bool clean = false}) {
-    session.endSet(clean: clean);
+  /// [reps] 是屏幕上的次数，教练的收尾以它为准。
+  void onSetStopped({bool clean = false, int? reps}) {
+    session.endSet(clean: clean, reps: reps);
   }
 
   /// 教练静音：模型照常运行，只是不出声（计数和纠错不受影响）。

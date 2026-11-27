@@ -127,8 +127,13 @@ class SdkPerceptionAdapter {
         );
       }
       // 用力相 -> 回位相：这一次动作的顶点。
-      if (_lastPhase == effortPhase && phase == returnPhase) {
-        _peaks++;
+      // 每一次动作最多报一个顶点，编号跟着 SDK 确认的次数走：真机上动作中途的抖动、
+      // SDK 不认的半次，也会让相位来回翻，按翻转次数数会越数越多（屏幕 12 次时
+      // 教练已经报到 17）。上一次还没被 SDK 确认，就不再报新的顶点。
+      if (_lastPhase == effortPhase &&
+          phase == returnPhase &&
+          _peaks <= _completed) {
+        _peaks = _completed + 1;
         final started = _effortStartMs;
         out.add(
           RepPhaseEvent(

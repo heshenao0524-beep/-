@@ -111,6 +111,8 @@ class Orchestrator {
     if (machine.state != TrainingState.inSet) return;
     switch (e.phase) {
       case RepPhase.peak:
+        // 做到目标这一组就停了，不会有更多次；超出的只可能是识别的误差，不报。
+        if (targetReps > 0 && e.repIndex > targetReps) return;
         repCount = e.repIndex;
         // 向心时长随顶点事件一起到（适配器在顶点算出来），要在报数前记下，
         // 这样本次的用时也在本次的观察里。
@@ -155,8 +157,11 @@ class Orchestrator {
   }
 
   /// 一组结束：通知教练一句收尾，并进入 setEnd。
-  void endSet({bool clean = false}) {
+  ///
+  /// [reps] 是训练页屏幕上的次数（SDK 确认过的），以它为准告诉教练做了几次。
+  void endSet({bool clean = false, int? reps}) {
     if (!machine.tryGo(TrainingState.setEnd)) return;
+    if (reps != null) repCount = reps;
     bridge.sendObservation(
       builder.setEnd(
         setIndex: setIndex,
