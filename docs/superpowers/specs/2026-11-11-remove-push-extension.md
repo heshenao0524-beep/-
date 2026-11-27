@@ -1,0 +1,13 @@
+# 彻底移除传统推出肘角规则
+
+用户2026-11-11已明确批准按上一轮建议执行：移除push_extension，保留push_short、周期计数及其他规则；共享蝴蝶机几何不删；启用旧规则的覆盖明确拒绝并沿用加载器内置回退；只在当前隔离工作区实施，保护U及原目录。
+
+删除SDK专用采样、端点汇总分支、确认等待、HistoryRow.extensionAnglesDeg及row.extension_angles_deg；不删除仍被蝴蝶机打开角度使用的elbowAngles、openingAngleSummary。推胸不再要求push_extension占位，不把push_short改造成旧range规则；共享range模型的pressRule在推胸为空，close_range_ready保留键并为false，蝴蝶机不变。
+
+同样删除normalization.amplitude_rules_ready中的旧规则专用条目；这是退休功能元数据删除，不是其他规则的评价/计数变化。
+
+三份推胸内置rules删除该对象；UI删除专用中文标签和调参入口。enabled=true的旧push_extension（包括伪装成metric_threshold）抛ConfigError，不能偷偷继续执行。enabled=false的历史占位沿用现有“未知禁用规则”策略，可读但只有DISABLED、没有计算；不自动改写用户文件。其他有效旧覆盖仍完整替换规则，不强制补push_short。
+
+专用行为测试改为删除契约/旧覆盖拒绝测试；保留同步、计数、肩部、通用指标等断言。当前文档更新，既有设计/报告作为历史保留并加后续变更指引。不修正10fps、其他算法或历史资料范围。本次仍不含APK/真机。
+
+验证：先RED证明当前仍接受旧启用规则/依赖占位，再GREEN；全App静态分析/测试、SDK静态分析/完整测试（接受原3项历史缺失失败）、项目外18资料副本SDK全绿；确定性回放比较移除前后，只有退休规则DISABLED项、专用row字段删除及close_range_ready=false为允许差异，完整计数/errors/successes/其他字段必须相同。新鲜独立审查后交付，不自动合并/推送/回写原目录。

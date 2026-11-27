@@ -1,0 +1,64 @@
+{
+  "normalization": {
+    "mode": "session_shoulder_width",
+    "window_sec": 1.0,
+    "minimum_span_sec": 0.6,
+    "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04,
+    "max_relative_p95_p05": 0.15,
+    "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25,
+    "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters",
+    "reference_view": "front",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Observed return-effort-return cycles, configured cycle_counting confirmation; no completion inferred at video end."
+  },
+  "schema_version": "1.0",
+  "exercise": "flat_chest_press",
+  "status": "counting_only_one_video_trial",
+  "production_error_feedback_enabled": false,
+  "rep_cycle": "return_effort_return",
+  "observation_view": "front",
+  "rules": {
+    "return_range": {
+      "enabled": false,
+      "reason": "Counting trial; requires action-specific form validation before enabling."
+    },
+    "bilateral_sync": {
+      "enabled": false,
+      "reason": "Counting trial; requires action-specific form validation before enabling."
+    },
+    "tempo": {
+      "enabled": false,
+      "reason": "Counting trial; requires action-specific form validation before enabling."
+    },
+    "shoulder_tilt": {
+      "enabled": false,
+      "reason": "Counting trial; requires action-specific form validation before enabling."
+    },
+    "shoulder_shrug": {
+      "enabled": false,
+      "reason": "Counting trial; requires action-specific form validation before enabling."
+    }
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.35,
+    "minimum_side_excursion_q": 0.15,
+    "endpoint_reversal_q": 0.1,
+    "reversal_confirm_sec": 0.1,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.2,
+    "near_return_fraction": 0.85,
+    "maximum_settled_range_q": 0.06,
+    "minimum_stable_samples": 5
+  },
+  "gate_policy": {
+    "observation_coverage_min": 0.8
+  }
+}

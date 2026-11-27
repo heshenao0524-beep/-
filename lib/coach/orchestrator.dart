@@ -1,0 +1,161 @@
+import '../voice/realtime/realtime_bridge.dart';
+import 'coach_config.dart';
+import 'observation_builder.dart';
+import 'perception_event.dart';
+import 'set_stats.dart';
+import 'training_state.dart';
+import 'training_state_machine.dart';
+
+/// 编排器：把感知事件变成观察，只在边界内给教练开口机会。
+///
+/// 代码只管：状态机、纠错闸门、开口时机、报数以系统为准。
+/// 说不说、说什么交给教练（提示词）。
+class Orchestrator {
+  Orchestrator({
+    required this.bridge,
+    required this.machine,
+    this.config = const CoachConfig(),
+    this.builder = const ObservationBuilder(),
+    DateTime Function()? clock,
+  }) : _clock = clock ?? DateTime.now;
+
+  final RealtimeBridge bridge;
+  final TrainingStateMachine machine;
+  final CoachConfig config;
+  final ObservationBuilder builder;
+  final DateTime Function() _clock;
+
+  late SetStats stats = _newStats();
+  int setIndex = 1;
+  int targetReps = 12;
+  double? weightKg;
+
+  /// 系统数出的次数。报数以它为准。
+  int repCount = 0;
+
+  /// 当前动作的成长档案，换动作时由页面更新。
+  String? growth;
+
+  final List<String> _recent = [];
+
+  /// 已被闸门丢弃的动作错误数，用于日志和验收。
+  int droppedFormErrors = 0;
+
+  /// 作废的过期报数数。
+  int expiredCounts = 0;
+
+  String? _currentError;
+  String? _currentErrorSide;
+  String? _pendingError;
+
+  SetStats _newStats() => SetStats(
+    fatigueRising: config.fatigueRising,
+    fatigueHigh: config.fatigueHigh,
+  );
+
+  /// 记录教练说过的话，观察里会带最近几句，帮助教练换说法。
+  void noteCoachUtterance(String text) {
+    _recent.add(text);
+    while (_recent.length > config.recentUtterances) {
+      _recent.removeAt(0);
+    }
+  }
+
+  void startSet({required int targetReps, double? weightKg}) {
+    this.targetReps = targetReps;
+    this.weightKg = weightKg ?? this.weightKg;
+    repCount = 0;
+    stats = _newStats();
+    _currentError = _currentErrorSide = _pendingError = null;
+  }
+
+  /// 感知事件入口。
+  void onPerception(PerceptionEvent e) {
+    switch (e) {
+      case FormErrorEvent():
+        _onFormError(e);
+      case RepPhaseEvent():
+        _onRepPhase(e);
+      case PersonEvent():
+        break; // 检测不到人在 M4 处理
+    }
+  }
+
+  /// 纠错闸门：只有 inSet 才记录动作错误，其他状态直接丢弃并计数。
+  void _onFormError(FormErrorEvent e) {
+    if (!machine.state.acceptsFormErrors) {
+      droppedFormErrors++;
+      return;
+    }
+    // 用户对这个错误提过异议后，只在高置信度时才写入。
+    if (stats.isDisputed(e.errorType) && e.confidence < 0.9) {
+      droppedFormErrors++;
+      return;
+    }
+    stats.addError(e.errorType, e.repIndex, side: e.side);
+    if (e.repIndex > repCount) {
+      // 这次动作的顶点还没到：写入本次观察。
+      _currentError = e.errorType;
+      _currentErrorSide = e.side;
+    } else {
+      // 顶点已经报过数：并入下一次动作的观察，写作“上一次”。
+      _pendingError = e.errorType;
+    }
+  }
+
+  void _onRepPhase(RepPhaseEvent e) {
+    if (machine.state != TrainingState.inSet) return;
+    switch (e.phase) {
+      case RepPhase.peak:
+        repCount = e.repIndex;
+        _announcePeak(e);
+      case RepPhase.end:
+        final ms = e.concentricMs;
+        if (ms != null) stats.concentricMs.add(ms);
+      case RepPhase.start:
+        break;
+    }
+  }
+
+  void _announcePeak(RepPhaseEvent e) {
+    final text = builder.peak(
+      setIndex: setIndex,
+      repIndex: e.repIndex,
+      targetReps: targetReps,
+      stats: stats,
+      recentUtterances: List.unmodifiable(_recent),
+      currentError: _currentError,
+      currentErrorSide: _currentErrorSide,
+      pendingError: _pendingError,
+      maxChars: config.maxSetReplyChars,
+      growth: growth,
+    );
+    _currentError = _currentErrorSide = _pendingError = null;
+    bridge.sendObservation(
+      text,
+      respond: true,
+      priority: ObservationPriority.normal,
+      // 汉字约 1 到 2 个 token，留余量。
+      maxOutputTokens: config.maxSetReplyChars * 2,
+      expiresAt: _clock().add(config.peakObservationTtl),
+    );
+  }
+
+  /// 一组结束：通知教练一句收尾，并进入 setEnd。
+  void endSet({bool clean = false}) {
+    if (!machine.tryGo(TrainingState.setEnd)) return;
+    bridge.sendObservation(
+      builder.setEnd(
+        setIndex: setIndex,
+        reps: repCount,
+        stats: stats,
+        weightKg: weightKg,
+        rest: config.defaultRest,
+        growth: growth,
+        clean: clean,
+      ),
+      respond: true,
+      priority: ObservationPriority.high,
+    );
+  }
+}

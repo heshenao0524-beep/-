@@ -1,0 +1,49 @@
+{
+  "schema_version": "1.0",
+  "action_id": "seated_chest_press",
+  "name": "坐姿推胸",
+  "category": "胸",
+  "required_view": "front",
+  "supported_views": ["front", "left_oblique", "right_oblique"],
+  "feature_extractor": "bilateral_projection_v1",
+  "rep_segmenter": "causal_reversal_v1",
+  "rules_file": "../rules/seated_chest_press.rules.json",
+  "default_profile": "../profiles/seated_chest_press/front_session_scale.json",
+  "rep_cycle": "return_effort_return",
+  "normalization_mode": "session_shoulder_width",
+  "independently_validated": false,
+  "status": "example_thresholds_pending_user_confirmation",
+  "tempo_definition": {
+    "opening": "returning",
+    "closing": "pushing",
+    "operator": ">",
+    "equal_is_pass": false,
+    "pauses_included": false,
+    "allowed_opening_shortfall_sec": 0.1
+  },
+  "motion_feature": {
+    "counting_wrist_travel_min": 0.10,
+    "mode": "bilateral",
+    "normalization": "session_shoulder_width",
+    "phase_labels": [
+      "PUSHING",
+      "RETURNING"
+    ],
+    "left": {
+      "point": "left_wrist",
+      "origin": "left_shoulder",
+      "axis": [
+        -1,
+        0
+      ]
+    },
+    "right": {
+      "point": "right_wrist",
+      "origin": "right_shoulder",
+      "axis": [
+        1,
+        0
+      ]
+    }
+  }
+}

@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "exercise": "dumbbell_lateral_raise",
+  "status": "placeholder_thresholds_pending_calibration",
+  "rep_cycle": "return_effort_return",
+  "observation_view": "front",
+  "production_error_feedback_enabled": true,
+  "normalization": {
+    "mode": "session_shoulder_width", "window_sec": 1.0, "minimum_span_sec": 0.6, "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04, "max_relative_p95_p05": 0.15, "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25, "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters", "reference_view": "front",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Observed return-effort-return cycles, configured cycle_counting confirmation; no completion inferred at video end."
+  },
+  "rules": {
+    "return_range": {"enabled": false, "reason": "No return-range error requested"},
+    "bilateral_sync": {"enabled": false, "reason": "Not requested for lateral raise"},
+    "tempo": {"enabled": false, "reason": "Not requested for lateral raise"},
+    "shoulder_tilt": {"enabled": false, "reason": "Not requested for lateral raise"},
+    "shoulder_shrug": {"enabled": false, "reason": "Not requested for lateral raise"},
+    "elbow_height_open": {"enabled": false, "reason": "Elbow height is evaluated by raise_short/raise_over instead"},
+    "raise_short": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "elbow_rise_over_torso",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": ">=",
+      "threshold": -0.10,
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}再抬高一点，抬到与肩同高",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "(肩y-肘y)/躯干长度，取抬起相位峰值。肘与肩平齐为0。>=阈值为抬到位；阈值-0.10为占位，待上举不足视频标定。"
+    },
+    "raise_over": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "elbow_rise_over_torso",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": "<=",
+      "threshold": 0.10,
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}别抬过肩，抬到与肩同高就好",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "同一指标反向判定：抬起峰值超过阈值为过度上举；阈值0.10为占位，待过度上举视频标定。"
+    },
+    "front_raise": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "wrist_gap_over_shoulder_width",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": ">=",
+      "threshold": 2.4,
+      "sides": "any_fail",
+      "supported_views": ["front"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "手臂向身体两侧抬，不要往前举",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "双腕距离/肩宽，取抬起相位峰值。向两侧抬时约3以上，往前举时接近1~1.5。仅正面机位有效：斜机位下前举与侧举的横向距离难以区分，故不在斜机位启用。双侧共用一个值，提示语不带{side}。"
+    }
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.35,
+    "minimum_side_excursion_q": 0.15,
+    "endpoint_reversal_q": 0.1,
+    "reversal_confirm_sec": 0.1,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.2,
+    "near_return_fraction": 0.85,
+    "maximum_settled_range_q": 0.06,
+    "minimum_stable_samples": 5
+  },
+  "gate_policy": {
+    "missing_endpoint": "UNKNOWN",
+    "right_censored_close": "UNKNOWN",
+    "insufficient_view": "UNKNOWN",
+    "near_threshold_uncertainty": "UNKNOWN",
+    "observation_coverage_min": 0.8,
+    "note": "coverage=.8 is a provisional engineering gate; endpoint observation is separately required"
+  }
+}

@@ -1,0 +1,1262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0B1424">
+<title>聆悦健身 · 用户服务协议与隐私政策</title>
+<style>
+  :root{
+    --brand:#00C48C;
+    --brand-2:#2E7CF6;
+    --ink:#0E1726;
+    --ink-2:#22314B;
+    --body:#40506B;
+    --muted:#7B8AA3;
+    --line:#E6EBF3;
+    --line-2:#EEF2F8;
+    --bg:#F4F7FC;
+    --card:#FFFFFF;
+    --soft:#F6F8FC;
+    --mint:#E8FBF4;
+    --sky:#EAF2FF;
+    --amber:#FFF6E6;
+    --amber-ink:#9A6300;
+    --red:#D8384B;
+    --red-bg:#FFF1F3;
+    --radius:16px;
+    --shadow:0 1px 2px rgba(14,23,38,.04),0 8px 24px rgba(14,23,38,.05);
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC","Noto Sans CJK SC",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    background:var(--bg);
+    color:var(--body);
+    font-family:var(--sans);
+    font-size:15px;
+    line-height:1.85;
+    -webkit-font-smoothing:antialiased;
+    text-rendering:optimizeLegibility;
+  }
+  ::selection{background:rgba(0,196,140,.22)}
+
+  /* ── 阅读进度 ───────────────────────────── */
+  #progress{
+    position:fixed;top:0;left:0;height:3px;width:0;
+    background:linear-gradient(90deg,var(--brand),var(--brand-2));
+    z-index:120;transition:width .12s linear;
+    border-radius:0 2px 2px 0;
+  }
+
+  /* ── 顶栏 ──────────────────────────────── */
+  .topbar{
+    position:sticky;top:0;z-index:100;
+    background:rgba(255,255,255,.86);
+    -webkit-backdrop-filter:saturate(180%) blur(14px);
+    backdrop-filter:saturate(180%) blur(14px);
+    border-bottom:1px solid var(--line);
+  }
+  .topbar-inner{
+    max-width:1120px;margin:0 auto;padding:10px 24px;
+    display:flex;align-items:center;gap:18px;
+  }
+  .brand{display:flex;align-items:center;gap:10px;flex:0 0 auto}
+  .brand-mark{
+    width:32px;height:32px;border-radius:10px;
+    background:linear-gradient(135deg,var(--brand),var(--brand-2));
+    display:flex;align-items:center;justify-content:center;
+    color:#fff;font-weight:700;font-size:15px;letter-spacing:.5px;
+    box-shadow:0 4px 12px rgba(0,196,140,.28);
+  }
+  .brand-text{display:flex;flex-direction:column;line-height:1.25}
+  .brand-text b{color:var(--ink);font-size:14.5px;font-weight:650;letter-spacing:.2px}
+  .brand-text span{color:var(--muted);font-size:11px;letter-spacing:.6px}
+
+  .tabs{display:flex;gap:4px;background:var(--soft);border-radius:12px;padding:4px;margin-left:auto}
+  .tabs button{
+    appearance:none;border:0;cursor:pointer;font-family:inherit;
+    background:transparent;color:var(--muted);
+    font-size:13.5px;font-weight:600;letter-spacing:.2px;
+    padding:8px 18px;border-radius:9px;
+    transition:color .18s ease,background .18s ease,box-shadow .18s ease;
+    white-space:nowrap;
+  }
+  .tabs button:hover{color:var(--ink-2)}
+  .tabs button[aria-selected="true"]{
+    background:#fff;color:var(--ink);
+    box-shadow:0 1px 3px rgba(14,23,38,.08),0 1px 1px rgba(14,23,38,.04);
+  }
+  .btn-print{
+    appearance:none;cursor:pointer;font-family:inherit;font-size:13px;font-weight:600;
+    color:var(--ink-2);background:#fff;border:1px solid var(--line);
+    border-radius:10px;padding:8px 14px;display:flex;align-items:center;gap:6px;
+    transition:border-color .18s,color .18s,background .18s;
+  }
+  .btn-print:hover{border-color:#CFE0F7;color:var(--brand-2);background:#F8FBFF}
+  .btn-print svg{width:14px;height:14px}
+
+  /* ── Hero ──────────────────────────────── */
+  .hero{
+    position:relative;overflow:hidden;
+    background:
+      radial-gradient(760px 320px at 12% -10%,rgba(0,196,140,.20),transparent 62%),
+      radial-gradient(680px 300px at 92% 0%,rgba(46,124,246,.22),transparent 60%),
+      linear-gradient(160deg,#0B1424 0%,#12203A 58%,#0E1B31 100%);
+    color:#fff;
+  }
+  .hero::after{
+    content:"";position:absolute;inset:0;pointer-events:none;
+    background-image:linear-gradient(rgba(255,255,255,.045) 1px,transparent 1px),
+                     linear-gradient(90deg,rgba(255,255,255,.045) 1px,transparent 1px);
+    background-size:44px 44px;
+    mask-image:radial-gradient(600px 260px at 30% 0%,#000,transparent 78%);
+    -webkit-mask-image:radial-gradient(600px 260px at 30% 0%,#000,transparent 78%);
+  }
+  .hero-inner{position:relative;z-index:1;max-width:1120px;margin:0 auto;padding:44px 24px 40px}
+  .eyebrow{
+    display:inline-flex;align-items:center;gap:8px;
+    font-size:12px;letter-spacing:1.4px;font-weight:600;
+    color:#8FE9CB;text-transform:uppercase;
+    border:1px solid rgba(143,233,203,.28);border-radius:999px;
+    padding:5px 12px;background:rgba(0,196,140,.08);
+  }
+  .eyebrow i{width:6px;height:6px;border-radius:50%;background:var(--brand);display:block;box-shadow:0 0 0 3px rgba(0,196,140,.18)}
+  .hero h1{
+    margin:18px 0 10px;font-size:34px;line-height:1.32;font-weight:700;
+    letter-spacing:.4px;color:#fff;
+  }
+  .hero h1 em{
+    font-style:normal;
+    background:linear-gradient(92deg,#00E0A1,#7BE7C7 46%,#8FBBFF);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+  }
+  .hero p.lede{margin:0;max-width:640px;color:#A9BAD2;font-size:14.5px;line-height:1.8}
+  .meta-row{display:flex;flex-wrap:wrap;gap:10px;margin-top:22px}
+  .meta-chip{
+    display:inline-flex;align-items:center;gap:7px;
+    font-size:12.5px;color:#C7D5E8;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);
+    border-radius:9px;padding:7px 12px;
+  }
+  .meta-chip b{color:#fff;font-weight:600}
+  .meta-chip svg{width:13px;height:13px;opacity:.7}
+
+  /* ── 布局 ──────────────────────────────── */
+  .layout{
+    max-width:1120px;margin:0 auto;padding:34px 24px 80px;
+    display:grid;grid-template-columns:250px minmax(0,1fr);gap:34px;
+    align-items:start;
+  }
+  aside.toc{position:sticky;top:78px;max-height:calc(100vh - 110px);overflow:auto;padding-right:4px}
+  aside.toc::-webkit-scrollbar{width:5px}
+  aside.toc::-webkit-scrollbar-thumb{background:#D7E0EE;border-radius:4px}
+  .toc-title{
+    font-size:11px;letter-spacing:1.6px;font-weight:700;color:#9AA9C0;
+    text-transform:uppercase;margin:0 0 12px 10px;
+  }
+  .toc ol{list-style:none;margin:0;padding:0;counter-reset:toc}
+  .toc ol li{margin:0}
+  .toc a{
+    display:block;position:relative;
+    padding:7px 10px 7px 12px;border-radius:8px;
+    color:#68788F;text-decoration:none;font-size:13px;line-height:1.5;
+    transition:color .15s,background .15s;
+  }
+  .toc a:hover{color:var(--ink);background:#EDF3FC}
+  .toc a.active{color:var(--ink);background:#fff;box-shadow:0 1px 2px rgba(14,23,38,.05);font-weight:600}
+  .toc a.active::before{
+    content:"";position:absolute;left:0;top:50%;transform:translateY(-50%);
+    width:3px;height:15px;border-radius:2px;
+    background:linear-gradient(180deg,var(--brand),var(--brand-2));
+  }
+  .toc-note{
+    margin:16px 10px 0;padding:12px;border-radius:10px;
+    background:#fff;border:1px dashed #DCE5F2;
+    font-size:11.5px;line-height:1.7;color:var(--muted);
+  }
+  .toc-note b{color:var(--amber-ink)}
+
+  /* ── 文档容器 ───────────────────────────── */
+  .doc{
+    background:var(--card);border:1px solid var(--line);border-radius:var(--radius);
+    box-shadow:var(--shadow);padding:44px 48px 52px;
+    scroll-margin-top:90px;
+  }
+  .doc[hidden]{display:none}
+  .doc-head{border-bottom:1px solid var(--line-2);padding-bottom:24px;margin-bottom:30px}
+  .doc-head h2{
+    margin:0 0 6px;font-size:27px;line-height:1.35;font-weight:700;color:var(--ink);
+    letter-spacing:.3px;
+  }
+  .doc-head .sub{color:var(--muted);font-size:13px;margin:0}
+  .doc-head .rule{
+    width:44px;height:3px;border-radius:2px;margin:16px 0 0;
+    background:linear-gradient(90deg,var(--brand),var(--brand-2));
+  }
+
+  .doc h3.sec{
+    font-size:17.5px;line-height:1.5;font-weight:700;color:var(--ink);
+    margin:38px 0 12px;padding-left:13px;position:relative;scroll-margin-top:88px;
+  }
+  .doc h3.sec::before{
+    content:"";position:absolute;left:0;top:.42em;bottom:.34em;width:3px;border-radius:2px;
+    background:linear-gradient(180deg,var(--brand),var(--brand-2));
+  }
+  .doc > section{margin:0;padding:0;scroll-margin-top:88px}
+  .doc > section:first-of-type h3.sec{margin-top:8px}
+  .doc h4{
+    font-size:14.5px;font-weight:650;color:var(--ink-2);
+    margin:22px 0 8px;letter-spacing:.2px;
+  }
+  .doc p{margin:10px 0;text-align:justify}
+  .doc p.lead{color:var(--ink-2)}
+  .doc strong{color:var(--ink-2);font-weight:650}
+  .doc a{color:var(--brand-2);text-decoration:none;border-bottom:1px solid rgba(46,124,246,.28)}
+  .doc a:hover{border-bottom-color:var(--brand-2)}
+  .doc ul,.doc ol{margin:10px 0;padding-left:22px}
+  .doc li{margin:6px 0}
+  .doc li::marker{color:#A9B8CD}
+  .doc ol.num{padding-left:24px}
+  .doc ol.num>li{padding-left:2px}
+
+  /* 编号小节标题：「1.1」样式由 CSS 计数生成 */
+  .doc .clause{counter-reset:sub}
+  .doc .clause > h4::before{
+    counter-increment:sub;content:counter(sub) ". ";
+    color:var(--brand-2);font-weight:700;
+  }
+
+  /* ── 提示框 ─────────────────────────────── */
+  .callout{
+    border-radius:12px;padding:16px 18px;margin:18px 0;
+    border:1px solid;font-size:14px;line-height:1.8;
+  }
+  .callout .ttl{
+    display:flex;align-items:center;gap:8px;
+    font-weight:700;font-size:13.5px;margin-bottom:6px;letter-spacing:.2px;
+  }
+  .callout .ttl svg{width:15px;height:15px;flex:0 0 auto}
+  .callout p{margin:6px 0}
+  .callout p:first-of-type{margin-top:0}
+  .callout p:last-child{margin-bottom:0}
+  .callout ul{margin:6px 0 0}
+  .c-key{background:var(--mint);border-color:#BFEEDD;color:#126B52}
+  .c-key .ttl{color:#0B7A5B}
+  .c-warn{background:var(--amber);border-color:#F5DFB4;color:#7E5714}
+  .c-warn .ttl{color:var(--amber-ink)}
+  .c-danger{background:var(--red-bg);border-color:#F8CDD4;color:#8E2433}
+  .c-danger .ttl{color:var(--red)}
+  .c-info{background:var(--sky);border-color:#CFE0F9;color:#1C457E}
+  .c-info .ttl{color:#1E4E93}
+
+  /* ── 表格 ───────────────────────────────── */
+  .tw{overflow-x:auto;margin:18px 0;border:1px solid var(--line);border-radius:12px;-webkit-overflow-scrolling:touch}
+  table{border-collapse:collapse;width:100%;font-size:13.5px;min-width:560px}
+  thead th{
+    background:var(--soft);color:var(--ink-2);font-weight:650;text-align:left;
+    padding:11px 14px;border-bottom:1px solid var(--line);white-space:nowrap;
+    font-size:12.5px;letter-spacing:.3px;
+  }
+  tbody td{padding:11px 14px;border-bottom:1px solid var(--line-2);vertical-align:top;line-height:1.7}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:nth-child(even){background:#FBFCFE}
+  td b,td strong{color:var(--ink-2)}
+  .tag{
+    display:inline-block;font-size:11px;font-weight:600;line-height:1;
+    padding:4px 7px;border-radius:5px;white-space:nowrap;
+  }
+  .tag.local{background:#E8FBF4;color:#0B7A5B}
+  .tag.cloud{background:#EAF2FF;color:#1E4E93}
+  .tag.must{background:#F0F2F6;color:#4A5A72}
+  .tag.opt{background:#FFF6E6;color:#9A6300}
+  .tag.sens{background:#FFF1F3;color:#B32B3E}
+
+  /* ── 占位符 ─────────────────────────────── */
+  .ph{
+    background:#FFF3D6;color:#8A5B00;border-bottom:1px dashed #E2B95C;
+    padding:0 2px;border-radius:3px;font-weight:500;
+  }
+  .ph-wrap{
+    margin:0 0 26px;padding:14px 16px;border-radius:12px;
+    background:#FFFBF0;border:1px solid #F2E2BC;
+    font-size:12.5px;line-height:1.75;color:#7E5714;
+  }
+  .ph-wrap b{color:#8A5B00}
+  .ph-wrap ul{margin:6px 0 0;padding-left:20px}
+
+  /* ── 速览卡片 ───────────────────────────── */
+  .glance{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin:20px 0 6px}
+  .gcard{
+    background:var(--soft);border:1px solid var(--line);border-radius:12px;
+    padding:16px 16px 14px;
+  }
+  .gcard .ic{
+    width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;
+    margin-bottom:10px;
+  }
+  .gcard .ic svg{width:16px;height:16px}
+  .gcard.g1 .ic{background:#E8FBF4;color:#0B7A5B}
+  .gcard.g2 .ic{background:#EAF2FF;color:#1E4E93}
+  .gcard.g3 .ic{background:#FFF1F3;color:#B32B3E}
+  .gcard h5{margin:0 0 4px;font-size:13.5px;color:var(--ink);font-weight:650}
+  .gcard p{margin:0;font-size:12.5px;line-height:1.7;color:#63738C;text-align:left}
+
+  /* 结尾 */
+  .doc-end{
+    margin-top:40px;padding-top:22px;border-top:1px solid var(--line-2);
+    font-size:13px;color:var(--muted);
+  }
+  .doc-end .sign{margin-top:12px;text-align:right;line-height:2}
+  .doc-end .sign b{color:var(--ink-2)}
+  .foot{
+    max-width:1120px;margin:0 auto;padding:0 24px 60px;
+    text-align:center;color:#9AA9C0;font-size:12px;line-height:1.9;
+  }
+  .backtop{
+    position:fixed;right:22px;bottom:22px;z-index:90;
+    width:42px;height:42px;border-radius:50%;border:1px solid var(--line);
+    background:#fff;color:var(--ink-2);cursor:pointer;
+    display:flex;align-items:center;justify-content:center;
+    box-shadow:0 6px 20px rgba(14,23,38,.10);
+    opacity:0;pointer-events:none;transition:opacity .25s,transform .25s;
+  }
+  .backtop.show{opacity:1;pointer-events:auto}
+  .backtop:hover{transform:translateY(-2px);color:var(--brand-2)}
+  .backtop svg{width:16px;height:16px}
+
+  /* ── 响应式 ─────────────────────────────── */
+  @media (max-width:980px){
+    .layout{grid-template-columns:minmax(0,1fr);gap:20px;padding:22px 16px 64px}
+    aside.toc{
+      position:static;max-height:none;overflow:visible;
+      background:#fff;border:1px solid var(--line);border-radius:12px;
+      padding:4px 14px;
+    }
+    aside.toc details>summary{
+      cursor:pointer;list-style:none;padding:12px 2px;font-size:13.5px;
+      font-weight:650;color:var(--ink-2);display:flex;align-items:center;gap:8px;
+    }
+    aside.toc details>summary::-webkit-details-marker{display:none}
+    aside.toc details>summary::after{
+      content:"";margin-left:auto;width:7px;height:7px;
+      border-right:1.6px solid #9AA9C0;border-bottom:1.6px solid #9AA9C0;
+      transform:rotate(45deg) translateY(-2px);transition:transform .2s;
+    }
+    aside.toc details[open]>summary::after{transform:rotate(-135deg) translateY(-2px)}
+    aside.toc .toc-title,.toc-note{display:none}
+    aside.toc ol{padding-bottom:10px}
+    .doc{padding:28px 22px 36px;border-radius:14px}
+    .doc-head h2{font-size:22px}
+    .hero-inner{padding:34px 20px 30px}
+    .hero h1{font-size:24px}
+    .hero p.lede{font-size:13.5px}
+    .glance{grid-template-columns:1fr}
+    .btn-print span{display:none}
+    .btn-print{padding:8px 10px}
+    .tabs button{padding:7px 12px;font-size:12.5px}
+    .brand-text span{display:none}
+    body{font-size:14.5px;line-height:1.8}
+  }
+  @media (max-width:600px){
+    .topbar-inner{padding:9px 14px;gap:10px}
+    .brand-text{display:none}
+    .tabs{margin-left:auto;padding:3px}
+    .tabs button{padding:7px 10px;font-size:12px}
+    .btn-print{padding:8px 9px}
+  }
+  @media (max-width:420px){
+    .topbar-inner{padding:9px 12px;gap:8px}
+    .hero h1{font-size:21px}
+  }
+
+  /* ── 打印 ───────────────────────────────── */
+  @media print{
+    body{background:#fff;font-size:11.5pt;line-height:1.75;color:#000}
+    #progress,.topbar,.hero,.backtop,aside.toc,.ph-wrap{display:none!important}
+    .layout{display:block;max-width:none;padding:0}
+    .doc{border:0;box-shadow:none;border-radius:0;padding:0}
+    .doc[hidden]{display:block!important}
+    .doc+.doc{page-break-before:always;margin-top:0}
+    .doc-head h2{font-size:20pt}
+    .doc h3.sec{font-size:13pt;page-break-after:avoid}
+    .doc h4{font-size:12pt;page-break-after:avoid}
+    table{min-width:0;font-size:10pt}
+    tr,li{page-break-inside:avoid}
+    .callout{border-width:1px;background:#fff!important;color:#000!important}
+    .callout .ttl{color:#000!important}
+    .tag{border:1px solid #ccc}
+    a{color:#000;border:0}
+  }
+</style>
+</head>
+<body>
+
+<div id="progress"></div>
+
+<!-- ══ 顶栏 ══ -->
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="brand">
+      <div class="brand-mark">L</div>
+      <div class="brand-text">
+        <b>聆悦健身</b>
+        <span>LEGAL DOCUMENTS</span>
+      </div>
+    </div>
+    <div class="tabs" role="tablist" aria-label="文档切换">
+      <button id="tab-agreement" role="tab" aria-selected="true" aria-controls="doc-agreement" data-doc="agreement">用户服务协议</button>
+      <button id="tab-privacy" role="tab" aria-selected="false" aria-controls="doc-privacy" data-doc="privacy">隐私政策</button>
+    </div>
+    <button class="btn-print" id="btnPrint" title="打印或导出 PDF">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8" rx="1"/></svg>
+      <span>打印 / PDF</span>
+    </button>
+  </div>
+</header>
+
+<!-- ══ Hero ══ -->
+<div class="hero">
+  <div class="hero-inner">
+    <div class="eyebrow"><i></i>法律文件 · 聆悦健身</div>
+    <h1>聆悦健身<br><em>用户服务协议</em> 与 <em>隐私政策</em></h1>
+    <p class="lede">本页面同时载明《聆悦健身用户服务协议》和《聆悦健身隐私政策》。请您在使用本 App 前完整阅读，特别是以<strong style="color:#fff">加粗</strong>或<strong style="color:#fff">提示框</strong>标示的健康安全、责任限制与敏感个人信息条款。</p>
+    <div class="meta-row">
+      <span class="meta-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+        生效日期 <b>2026 年 11 月 9 日</b>
+      </span>
+      <span class="meta-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 8v5l3 2"/><circle cx="12" cy="12" r="9"/></svg>
+        更新日期 <b>2026 年 11 月 9 日</b>
+      </span>
+      <span class="meta-chip">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2 3 7v6c0 5 3.8 8.4 9 9 5.2-.6 9-4 9-9V7z"/></svg>
+        版本 <b>v1.0</b> · 适用 App 版本 <b>1.0.0</b>
+      </span>
+    </div>
+  </div>
+</div>
+
+<div class="layout">
+
+  <!-- ══ 目录 ══ -->
+  <aside class="toc">
+    <details open id="tocDetails">
+      <summary>文档目录</summary>
+
+      <nav id="toc-agreement" aria-label="用户服务协议目录">
+        <div class="toc-title">用户服务协议</div>
+        <ol>
+          <li><a href="#a1">协议的接受与适用</a></li>
+          <li><a href="#a2">定义</a></li>
+          <li><a href="#a3">账号注册、登录与安全</a></li>
+          <li><a href="#a4">服务内容与服务规则</a></li>
+          <li><a href="#a5">用户行为规范</a></li>
+          <li><a href="#a6">健康与运动安全提示</a></li>
+          <li><a href="#a7">知识产权</a></li>
+          <li><a href="#a8">第三方服务与外部链接</a></li>
+          <li><a href="#a9">服务费用</a></li>
+          <li><a href="#a10">服务的变更、中断与终止</a></li>
+          <li><a href="#a11">免责与责任限制</a></li>
+          <li><a href="#a12">未成年人使用</a></li>
+          <li><a href="#a13">协议的更新</a></li>
+          <li><a href="#a14">法律适用与争议解决</a></li>
+          <li><a href="#a15">联系我们</a></li>
+          <li><a href="#a16">其他条款</a></li>
+        </ol>
+      </nav>
+
+      <nav id="toc-privacy" aria-label="隐私政策目录" hidden>
+        <div class="toc-title">隐私政策</div>
+        <ol>
+          <li><a href="#p0">一分钟速览</a></li>
+          <li><a href="#p1">我们如何收集和使用信息</a></li>
+          <li><a href="#p2">设备权限调用清单</a></li>
+          <li><a href="#p3">本地存储与同类技术</a></li>
+          <li><a href="#p4">委托处理、共享与披露</a></li>
+          <li><a href="#p5">信息的存储与保护</a></li>
+          <li><a href="#p6">您的个人信息权利</a></li>
+          <li><a href="#p7">未成年人信息保护</a></li>
+          <li><a href="#p8">本政策的更新</a></li>
+          <li><a href="#p9">如何联系我们</a></li>
+          <li><a href="#pa">附一：信息收集清单</a></li>
+          <li><a href="#pb">附二：第三方组件说明</a></li>
+        </ol>
+      </nav>
+    </details>
+
+    <div class="toc-note">
+      <b>填写提示：</b>文中以 <span class="ph">【】</span> 标注的内容为待填写项（运营者全称、联系方式等），请替换为实际信息后再上线。
+    </div>
+  </aside>
+
+  <!-- ══════════════════════════════════════
+       用户服务协议
+  ═══════════════════════════════════════ -->
+  <main>
+    <article class="doc" id="doc-agreement" role="tabpanel" aria-labelledby="tab-agreement">
+
+      <div class="doc-head">
+        <h2>聆悦健身用户服务协议</h2>
+        <p class="sub">User Service Agreement · 版本 v1.0 · 生效日期 2026 年 11 月 9 日</p>
+        <div class="rule"></div>
+      </div>
+
+      <div class="ph-wrap">
+        <b>发布前请替换以下信息：</b>
+        <ul>
+          <li>运营者全称：<span class="ph">【运营者全称】</span>；注册地址：<span class="ph">【注册地址】</span></li>
+          <li>客服邮箱：<span class="ph">【客服邮箱】</span>；客服电话：<span class="ph">【客服电话】</span></li>
+          <li>若已开通付费会员，请补充第 9 条的具体价格与退订规则</li>
+        </ul>
+      </div>
+
+      <!-- 1 -->
+<section id="a1">
+      <h3 class="sec">一、协议的接受与适用</h3>
+      <p>1.1 本协议是您与 <strong class="ph">【运营者全称】</strong>（以下简称“我们”）之间就您下载、安装、注册、登录和使用 <strong>聆悦健身</strong> 移动应用程序（以下简称“本 App”或“本服务”）所订立的协议。</p>
+      <p>1.2 您在注册页面勾选“我已阅读并同意《用户协议》和《隐私政策》”，或实际使用本服务，即表示您已充分阅读、理解并接受本协议全部内容。若您不同意本协议任何条款，请停止注册并停止使用本服务。</p>
+      <p>1.3 本协议与《聆悦健身隐私政策》共同构成您与我们之间的完整约定。隐私政策是本协议不可分割的组成部分，与本协议具有同等效力；两者就个人信息保护事项约定不一致的，以《隐私政策》为准。</p>
+      <p>1.4 我们可能根据法律法规变化或业务调整修订本协议，修订后的协议将在 App 内公示。若修订内容涉及您的重大权益，我们会以弹窗、站内提示等显著方式另行通知。修订生效后您继续使用本服务的，视为接受修订内容。</p>
+
+      <!-- 2 -->
+</section>
+
+<section id="a2">
+      <h3 class="sec">二、定义</h3>
+      <ul>
+        <li><strong>本服务</strong>：我们通过 聆悦健身 App 向您提供的训练计划生成、AI 动作识别与计数、语音交互、训练记录管理、身体数据记录、意见反馈等功能及相应技术支持。</li>
+        <li><strong>账号</strong>：您以手机号码为标识注册的、用于登录和使用本服务的凭证。</li>
+        <li><strong>用户内容</strong>：您在使用本服务过程中提交、上传或形成的文字、图片、身体数据、训练记录、反馈内容等。</li>
+        <li><strong>AI 识别结果</strong>：本 App 通过摄像头采集画面并在设备本地运行姿态识别模型后，输出的关节角度、动作次数、姿态评分等计算结果。</li>
+        <li><strong>端侧处理</strong>：指数据仅在您的移动设备本地完成计算，不上传至我们的服务器的处理方式。</li>
+      </ul>
+
+      <!-- 3 -->
+</section>
+
+<section id="a3">
+      <h3 class="sec">三、账号注册、登录与安全</h3>
+
+      <h4>3.1 注册条件</h4>
+      <p>您应具备与所从事行为相适应的民事行为能力。未满 18 周岁的未成年人应在监护人陪同下阅读本协议，并在监护人同意后使用本服务；未满 14 周岁的儿童，我们还将在取得其监护人单独同意后方提供相应服务。</p>
+
+      <h4>3.2 真实信息</h4>
+      <p>您应使用本人合法持有的手机号码注册，并通过短信验证码完成校验。您承诺不冒用他人身份或手机号码注册。您填写的昵称、身高、体重、训练目标等信息应真实、准确，否则可能影响训练计划与热量估算的合理性。</p>
+
+      <h4>3.3 账号安全</h4>
+      <p>账号仅限您本人使用，不得出借、出租、转让、赠与或售卖。您应妥善保管账号密码与短信验证码，因您保管不当、主动泄露或遭受他人攻击导致的损失，由您自行承担。发现账号被盗用或存在异常登录时，请立即通过第 15 条方式联系我们，或通过“忘记密码”重置登录凭证。</p>
+
+      <h4>3.4 账号注销</h4>
+      <p>您可随时通过 <strong>我的 → 设置 → 注销账号</strong> 自行注销账号。注销后，您的账号及关联的问卷、身体数据、训练计划、训练记录等信息将被<strong>永久删除且无法恢复</strong>，请谨慎操作。注销完成后我们不再向您提供本服务，法律法规另有规定或为处理历史争议所必需的信息除外。</p>
+
+      <h4>3.5 一号一账号</h4>
+      <p>同一手机号码仅可注册一个账号。若您此前通过其他方式（如第三方授权）产生过账号，请在注册前确认，避免重复注册导致数据分散。</p>
+
+      <!-- 4 -->
+</section>
+
+<section id="a4">
+      <h3 class="sec">四、服务内容与服务规则</h3>
+      <p class="lead">我们根据您填写的训练问卷（训练目标、训练部位、当前与目标体重、体型、健康状况、课程等级、既往伤病、日常活动量、可训练时间与单次时长、可用器械等）为您生成训练计划，并在训练过程中提供辅助。具体功能包括：</p>
+
+      <h4>4.1 个性化训练计划</h4>
+      <p>基于您的问卷与历史训练记录，系统自动生成阶段性的训练安排（按周排期、动作组合、组数与次数目标）。计划由算法生成，仅供参考，您可自行调整或放弃执行。</p>
+
+      <h4>4.2 AI 动作识别与自动计数</h4>
+      <p>开启摄像头后，本 App 使用集成于应用内的姿态识别模型，在您的设备本地实时识别人体关键点，据此计算关节角度变化并统计动作次数、评估动作质量，形成“AI 计数”训练记录。该过程<strong>不需要联网</strong>，画面<strong>不录制、不保存、不上传</strong>。</p>
+
+      <h4>4.3 语音唤醒与语音交互</h4>
+      <p>在您授权麦克风权限后，本 App 可通过本地关键词唤醒模型（唤醒词由 App 版本决定）开启一次语音交互，并通过本地语音识别模型将语音转为文字以执行指令（如开始、暂停、计数播报）。语音识别在设备本地完成，音频<strong>不写入文件、不上传服务器</strong>；播报功能调用您设备系统自带的语音合成引擎。</p>
+
+      <h4>4.4 训练记录与数据统计</h4>
+      <p>完成训练后，本 App 将记录动作名称、组数、目标次数、完成次数、有效次数、用时、姿态评分、预计消耗热量、主观感受与备注，并支持按日期查看历史记录与统计。</p>
+
+      <h4>4.5 身体数据记录</h4>
+      <p>您可手动记录体重、体脂率等身体数据并按日期查看变化趋势。该类数据由您主动填写，我们不通过硬件或第三方自动采集。</p>
+
+      <h4>4.6 意见反馈</h4>
+      <p>您可通过“帮助与反馈”提交问题与建议（可附图片），我们将在合理期限内处理并通过 App 内反馈记录向您回复。</p>
+
+      <h4>4.7 服务的中断与调整</h4>
+      <p>为保障服务稳定与安全，我们可能进行系统维护、版本升级、功能下线或接口调整。我们将尽可能提前公告；因维护、升级或不可抗力导致服务短时中断的，我们不承担违约责任，但会尽力缩短中断时间并保护您的数据安全。</p>
+
+      <!-- 5 -->
+</section>
+
+<section id="a5">
+      <h3 class="sec">五、用户行为规范</h3>
+      <p>您承诺在使用本服务过程中遵守法律法规与公序良俗，不得实施下列行为：</p>
+      <ol class="num">
+        <li>利用本服务从事任何违法违规活动，或发布、传播含有违法、淫秽、暴力、侮辱诽谤、侵犯他人合法权益内容的信息；</li>
+        <li>以任何方式干扰、破坏本服务的正常运行，包括但不限于使用外挂、自动化脚本、爬虫批量请求接口、恶意刷取验证码或短信；</li>
+        <li>对本 App 进行反向工程、反向编译、反汇编，或试图获取源代码、模型权重、密钥等非公开内容；</li>
+        <li>绕过、破解或删除本 App 中的安全措施、权限校验、身份验证机制；</li>
+        <li>利用本服务收集、存储、上传他人个人信息或侵犯他人肖像权、隐私权的内容（例如在摄像头前拍摄他人并上传）；</li>
+        <li>冒用他人身份注册、登录，或盗用他人账号、验证码；</li>
+        <li>将本服务用于任何医疗诊断、治疗目的，或向他人宣称本 App 具备医疗功效；</li>
+        <li>其他违反法律法规、本协议或损害我们及第三方合法权益的行为。</li>
+      </ol>
+      <p>若您违反上述规范，我们有权视情节采取警示、限制功能、暂停或终止服务、注销账号等措施，并保留追究法律责任的权利；涉嫌违法犯罪的，将依法向有关主管部门报告并配合调查。</p>
+
+      <!-- 6 -->
+</section>
+
+<section id="a6">
+      <h3 class="sec">六、健康与运动安全提示（<span style="color:var(--red)">请重点阅读</span>）</h3>
+
+      <div class="callout c-danger">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          本 App 不是医疗器械，不提供医疗或康复建议
+        </div>
+        <p>聆悦健身是一款<strong>运动健身辅助工具</strong>。本 App 提供的训练计划、姿态评分、热量估算等内容均由算法依据您填写的信息生成，<strong>不构成任何医疗诊断、治疗方案、康复指导或专业教练服务</strong>，不能替代执业医师、康复治疗师或持证教练的专业意见。</p>
+      </div>
+
+      <h4>6.1 运动风险由您自行评估</h4>
+      <p>体育锻炼本身存在肌肉拉伤、关节损伤、心血管意外等风险。您应在开始任何训练计划前确认自身健康状况适合运动。若您存在下列情形之一，请在<strong>事先咨询医生</strong>并取得许可后再使用本服务，或遵医嘱调整训练内容：心脏病、高血压、糖尿病、癫痫、严重骨关节疾病、近期手术、妊娠期或产后恢复期、既往运动损伤未愈、以及其他不宜剧烈运动的疾病。</p>
+
+      <h4>6.2 AI 识别存在误差</h4>
+      <p>受拍摄角度、光线、遮挡、着装、设备性能等因素影响，姿态识别与自动计数<strong>可能出现漏计、多计或误判</strong>，姿态评分亦为算法估算值而非专业评估结论。请勿将识别结果作为判断动作是否标准、是否受伤的唯一依据。训练中如感到疼痛、眩晕、胸闷、呼吸困难等不适，请<strong>立即停止</strong>并视情况就医。</p>
+
+      <h4>6.3 热量与体重数据仅供参考</h4>
+      <p>消耗热量、体脂率变化等数值基于公式与您填写的数据估算，与实测值可能存在偏差，不应作为医疗、营养或商业决策依据。</p>
+
+      <h4>6.4 责任承担</h4>
+      <p>您应自行选择适合自身状况的训练强度与动作，并对训练过程中的安全负责。因您未遵循本条提示、隐瞒健康状况、自行调整动作或超负荷训练导致的损害，由您自行承担；我们存在过错的，依法承担相应责任。</p>
+
+      <!-- 7 -->
+</section>
+
+<section id="a7">
+      <h3 class="sec">七、知识产权</h3>
+      <p>7.1 本 App 的软件、界面设计、图形图标、文字说明、训练课程编排、数据库结构及其组合，其著作权、商标权及其他知识产权归我们或相关权利人所有。未经书面许可，任何人不得复制、修改、传播、出租、出售或用于商业目的。</p>
+      <p>7.2 本 App 内集成的开源软件（如 sherpa-onnx 语音引擎、Ultralytics YOLO 姿态识别框架等）依照各自的开源许可证授权使用，相关权利归其作者所有，具体见《隐私政策》附二。</p>
+      <p>7.3 您对自己提交的用户内容（如反馈文字与图片）保留权利。为向您提供服务之目的，您授予我们在必要范围内存储、处理、展示该内容的非独占许可；该许可不涉及对外公开披露，且随账号注销而终止。</p>
+      <p>7.4 您不得使用我们的名称、商标、标识作为自身宣传，或作出任何使人误认为存在合作、代理、担保关系的意思表示。</p>
+
+      <!-- 8 -->
+</section>
+
+<section id="a8">
+      <h3 class="sec">八、第三方服务与外部链接</h3>
+      <p>8.1 本 App 的语音播报功能调用您设备系统自带的语音合成（TTS）引擎。该引擎由您的设备厂商或操作系统提供，其数据处理行为受该厂商隐私政策约束，我们无法控制。您可在系统设置中关闭或更换 TTS 引擎。</p>
+      <p>8.2 本 App 可能包含指向第三方网站或页面的链接（如“关于我们”中的公司网站）。您点击后将离开本 App，第三方网站的信息处理行为不适用本协议与我们的隐私政策，请您自行审阅其条款。</p>
+      <p>8.3 本 App 目前<strong>未集成</strong>第三方广告、统计分析、消息推送或社交登录 SDK。若未来引入，我们将提前更新《隐私政策》并依法取得您的同意。</p>
+
+      <!-- 9 -->
+</section>
+
+<section id="a9">
+      <h3 class="sec">九、服务费用</h3>
+      <p>9.1 本服务当前<strong>免费</strong>向您提供。您使用本服务产生的网络流量费、设备费用由您自行承担。</p>
+      <p>9.2 我们可能在未来就部分增值功能收取费用。收费前，我们会在相应页面显著位置公示收费项目、价格、计费方式与退订规则，由您自主选择是否购买；未取得您明确同意，不会自动扣费。</p>
+      <p>9.3 若通过应用商店完成支付，退款事宜依该应用商店的规则办理。</p>
+
+      <!-- 10 -->
+</section>
+
+<section id="a10">
+      <h3 class="sec">十、服务的变更、中断与终止</h3>
+      <p>10.1 我们有权根据经营策略调整服务内容，或决定终止运营本 App。终止运营前，我们将提前不少于 <strong>30 日</strong>在 App 内公告，并为您提供数据导出或删除的合理安排。</p>
+      <p>10.2 出现下列情形之一时，我们可中止或终止向您提供服务，且无需承担违约责任：您严重违反本协议；您的行为可能危及服务安全或他人合法权益；应司法机关、行政机关的合法要求；不可抗力或第三方原因导致服务无法继续。</p>
+      <p>10.3 您可随时停止使用本服务并注销账号。账号注销后，本协议终止，但关于知识产权、免责与责任限制、争议解决等条款仍然有效。</p>
+
+      <!-- 11 -->
+</section>
+
+<section id="a11">
+      <h3 class="sec">十一、免责与责任限制</h3>
+      <p>11.1 我们将尽合理努力保障服务的连续性与安全性，但<strong>不对服务完全不中断、无差错作出保证</strong>。因网络故障、设备故障、系统维护、黑客攻击、不可抗力等非我们原因导致的服务中断或数据延迟，我们不承担责任，但会采取合理措施减少影响。</p>
+      <p>11.2 您理解并同意：AI 识别结果、训练计划、热量与体脂估算均属于<strong>参考性信息</strong>，我们不对其绝对准确性、适用性或特定健身效果作出承诺。</p>
+      <p>11.3 在法律允许的最大范围内，我们对因使用或无法使用本服务产生的间接损失、附带损失、利润损失不承担赔偿责任。因我们故意或重大过失造成您人身损害或财产损失的，依法承担相应责任。</p>
+      <p>11.4 本条不排除或限制依法不可排除或限制的责任，包括因故意或重大过失造成的人身损害赔偿责任。</p>
+
+      <!-- 12 -->
+</section>
+
+<section id="a12">
+      <h3 class="sec">十二、未成年人使用</h3>
+      <p>12.1 若您为未满 18 周岁的未成年人，应在监护人同意与指导下使用本服务，并由监护人协助判断训练强度是否适合您的年龄与身体状况。</p>
+      <p>12.2 若您为不满 14 周岁的儿童，请您与监护人共同阅读本协议与《隐私政策》，并在取得监护人<strong>单独同意</strong>后再注册使用。我们不会在未取得监护人同意的情况下处理儿童个人信息。</p>
+      <p>12.3 监护人如发现在未获同意的情况下儿童注册了本服务，可通过第 15 条方式联系我们，我们将及时删除相关账号与信息。</p>
+
+      <!-- 13 -->
+</section>
+
+<section id="a13">
+      <h3 class="sec">十三、协议的更新</h3>
+      <p>13.1 我们可能因法律法规变化、监管要求或业务调整修订本协议，修订后的协议将在 App 内“隐私与账号”或“关于我们”页面公布，并标注更新日期。</p>
+      <p>13.2 修订内容涉及服务内容重大调整、责任限制加重、争议解决方式变更等对您权益有重大影响的事项时，我们将以弹窗、红点提示等显著方式通知您，并在必要时重新取得您的同意。</p>
+      <p>13.3 若您不同意修订内容，应停止使用本服务并可注销账号；继续使用即视为接受修订后的协议。</p>
+
+      <!-- 14 -->
+</section>
+
+<section id="a14">
+      <h3 class="sec">十四、法律适用与争议解决</h3>
+      <p>14.1 本协议的订立、效力、解释、履行及争议解决均适用<strong>中华人民共和国大陆地区法律</strong>（不含冲突法规则）。</p>
+      <p>14.2 因本协议产生的争议，双方应首先友好协商解决；协商不成的，任何一方均可向<strong class="ph">【运营者所在地】</strong>有管辖权的人民法院提起诉讼。</p>
+      <p>14.3 本协议任一条款被认定无效或不可执行，不影响其余条款的效力。</p>
+
+      <!-- 15 -->
+</section>
+
+<section id="a15">
+      <h3 class="sec">十五、联系我们</h3>
+      <p>如您对本协议有任何疑问、意见或投诉，可通过以下方式与我们联系，我们将在收到后 <strong>15 个工作日</strong>内答复：</p>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:34%">联系渠道</th><th>信息</th></tr></thead>
+          <tbody>
+            <tr><td>运营者</td><td><span class="ph">【运营者全称】</span></td></tr>
+            <tr><td>注册地址</td><td><span class="ph">【注册地址】</span></td></tr>
+            <tr><td>客服邮箱</td><td><span class="ph">【客服邮箱，例如 service@example.com】</span></td></tr>
+            <tr><td>客服电话</td><td><span class="ph">【客服电话】</span>（工作日 9:00–18:00）</td></tr>
+            <tr><td>App 内渠道</td><td>我的 → 帮助与反馈 → 意见反馈</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 16 -->
+</section>
+
+<section id="a16">
+      <h3 class="sec">十六、其他条款</h3>
+      <p>16.1 我们通过 App 内通知、弹窗、页面公告或您预留的手机号码向您发送的通知，均视为有效送达。</p>
+      <p>16.2 本协议标题仅为方便阅读而设，不影响条款含义的解释。</p>
+      <p>16.3 我们未行使或延迟行使本协议项下任何权利，不构成对该权利的放弃。</p>
+      <p>16.4 本协议部分或全部转让给关联方或受让方时，我们将提前公告；您不同意转让的，可停止使用并注销账号。</p>
+
+</section>
+
+      <div class="doc-end">
+        <p>请您再次确认：您已阅读并理解本协议全部内容，特别是第六条健康与运动安全提示、第十一条免责与责任限制条款。</p>
+        <div class="sign">
+          <b class="ph">【运营者全称】</b><br>
+          2026 年 11 月 9 日
+        </div>
+      </div>
+    </article>
+
+    <!-- ══════════════════════════════════════
+         隐私政策
+    ═══════════════════════════════════════ -->
+    <article class="doc" id="doc-privacy" role="tabpanel" aria-labelledby="tab-privacy" hidden>
+
+      <div class="doc-head">
+        <h2>聆悦健身隐私政策</h2>
+        <p class="sub">Privacy Policy · 版本 v1.0 · 生效日期 2026 年 11 月 9 日</p>
+        <div class="rule"></div>
+      </div>
+
+      <p class="lead"><strong class="ph">【运营者全称】</strong>（以下简称“我们”）深知个人信息对您的重要性，并会尽全力保护您的个人信息安全可靠。我们依据《中华人民共和国个人信息保护法》《中华人民共和国网络安全法》《中华人民共和国数据安全法》及相关国家标准，遵循<strong>合法正当、最小必要、公开透明、目的限制</strong>等原则处理您的个人信息。</p>
+      <p>本政策说明：我们收集哪些信息、为什么收集、如何保存与保护、与谁共享，以及您如何行使自己的权利。<strong>请您在使用本 App 前仔细阅读，特别是以红色提示框标注的敏感个人信息条款。</strong></p>
+
+      <!-- 速览 -->
+<section id="p0">
+      <h3 class="sec">一分钟速览</h3>
+      <div class="glance">
+        <div class="gcard g1">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="3" y="6" width="18" height="14" rx="3"/><circle cx="12" cy="13" r="3.2"/><path d="M8 6l1.4-2h5.2L16 6"/></svg></div>
+          <h5>视频与语音不出手机</h5>
+          <p>摄像头画面与麦克风音频<strong>仅在设备本地</strong>由 AI 模型处理，不录制、不保存、不上传。</p>
+        </div>
+        <div class="gcard g2">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="19" cy="17" r="2.4"/></svg></div>
+          <h5>只收集训练必需的信息</h5>
+          <p>手机号、昵称、身体与训练数据，用于登录、生成计划、记录训练，不用于广告画像。</p>
+        </div>
+        <div class="gcard g3">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 2 3 7v6c0 5 3.8 8.4 9 9 5.2-.6 9-4 9-9V7z"/><path d="M9 12l2.2 2.2L15.5 10"/></svg></div>
+          <h5>不出售、不共享给广告商</h5>
+          <p>我们<strong>不向任何第三方出售</strong>您的个人信息，也未集成第三方广告或统计 SDK。</p>
+        </div>
+      </div>
+      <p style="font-size:13px;color:var(--muted);margin-top:12px">完整细节见下文各条；您也可以直接查看 <a href="#pa">附一：个人信息收集与使用清单</a>，一览所有信息项。</p>
+
+      <!-- 1 -->
+</section>
+
+<section id="p1">
+      <h3 class="sec">一、我们如何收集和使用您的个人信息</h3>
+      <p>我们仅在实现具体功能所必需的最小范围内收集信息。下表与下文按<strong>功能场景</strong>说明收集内容、处理方式与必要性。</p>
+
+      <h4>1.1 注册、登录与账号管理</h4>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:22%">信息项</th><th style="width:30%">使用目的</th><th style="width:16%">是否必需</th><th>处理方式</th></tr></thead>
+          <tbody>
+            <tr><td>手机号码</td><td>注册、短信验证码校验、账号登录、找回密码</td><td><span class="tag must">必需</span></td><td><span class="tag cloud">上传服务器</span></td></tr>
+            <tr><td>登录密码</td><td>账号密码登录、身份校验</td><td><span class="tag must">必需</span>（密码登录时）</td><td><span class="tag cloud">加密后上传</span></td></tr>
+            <tr><td>短信验证码</td><td>校验手机号真实性、防刷</td><td><span class="tag must">必需</span>（验证码登录/注册时）</td><td><span class="tag cloud">上传校验后即失效</span></td></tr>
+            <tr><td>图形验证码</td><td>防止短信接口被恶意刷取</td><td><span class="tag must">必需</span></td><td><span class="tag cloud">上传校验后即失效</span></td></tr>
+            <tr><td>昵称</td><td>账号标识、界面展示</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">上传服务器</span></td></tr>
+            <tr><td>头像图片</td><td>个人资料展示</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">上传服务器</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>您可选择<strong>不设置昵称与头像</strong>，此时界面将展示默认头像与脱敏手机号，不影响其他功能。短信验证码由我们委托的短信服务商下发，我们会向其提供您的手机号码与短信内容，仅用于发送验证码。</p>
+
+      <h4>1.2 训练问卷与训练偏好</h4>
+      <p>为实现个性化计划生成，我们会在您注册后通过问卷收集：训练目标、训练部位、当前体重与目标体重、体型与期望体型、当前身体状态、课程等级、既往伤病情况、日常活动量、每周可训练日、偏好训练时间段、单次训练时长、可用器械，以及您的训练经验与每周训练次数。</p>
+      <div class="callout c-danger">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          涉及敏感个人信息，需您单独同意
+        </div>
+        <p>其中<strong>体重、体脂率等身体数据</strong>以及<strong>既往伤病、慢性疾病等健康信息</strong>属于《个人信息保护法》规定的<strong>敏感个人信息</strong>。我们仅在您主动填写并单独勾选同意后处理该类信息，用途<strong>仅限于</strong>生成与调整训练计划、规避可能加重伤病的动作、估算运动消耗；<strong>不会</strong>用于广告推送、用户画像营销或向任何第三方提供。</p>
+        <p>您有权拒绝提供上述信息，此时我们仅能提供通用训练内容，无法生成个性化计划；您也可随时在“用户偏好”或“问卷”页面修改、删除这些信息。</p>
+      </div>
+
+      <h4>1.3 AI 动作识别（摄像头）</h4>
+      <div class="callout c-key">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+          端侧处理：画面不出设备
+        </div>
+        <p>您开启“AI 计数”功能时，本 App 调用摄像头采集实时画面，在<strong>您的设备本地</strong>运行姿态识别模型，输出人体关键点坐标、关节角度、动作次数与姿态评分。原始画面与视频帧<strong>不写入存储、不上传服务器、不用于训练任何模型</strong>，关闭页面后即从内存释放。</p>
+        <p>上传至服务器的<strong>仅为识别结果</strong>（动作名称、组数、次数、用时、姿态评分、消耗热量等结构化数值），用于生成训练记录与统计。</p>
+      </div>
+      <p>摄像头权限属于<strong>可选权限</strong>。您拒绝授权后，仍可使用训练计划、手动记录训练、查看统计等功能，仅无法使用 AI 自动计数。</p>
+
+      <h4>1.4 语音唤醒与语音识别（麦克风）</h4>
+      <div class="callout c-key">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 6 9 17l-5-5"/></svg>
+          离线识别：音频不上传
+        </div>
+        <p>语音唤醒与语音转文字均使用集成在 App 内的离线模型（sherpa-onnx）在设备本地完成：麦克风采集的音频流仅用于实时计算唤醒词与识别指令，<strong>不生成录音文件、不上传服务器、不做声纹识别</strong>。识别出的文字仅用于当次指令执行，不长期保存。</p>
+        <p>语音播报使用您设备系统自带的语音合成引擎，文字内容可能由系统引擎处理（是否联网取决于系统设置与厂商实现），我们无法控制该环节。</p>
+      </div>
+      <p>麦克风权限属于<strong>可选权限</strong>。拒绝授权后，语音唤醒与语音指令不可用，其他功能不受影响。</p>
+
+      <h4>1.5 训练记录与身体数据</h4>
+      <p>为向您展示训练历史与进度变化，我们会保存：训练日期、动作、组数、目标次数、完成次数、有效次数、用时、记录方式（AI 计数 / 手动）、姿态评分、消耗热量、主观感受、备注；以及您手动填写的记录日期、体重、体脂率。</p>
+
+      <h4>1.6 意见反馈与图片上传</h4>
+      <p>您提交意见反馈时，我们会收集反馈文字、反馈类型、提交时间，以及您主动选择上传的图片（例如界面截图）。图片通过相册或相机选取，用于定位问题。该内容仅用于客服处理与产品改进，不对外公开。</p>
+
+      <h4>1.7 保障服务安全与稳定运行</h4>
+      <p>为防止短信接口被刷、账号被撞库、接口被恶意调用，我们的服务器会记录必要的<strong>网络日志</strong>（访问时间、请求接口、IP 地址、设备与系统版本、错误码）。该类日志仅用于安全审计与故障排查，保存期限不超过 <strong>6 个月</strong>，不用于任何营销目的。</p>
+      <p>本 App 在开发调试版本中会在本地输出运行日志，<strong>正式发布版本不会将日志上传至服务器</strong>，也不包含您的账号密码、验证码等敏感内容。</p>
+
+      <h4>1.8 我们不会做的事</h4>
+      <ul>
+        <li>不会在后台静默开启摄像头或麦克风；相关功能仅在您进入对应页面并授权后运行，离开页面即停止。</li>
+        <li>不会读取您的通讯录、短信、通话记录、位置信息、剪贴板内容。</li>
+        <li>不会收集您的应用安装列表、IMEI、MAC 地址等设备标识用于广告追踪。</li>
+        <li>不会将您的健康与身体数据用于自动化决策以外的商业用途，也不会据此对您实行不合理的差别待遇。</li>
+      </ul>
+
+      <!-- 2 -->
+</section>
+
+<section id="p2">
+      <h3 class="sec">二、设备权限调用清单</h3>
+      <p>本 App 仅在实现对应功能时申请系统权限，您可随时在“系统设置 → 应用 → 聆悦健身 → 权限”中查看、关闭或撤回授权。关闭权限不影响其他功能的正常使用。</p>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:18%">权限</th><th style="width:26%">调用场景</th><th style="width:18%">是否可拒绝</th><th>拒绝后的影响</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><b>相机</b><br><span style="color:var(--muted);font-size:12px">CAMERA / NSCameraUsageDescription</span></td>
+              <td>AI 动作识别与自动计数；拍摄头像</td>
+              <td><span class="tag opt">可拒绝</span></td>
+              <td>无法使用 AI 计数与拍照设置头像，可手动记录训练、从相册选择头像</td>
+            </tr>
+            <tr>
+              <td><b>麦克风</b><br><span style="color:var(--muted);font-size:12px">RECORD_AUDIO / NSMicrophoneUsageDescription</span></td>
+              <td>语音唤醒词检测、语音指令识别</td>
+              <td><span class="tag opt">可拒绝</span></td>
+              <td>无法使用语音唤醒与语音指令，可手动操作界面</td>
+            </tr>
+            <tr>
+              <td><b>相册 / 照片</b><br><span style="color:var(--muted);font-size:12px">NSPhotoLibraryUsageDescription</span></td>
+              <td>从相册选择头像、上传反馈截图</td>
+              <td><span class="tag opt">可拒绝</span></td>
+              <td>无法更换头像或上传图片，不影响其他功能</td>
+            </tr>
+            <tr>
+              <td><b>网络</b><br><span style="color:var(--muted);font-size:12px">INTERNET</span></td>
+              <td>登录注册、数据同步、加载训练内容</td>
+              <td><span class="tag must">功能必需</span></td>
+              <td>无法登录与同步数据，仅可浏览本地内容</td>
+            </tr>
+            <tr>
+              <td><b>音频设置</b><br><span style="color:var(--muted);font-size:12px">MODIFY_AUDIO_SETTINGS</span></td>
+              <td>调整音频通道以配合语音播报与录音</td>
+              <td><span class="tag opt">系统级</span></td>
+              <td>可能影响语音音量与播报效果</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="callout c-warn">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
+          关于权限撤回
+        </div>
+        <p>在 Android 6.0 及以上、iOS 12 及以上系统中，撤回权限后 App 将立即失去对应能力；部分机型需重启 App 生效。撤回授权不影响此前基于您的同意已进行的处理活动的效力。</p>
+      </div>
+
+      <!-- 3 -->
+</section>
+
+<section id="p3">
+      <h3 class="sec">三、本地存储与同类技术</h3>
+      <p>3.1 为记住您的登录状态、减少重复登录、提升启动速度，本 App 会在设备本地使用系统提供的键值存储（SharedPreferences / UserDefaults）保存登录令牌、基础配置与缓存数据。这些数据存储在您的设备上，卸载 App 即被系统清除。</p>
+      <p>3.2 本 App <strong>不使用</strong> Cookie、网页埋点、广告标识符（IDFA / OAID）或第三方统计分析工具。</p>
+      <p>3.3 语音与姿态识别所需的模型文件（约数 MB 至数十 MB）会在首次使用时从 App 内置资源复制到应用私有目录，仅用于本地推理，不含您的任何个人信息。</p>
+
+      <!-- 4 -->
+</section>
+
+<section id="p4">
+      <h3 class="sec">四、委托处理、共享、转让与公开披露</h3>
+
+      <h4>4.1 委托处理</h4>
+      <p>为向您发送短信验证码，我们会委托具备电信增值业务资质的短信服务商处理您的手机号码与短信内容，并通过协议约束其仅按我们的指示处理、采取保密与安全措施。除此之外，我们不会将您的个人信息委托其他方处理。</p>
+
+      <h4>4.2 共享</h4>
+      <p>我们<strong>不会向任何第三方出售、出租或非法提供</strong>您的个人信息。仅在下列情形下共享：</p>
+      <ul>
+        <li>已取得您的<strong>单独同意</strong>；</li>
+        <li>依据法律法规、司法或行政机关的强制性要求；</li>
+        <li>为维护您或其他个人的生命、财产等重大合法权益且难以取得本人同意；</li>
+        <li>为履行我们在法律上的义务所必需。</li>
+      </ul>
+
+      <h4>4.3 转让</h4>
+      <p>因合并、分立、收购、资产转让等原因需要转移个人信息的，我们会告知您接收方的名称与联系方式，并要求接收方继续履行本政策的义务；接收方变更原处理目的、方式的，将重新取得您的同意。</p>
+
+      <h4>4.4 公开披露</h4>
+      <p>我们不会公开披露您的个人信息，除非取得您的单独同意或法律法规强制要求。本 App 目前<strong>没有</strong>排行榜、社区、动态等公开展示功能。</p>
+
+      <!-- 5 -->
+</section>
+
+<section id="p5">
+      <h3 class="sec">五、个人信息的存储与保护</h3>
+
+      <h4>5.1 存储地点</h4>
+      <p>我们在中华人民共和国境内收集和产生的个人信息，<strong>存储于中国境内</strong>的服务器。目前我们不向境外提供您的个人信息；如未来确需跨境提供，我们将依法履行安全评估、标准合同或认证等程序，并单独取得您的同意。</p>
+
+      <h4>5.2 存储期限</h4>
+      <p>我们仅在实现处理目的所必需的最短期限内保存您的个人信息：</p>
+      <ul>
+        <li><strong>账号与训练数据</strong>：账号存续期间保存；您注销账号后<b>立即删除</b>或匿名化处理（后台将同步删除账号及其问卷、身体数据、训练计划与训练记录）。</li>
+        <li><strong>反馈记录</strong>：自处理完毕之日起保存 <b>2 年</b>，期满后删除或匿名化。</li>
+        <li><strong>网络与安全日志</strong>：不超过 <b>6 个月</b>。</li>
+        <li>法律法规另有强制留存要求的（如网络安全事件相关记录），从其规定。</li>
+      </ul>
+
+      <h4>5.3 安全措施</h4>
+      <p>我们采取符合行业通行标准的安全措施保护您的信息，包括：</p>
+      <ul>
+        <li><strong>传输加密</strong>：客户端与服务器之间的数据传输采用 TLS/HTTPS 加密；</li>
+        <li><strong>存储保护</strong>：账号密码经不可逆加密算法处理后存储，服务端数据访问需通过身份与权限校验；</li>
+        <li><strong>访问控制</strong>：按最小必要原则授予内部人员数据访问权限，并留存操作审计记录；</li>
+        <li><strong>安全审计</strong>：定期开展漏洞扫描与安全检查，及时修复风险。</li>
+      </ul>
+
+      <div class="callout c-warn">
+        <div class="ttl">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
+          安全提示
+        </div>
+        <p>互联网环境并非绝对安全。请您使用复杂度较高的密码、不向他人透露验证码，并在公共设备上使用后及时退出登录。若发生个人信息安全事件，我们将按法律法规要求及时告知您事件情况、可能影响、我们已采取的措施及您可自主防范的建议，并向监管部门报告。</p>
+      </div>
+
+      <!-- 6 -->
+</section>
+
+<section id="p6">
+      <h3 class="sec">六、您的个人信息权利</h3>
+      <p>依据《个人信息保护法》，您对自己的个人信息享有以下权利，我们不会因您行使权利而拒绝提供服务（法律法规另有规定的除外）：</p>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:20%">权利</th><th style="width:44%">行使方式</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><b>查阅、复制</b></td>
+              <td>我的 → 个人资料；我的 → 训练记录 / 身体数据；我的 → 问卷、用户偏好</td>
+              <td>可在 App 内直接查看；如需副本，可通过第 9 条邮箱申请</td>
+            </tr>
+            <tr>
+              <td><b>更正、补充</b></td>
+              <td>我的 → 编辑资料；身体数据页；问卷与偏好页</td>
+              <td>身高、体重、昵称、头像等均可自行修改</td>
+            </tr>
+            <tr>
+              <td><b>删除</b></td>
+              <td>删除单条训练记录 / 身体数据；或申请删除账号</td>
+              <td>删除后不可恢复</td>
+            </tr>
+            <tr>
+              <td><b>撤回同意</b></td>
+              <td>系统设置 → 应用 → 权限管理（关闭相机 / 麦克风 / 相册）</td>
+              <td>撤回后对应功能停止处理，不影响此前处理的合法性</td>
+            </tr>
+            <tr>
+              <td><b>注销账号</b></td>
+              <td>我的 → 设置 → 注销账号</td>
+              <td>永久删除账号及全部关联数据，不可恢复</td>
+            </tr>
+            <tr>
+              <td><b>解释说明</b></td>
+              <td>通过第 9 条联系方式提出</td>
+              <td>我们将在 15 个工作日内说明处理规则</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>对于您的申请，我们将在核验身份后 <strong>15 个工作日</strong>内答复。若我们拒绝您的请求，将说明理由；您对答复不满意，可向监管部门投诉或向有管辖权的人民法院提起诉讼。</p>
+
+      <!-- 7 -->
+</section>
+
+<section id="p7">
+      <h3 class="sec">七、未成年人信息保护</h3>
+      <p>7.1 我们高度重视未成年人个人信息保护。若您为未满 18 周岁的未成年人，请在监护人指导下使用本服务；若您为不满 14 周岁的儿童，请务必在取得监护人<strong>单独同意</strong>后再注册。</p>
+      <p>7.2 我们不会主动收集儿童的个人信息，也不会向儿童推送定向广告。若我们发现自己在未事先取得监护人同意的情况下收集了儿童个人信息，将尽快删除相关信息。</p>
+      <p>7.3 监护人如对儿童个人信息有查阅、更正、删除需求，可通过第 9 条方式联系我们，我们将在核实监护关系后及时处理。</p>
+
+      <!-- 8 -->
+</section>
+
+<section id="p8">
+      <h3 class="sec">八、本政策的更新</h3>
+      <p>8.1 我们可能因业务调整、技术升级或法律法规变化更新本政策。更新后的政策将在 App 内公布并标注更新日期与版本号。</p>
+      <p>8.2 更新涉及处理目的、信息类型、共享对象等<strong>重大变更</strong>时，我们将通过弹窗等方式显著提示，并在必要时重新取得您的同意。</p>
+      <p>8.3 未经您明确同意，我们不会削减您依据本政策所应享有的权利。您可在本页面随时查看最新版本，历史版本可通过客服邮箱索取。</p>
+
+      <!-- 9 -->
+</section>
+
+<section id="p9">
+      <h3 class="sec">九、如何联系我们</h3>
+      <p>如您对本政策有疑问、意见、投诉或希望行使个人信息权利，可通过以下方式联系我们。我们设有<strong>个人信息保护负责人</strong>，将在收到请求并核验身份后 <strong>15 个工作日</strong>内答复。</p>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:34%">渠道</th><th>信息</th></tr></thead>
+          <tbody>
+            <tr><td>运营者</td><td><span class="ph">【运营者全称】</span></td></tr>
+            <tr><td>注册地址</td><td><span class="ph">【注册地址】</span></td></tr>
+            <tr><td>个人信息保护负责人邮箱</td><td><span class="ph">【privacy@example.com】</span></td></tr>
+            <tr><td>客服邮箱 / 电话</td><td><span class="ph">【客服邮箱】</span> / <span class="ph">【客服电话】</span></td></tr>
+            <tr><td>App 内渠道</td><td>我的 → 帮助与反馈 → 意见反馈</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>若您认为我们的个人信息处理行为损害了您的合法权益，且与我们协商未果，您还可以向网信、电信、公安、市场监管等主管部门投诉举报，或向有管辖权的人民法院提起诉讼。</p>
+
+      <!-- 附录一 -->
+</section>
+
+<section id="pa">
+      <h3 class="sec">附一：个人信息收集与使用清单</h3>
+      <p>本清单与正文具有同等效力，按信息项汇总全部收集情况，便于您快速核对。</p>
+      <div class="tw">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:16%">信息项</th>
+              <th style="width:18%">收集场景</th>
+              <th style="width:22%">使用目的</th>
+              <th style="width:10%">必要性</th>
+              <th style="width:12%">处理位置</th>
+              <th>保存期限</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>手机号码</td><td>注册、登录、找回密码</td><td>账号唯一标识、短信验证</td><td><span class="tag must">必需</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>登录密码</td><td>注册、密码登录</td><td>身份校验</td><td><span class="tag must">必需</span></td><td><span class="tag cloud">服务器（加密）</span></td><td>账号存续期间</td></tr>
+            <tr><td>昵称</td><td>注册、编辑资料</td><td>界面展示</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>头像</td><td>相册 / 拍照上传</td><td>个人资料展示</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>身高、体重、目标体重</td><td>注册问卷、身体数据页</td><td>计划生成、热量估算</td><td><span class="tag sens">敏感</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>体脂率</td><td>身体数据页</td><td>身体变化趋势</td><td><span class="tag sens">敏感</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>伤病、身体状态、活动量</td><td>训练问卷</td><td>规避风险动作、调整强度</td><td><span class="tag sens">敏感</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>训练目标、部位、经验、器械、时间安排</td><td>问卷、用户偏好</td><td>个性化计划排期</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>摄像头画面</td><td>AI 计数页</td><td>姿态识别、动作计数</td><td><span class="tag opt">非必需</span></td><td><span class="tag local">仅本地</span></td><td>不保存</td></tr>
+            <tr><td>麦克风音频</td><td>语音唤醒、语音识别</td><td>唤醒与指令识别</td><td><span class="tag opt">非必需</span></td><td><span class="tag local">仅本地</span></td><td>不保存</td></tr>
+            <tr><td>训练记录（动作、组数、次数、时长、评分、热量、感受、备注）</td><td>训练完成</td><td>历史记录与进度统计</td><td><span class="tag must">功能必需</span></td><td><span class="tag cloud">服务器</span></td><td>账号存续期间</td></tr>
+            <tr><td>反馈文字与图片</td><td>意见反馈</td><td>问题定位与客服回复</td><td><span class="tag opt">非必需</span></td><td><span class="tag cloud">服务器</span></td><td>2 年</td></tr>
+            <tr><td>IP、设备型号、系统版本、请求日志</td><td>接口访问</td><td>安全审计、故障排查</td><td><span class="tag must">功能必需</span></td><td><span class="tag cloud">服务器</span></td><td>6 个月</td></tr>
+            <tr><td>登录令牌、基础配置</td><td>登录 / 启动</td><td>保持登录状态</td><td><span class="tag must">功能必需</span></td><td><span class="tag local">仅本地</span></td><td>退出登录或卸载即清除</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <!-- 附录二 -->
+</section>
+
+<section id="pb">
+      <h3 class="sec">附二：第三方组件与开源软件说明</h3>
+      <p>本 App 集成的下列组件均为<strong>在设备本地运行</strong>的软件库，不具备独立收集或上传个人信息的能力。我们已核实其不包含广告、统计、行为追踪功能。</p>
+      <div class="tw">
+        <table>
+          <thead><tr><th style="width:26%">组件</th><th style="width:22%">用途</th><th style="width:20%">运行位置</th><th>数据处理说明</th></tr></thead>
+          <tbody>
+            <tr><td>sherpa-onnx</td><td>离线语音唤醒、语音转文字</td><td><span class="tag local">设备本地</span></td><td>音频仅在内存中推理，不上传、不保存</td></tr>
+            <tr><td>Ultralytics YOLO（姿态识别模型）</td><td>人体关键点识别、动作计数</td><td><span class="tag local">设备本地</span></td><td>视频帧仅在内存中推理，不上传、不保存</td></tr>
+            <tr><td>record（录音采集）</td><td>为本地语音模型提供音频流</td><td><span class="tag local">设备本地</span></td><td>采集的音频流直接送入本地模型，不落盘</td></tr>
+            <tr><td>flutter_tts</td><td>调用系统语音合成播报</td><td><span class="tag local">系统引擎</span></td><td>播报文字交系统 TTS 处理，是否联网取决于系统设置</td></tr>
+            <tr><td>image_picker / file_picker</td><td>选择头像、反馈图片与文件</td><td><span class="tag local">设备本地</span></td><td>仅在您主动选择后读取指定文件</td></tr>
+            <tr><td>短信服务商（受托方）</td><td>下发登录 / 注册验证码</td><td><span class="tag cloud">服务器</span></td><td>仅接收手机号与验证码短信内容，用于发送</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p style="font-size:13px;color:var(--muted)">说明：上表为发布时的组件清单。若后续版本新增第三方 SDK（如推送、统计、支付），我们将在本政策中更新并依法取得您的同意。</p>
+
+</section>
+
+      <div class="doc-end">
+        <p>本政策自 2026 年 11 月 9 日起生效，适用于 聆悦健身 App 1.0.0 及以上版本。</p>
+        <div class="sign">
+          <b class="ph">【运营者全称】</b><br>
+          2026 年 11 月 9 日
+        </div>
+      </div>
+    </article>
+  </main>
+</div>
+
+<div class="foot">
+  聆悦健身 · 用户服务协议与隐私政策<br>
+  本页面同时提供两份文档，可通过顶部切换或直接访问 <code style="background:#EDF2FA;padding:1px 5px;border-radius:4px;color:#4A5A72">#agreement</code> / <code style="background:#EDF2FA;padding:1px 5px;border-radius:4px;color:#4A5A72">#privacy</code> 定位
+</div>
+
+<button class="backtop" id="backtop" aria-label="回到顶部">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</button>
+
+<script>
+(function () {
+  var docEls = {
+    agreement: document.getElementById('doc-agreement'),
+    privacy: document.getElementById('doc-privacy')
+  };
+  var tabs = {
+    agreement: document.getElementById('tab-agreement'),
+    privacy: document.getElementById('tab-privacy')
+  };
+  var tocs = {
+    agreement: document.getElementById('toc-agreement'),
+    privacy: document.getElementById('toc-privacy')
+  };
+  var current = 'agreement';
+  var observer = null;
+
+  function setDoc(name, opts) {
+    opts = opts || {};
+    if (!docEls[name]) name = 'agreement';
+    current = name;
+    Object.keys(docEls).forEach(function (k) {
+      var on = k === name;
+      docEls[k].hidden = !on;
+      tabs[k].setAttribute('aria-selected', on ? 'true' : 'false');
+      if (tocs[k]) tocs[k].hidden = !on;
+    });
+    document.title = name === 'privacy'
+      ? '聆悦健身 · 隐私政策'
+      : '聆悦健身 · 用户服务协议';
+    if (!opts.keepHash) {
+      try { history.replaceState(null, '', '#' + name); } catch (e) {}
+    }
+    observe();
+    if (!opts.noScroll) window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  // ── 滚动高亮 ─────────────────────────────
+  function observe() {
+    if (observer) observer.disconnect();
+    var root = docEls[current];
+    if (!root || !('IntersectionObserver' in window)) return;
+    var heads = root.querySelectorAll('section[id]');
+    var navLinks = tocs[current].querySelectorAll('a');
+    observer = new IntersectionObserver(function (entries) {
+      entries.forEach(function (en) {
+        if (!en.isIntersecting) return;
+        var id = en.target.id;
+        navLinks.forEach(function (a) {
+          a.classList.toggle('active', a.getAttribute('href') === '#' + id);
+        });
+      });
+    }, { rootMargin: '-96px 0px -62% 0px', threshold: 0 });
+    heads.forEach(function (h) { observer.observe(h); });
+  }
+
+  Object.keys(tabs).forEach(function (k) {
+    tabs[k].addEventListener('click', function () { setDoc(k); });
+  });
+
+  // ── 进度条 / 回到顶部 ─────────────────────
+  var progress = document.getElementById('progress');
+  var backtop = document.getElementById('backtop');
+  function onScroll() {
+    var h = document.documentElement;
+    var max = h.scrollHeight - h.clientHeight;
+    var pct = max > 0 ? Math.min(100, (h.scrollTop || document.body.scrollTop) / max * 100) : 0;
+    progress.style.width = pct + '%';
+    backtop.classList.toggle('show', (h.scrollTop || document.body.scrollTop) > 600);
+  }
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll);
+  backtop.addEventListener('click', function () {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // ── 打印 ────────────────────────────────
+  document.getElementById('btnPrint').addEventListener('click', function () {
+    window.print();
+  });
+
+  // ── 移动端目录默认收起，点击目录项后自动收起 ──
+  var details = document.getElementById('tocDetails');
+  if (details) {
+    if (window.innerWidth <= 980) details.removeAttribute('open');
+    details.addEventListener('click', function (e) {
+      var a = e.target.closest && e.target.closest('a');
+      if (a && window.innerWidth <= 980) details.removeAttribute('open');
+    });
+  }
+
+  // ── 初始路由：支持 #privacy / #agreement / 具体小节 id ──
+  function boot() {
+    var hash = (location.hash || '').replace('#', '');
+    if (hash === 'privacy' || hash.indexOf('p') === 0 && /^p[0-9a-b]/.test(hash)) {
+      setDoc('privacy', { keepHash: true, noScroll: !hash ? false : true });
+    } else if (hash === 'agreement') {
+      setDoc('agreement', { keepHash: true, noScroll: true });
+    } else {
+      setDoc('agreement', { keepHash: true, noScroll: true });
+    }
+    if (hash && hash !== 'privacy' && hash !== 'agreement') {
+      var target = document.getElementById(hash);
+      if (target) {
+        setTimeout(function () {
+          target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      }
+    }
+    onScroll();
+  }
+
+  window.addEventListener('hashchange', function () {
+    var hash = (location.hash || '').replace('#', '');
+    if (hash === 'privacy' && current !== 'privacy') setDoc('privacy', { keepHash: true, noScroll: true });
+    if (hash === 'agreement' && current !== 'agreement') setDoc('agreement', { keepHash: true, noScroll: true });
+    var target = document.getElementById(hash);
+    if (target && target.tagName !== 'MAIN' && hash !== 'privacy' && hash !== 'agreement') {
+      target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  });
+
+  boot();
+})();
+</script>
+</body>
+</html>

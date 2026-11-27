@@ -1,0 +1,17 @@
+name: pec_fly_sdk
+description: >-
+  Pure-Dart causal evaluation SDK for the pec-fly (蝴蝶机夹胸) exercise. No Flutter, camera,
+  network, filesystem, model weights, or global mutable state. Deterministic per-frame evaluation
+  from a frozen configuration snapshot; mobile adapters own the isolate, assets, and UI.
+publish_to: none
+version: 0.1.0
+
+environment:
+  sdk: ^3.8.1
+
+# Pure Dart: no runtime dependencies beyond dart:* (dart:math, dart:collection, dart:convert).
+dependencies:
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^5.0.0

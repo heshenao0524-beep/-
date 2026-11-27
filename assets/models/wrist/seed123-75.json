@@ -1,0 +1,9 @@
+{
+  "modelId": "p1p2_bn_frozen_seed123_75_fp32",
+  "sha256": "18a0fd561a7ea2a5cb6637286bde22afc6f12a655ebb74d8c93ddd616fc37c0e",
+  "inputShape": [1, 224, 224, 3],
+  "outputShape": [1, 3],
+  "tensorType": "float32",
+  "preprocessing": "upright_unmirrored_rgb_bilinear_fit_center_black_pad_div255",
+  "labels": ["normal", "dorsiflexion", "unclear"]
+}

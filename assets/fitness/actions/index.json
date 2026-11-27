@@ -1,0 +1,12 @@
+{
+  "schema_version": "1.0",
+  "actions": [
+    "pec_fly_handle",
+    "seated_chest_press",
+    "flat_chest_press",
+    "incline_chest_press",
+    "dumbbell_lateral_raise",
+    "seated_shoulder_press",
+    "rear_delt_fly"
+  ]
+}

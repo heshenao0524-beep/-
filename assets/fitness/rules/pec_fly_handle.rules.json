@@ -1,0 +1,438 @@
+{
+  "exercise": "pec_fly_handle",
+  "status": "front_trial_feedback_after_task160_213_generalization_check",
+  "production_error_feedback_enabled": true,
+  "rules": {
+    "open_range": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "scoring_enabled": true,
+      "validation_ready": false,
+      "metric": "shoulder_elbow_open_angle_deg",
+      "operator": ">=",
+      "threshold": 160.0,
+      "upper_deg": 180.0,
+      "uncertainty_margin": 0.0,
+      "require_observed_endpoint": true,
+      "supported_views": [
+        "front"
+      ],
+      "keypoint_triplets": [
+        [
+          "left",
+          [
+            6,
+            5,
+            7
+          ]
+        ],
+        [
+          "right",
+          [
+            5,
+            6,
+            8
+          ]
+        ]
+      ],
+      "aggregation": "median_per_triplet_then_any_below_lower_fails_no_side_feedback",
+      "window_half_width_sec": 0.1,
+      "confidence_min": 0.5,
+      "minimum_segment_length_px": 12.0,
+      "minimum_valid_samples": 3,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.06,
+      "maximum_sample_interval_sec": 0.1,
+      "definition": "2D angle at middle point: COCO (6,5,7) and (5,6,8); per-angle median over confirmed open endpoint +/-0.10s. Any reliable angle below 150 fails; both reliable angles >=150 pass; otherwise UNKNOWN. Never average sides.",
+      "reference_policy": "Absolute angles in original image pixels; no gap ratio or captured reference enters quality scoring. Setup anchor remains only for segmentation and other rules.",
+      "scope": "front_2d_projection_trial_not_population_full_ROM_certification",
+      "feedback": "打开不足，再打开一点，胸口再展开一些",
+      "status": "user_trial_lower_150_deg_not_independently_validated",
+      "blocks_count": false,
+      "numerical_equality_epsilon_deg": 1e-09,
+      "validation_samples": "Frozen 150 degree trial: task endpoint and runtime replay report supplied separately; historical labels remain unchanged."
+    },
+    "close_range": {
+      "enabled": true,
+      "feedback": "再夹紧一点，两只手往中间并一并",
+      "metric": "normalized_gap_close",
+      "operator": "<=",
+      "threshold": 1.1853368157456403,
+      "uncertainty_margin": 0.03,
+      "require_observed_endpoint": true,
+      "scope": "cross_person_front",
+      "source": "user_requested_tolerance_003_20261028",
+      "validation_ready": false,
+      "supported_views": [
+        "front"
+      ],
+      "validation_stage": "experimental_scoring; multi_person_targets_not_met",
+      "validation_report": "D:\\ChatGPT\\Keep\\cvat_chest_config\\task160_213_pec_fly_20261021\\validation\\stage_reviewed_report.json",
+      "uncertainty_scope": "Inclusive center +/- 0.03 abstention band; observation quality gates retained",
+      "scoring_enabled": true,
+      "validation_reason": "task160_213_normal_false_alert_and_development_error_recall_targets_not_met",
+      "decision_mode": "uncertainty_band",
+      "feedback_pass": "合拢到位"
+    },
+    "bilateral_sync": {
+      "enabled": false,
+      "reason": "reference statistics provided; no error examples or validated threshold"
+    },
+    "torso_lateral_motion": {
+      "enabled": false,
+      "reason": "reference statistics provided; no validated threshold"
+    },
+    "tempo": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "metric": "opening_motion_sec",
+      "operator": ">",
+      "reference_metric": "closing_motion_sec",
+      "exclude_pauses": true,
+      "equal_is_pass": false,
+      "source": "user_defined_opening_plus_0.1sec_gt_closing",
+      "feedback": "慢一点，打开的时候别太快",
+      "phase_estimation": {
+        "status": "provisional_not_independently_validated",
+        "motion_speed_min_B0_per_sec": 0.5,
+        "pause_speed_max_B0_per_sec": 0.15,
+        "minimum_motion_run_sec": 0.08,
+        "maximum_opposite_motion_sec": 0.12,
+        "maximum_sample_interval_sec": 0.1,
+        "boundary_uncertainty_sec": 0.04,
+        "note": "These are observation/phase engineering parameters, not a prescribed exercise tempo or calibrated statistical bounds."
+      },
+      "supported_views": [
+        "front"
+      ],
+      "validation_report": "D:\\ChatGPT\\Keep\\cvat_chest_config\\task160_213_pec_fly_20261021\\validation\\stage_reviewed_report.json",
+      "validation_reason": "experimental_measured_motion_comparison; limited_resolved_cycles_and_phase_boundary_uncertainty",
+      "validation_stage": "experimental_feedback_not_generalization_validated",
+      "decision_mode": "measured_motion",
+      "allowed_opening_shortfall_sec": 0.1
+    },
+    "elbow_trajectory": {
+      "enabled": false,
+      "reason": "phase-conditioned reference exported; no validated threshold"
+    },
+    "shoulder_tilt": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "metric": "signed_shoulder_to_torso_tilt_2d_deg",
+      "definition": "alpha=degrees(asin(clip(dot(SL-SR,(Cs-Ch)/norm(Cs-Ch))/norm(SL-SR),-1,1))); positive=model-left relatively high; negative=model-right relatively high",
+      "classification": "shoulder_tilt_not_bilateral_shrug",
+      "trigger_angle_deg": 1.45,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_shoulder_width_px": 40.0,
+      "minimum_torso_length_px": 40.0,
+      "supported_views": [
+        "front"
+      ],
+      "direction_policy": "Use shared elbow_height_open.left_right_mapping; do not infer anatomical side from image left/right or preview mirroring",
+      "active_scope": "Causal closing progress .30-.70; evaluate during closing without endpoint reversal confirmation; retain confirmed phase failure",
+      "quality_policy": "Shoulders/hips conf>=.5; five valid-sample causal coordinate medians; invalid current observations stay UNKNOWN; retain smoothing over <=.10s valid-to-valid gaps only",
+      "continuity_policy": "Timestamp span from first to last same-side over-trigger sample; same-sign subthreshold samples do not reset; any valid opposite sign or valid-to-valid gap>.10s breaks span; never bridge phases or repetitions",
+      "status": "user_two_tier_causal_live_trial_not_population_validated",
+      "validation_ready": false,
+      "reference_measurements": "D:/ChatGPT/Keep/analysis_pec_fly/petal_shoulder_tilt_20261022/summary.json",
+      "confidence_min": 0.5,
+      "coordinate_median_frames": 5,
+      "closing_progress_range": [
+        0.3,
+        0.7
+      ],
+      "minimum_valid_samples": 5,
+      "minimum_observed_span_sec": 0.12,
+      "minimum_window_coverage": 0.8,
+      "minimum_consistent_fraction": 0.6,
+      "setup_angle_deg": 8.0,
+      "setup_window_sec": 0.4,
+      "setup_min_span_sec": 0.3,
+      "open_aux_window_sec": 0.2,
+      "open_aux_speed_max_B0_per_sec": 0.15,
+      "hip_missing_grace_sec": 0.5,
+      "fallback_lateral_shift_B0": 0.1,
+      "decision_policy": "Either signed 1.45deg for >=.30s with >=60% same-side samples, or signed 3.5deg for >=.12s with >=80% in a trailing <=.20s window; both require >=5 valid samples and >=80% coverage. Emit during closing as soon as evidence qualifies; preserve failure for this phase and deduplicate its final report.",
+      "initial_posture_policy": "Stable pre-exercise abs(angle)>8deg: one setup prompt; no repeated exercise errors; do not subtract initial angle",
+      "fallback_policy": "Primary stays UNKNOWN without hips; only if prior trusted torso reference and visible nose/shoulder-center lateral shift <=.1 B0, record lower-priority fixed-reference shoulder tilt. No proof of true torso alignment.",
+      "minimum_gap_span_B0": 0.1,
+      "progress_definition": "Freeze gap_max at current open start; freeze gap_min at previous observed close, otherwise configured calibration close. p=(gap_max-current_gap)/(gap_max-gap_min). Never use future endpoint to select live samples. Selection only, not amplitude certification.",
+      "recovery_angle_deg": 1.0,
+      "angle_tolerance_deg": 0.45,
+      "trigger_duration_sec": 0.3,
+      "maximum_missing_span_sec": 0.1,
+      "hysteresis_policy": "Trigger magnitude1.45deg; release held threshold state at abs(angle)<=1.00deg, retain it in between. Recovery does not erase a confirmed phase error or reset a same-sign span candidate; borderline nonconfirmed phase is UNKNOWN.",
+      "tolerance_source": "Development tasks40/43/46 short-timescale interpolation residual P95 rounded up to .05deg; hysteresis band, not a proven measurement-error bound or an added trigger offset",
+      "noise_proxy_report": "D:\\ChatGPT\\Keep\\analysis_pec_fly\\shoulder_time_span_20261023\\noise_proxy.json",
+      "live_feedback_enabled": true,
+      "fast_trigger": {
+        "angle_deg": 3.5,
+        "duration_sec": 0.12,
+        "minimum_consistent_fraction": 0.8,
+        "window_sec": 0.2
+      }
+    },
+    "elbow_height_open": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "feedback_high": "{side}沉一点，别抬那么高",
+      "feedback_low": "{side}抬一点，别往下掉",
+      "validation_ready": false,
+      "status": "user_tolerance_bands_count_as_normal_continuous_window_trial",
+      "metric": "signed_elbow_offset_normal_to_shoulder_line_divided_by_fixed_same_side_upper_arm_reference",
+      "normalization": "fixed_per_side_projected_upper_arm_from_first_observable_confirmed_open_endpoint",
+      "window_half_width_sec": 0.1,
+      "confidence_min": 0.5,
+      "minimum_shoulder_width_px": 40.0,
+      "minimum_arm_length_px": 40.0,
+      "projection_ratio_range": [
+        0.7,
+        1.3
+      ],
+      "minimum_valid_samples": 3,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.08,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_consistent_fraction": 0.8,
+      "supported_views": [
+        "front"
+      ],
+      "left_right_mapping": "coco",
+      "side_mapping_policy": "coco=trust model anatomical COCO indexing; swapped=explicitly confirmed reversed indexing; unknown=no anatomical side claim. No automatic mirror detection.",
+      "sides": {
+        "left": {
+          "T_high": 0.3,
+          "T_low": 0.62,
+          "maximum_window_deviation": 0.06,
+          "threshold_tolerance": 0.07
+        },
+        "right": {
+          "T_high": 0.3,
+          "T_low": 0.62,
+          "maximum_window_deviation": 0.07,
+          "threshold_tolerance": 0.07
+        }
+      },
+      "evaluation_scope": "continuous_motion_windows_in_both_rep_relative_progress_bands",
+      "evaluation_window_sec": 0.2,
+      "phases": [
+        "CLOSING",
+        "OPENING"
+      ],
+      "feedback_timing": "Closing errors after confirmed closing phase; opening errors when contiguous causal window qualifies; full summary after return completion",
+      "reference_scope": "Open +/-0.10s reference window only locks dimensions; height scoring uses progress-selected contiguous windows",
+      "validation_reason": "User-specified trial band; independent phase-specific normal and error validation remains required",
+      "threshold_source": "user_requested_same_limits_for_both_sides_20261023; not fitted or population validated",
+      "classification": "d < 0.23: high; 0.23 <= d <= 0.69: normal; d > 0.69: low; tolerance bands and equality pass; insufficient or inconsistent evidence remains UNKNOWN",
+      "stability_scope": "maximum_window_deviation gates temporal p95 deviation only; it never shifts classification limits",
+      "closing_r_range": [
+        0.25,
+        0.6
+      ],
+      "minimum_gap_span": 0.1,
+      "progress_policy": "Use completed closing-phase min/max, frozen for both height phases; height evidence only, never redefines range thresholds",
+      "selection_policy": "Closing motion .25<=r<=.60; opening motion .40<=r<=.75; continuous rolling windows only; no opening-end/hold scoring; r<.2 never scores",
+      "noise_policy": "Scoring requires >=5 valid samples spanning >=.12sec and strictly >80% agreement in a <=.20sec contiguous window; reference capture retains >=3 samples and .08sec span",
+      "minimum_evaluation_samples": 5,
+      "minimum_evaluation_span_sec": 0.12,
+      "opening_r_range": [
+        0.4,
+        0.75
+      ],
+      "phase_selection": "CLOSING r in [0.25,0.60]; OPENING r in [0.40,0.75]; no endpoint/hold scoring. Reference scale capture alone uses a confirmed open endpoint.",
+      "tolerance_source": "Shared rounded-up max of left/right P95 temporal variation and +/-2-frame endpoint sensitivity from corrected Task2-18,40-51,187-213 opening labels; no high/low error positives or independent test; user requested tolerance regions count as normal, not abstention",
+      "tolerance_evidence": "D:\\ChatGPT\\Keep\\analysis_pec_fly\\elbow_uncertainty_20261023\\parameter_evidence.json"
+    },
+    "elbow_flexion_compensation": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "category": "compensation",
+      "variant": "seated_bilateral_handle",
+      "metric": "phase_aligned_personal_2d_elbow_angle_change",
+      "baseline_repetitions": 2,
+      "baseline_source": "first_two_observable_closing_phases_assumed_reference_not_certified_correct",
+      "baseline_update": "freeze_after_two; never adapt to later fatigue or errors; reset on observation group reset",
+      "progress": "1 - shoulder_axis_projected_wrist_gap / fixed_initial_or_recovered_observed_open_gap; not per-rep min/max",
+      "progress_range": [
+        0.25,
+        0.65
+      ],
+      "progress_bin_step": 0.05,
+      "minimum_progress_bins": 5,
+      "flexion_change_deg": 15.0,
+      "other_side_tolerance_deg": 8.0,
+      "side_angle_difference_deg": 15.0,
+      "unilateral": "same-side delta <= -15, other-side abs(delta) <= 8 and raw bilateral angle difference >15; same samples simultaneously",
+      "bilateral": "both deltas <= -15; independent of raw left/right angle difference",
+      "confidence_min": 0.5,
+      "minimum_segment_length_px": 12.0,
+      "minimum_valid_samples": 5,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.12,
+      "window_sec": 0.2,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_consistent_fraction": 0.8,
+      "supported_views": [
+        "front"
+      ],
+      "phases": [
+        "CLOSING"
+      ],
+      "validation_ready": false,
+      "side_mapping_source": "elbow_height_open.left_right_mapping; model anatomical sides, not screen positions",
+      "limitation": "Personal phase matching reduces but does not remove projection distortion. Baseline errors remain errors of reference. Fatigue is not directly measured."
+    },
+    "shoulder_shrug": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+      "unit": "px",
+      "operator": ">=",
+      "reference_mode": "stable_relaxed_setup",
+      "supported_views": [
+        "front"
+      ],
+      "evaluation_mode": "phase_windows",
+      "windows": [
+        {
+          "phase": "CLOSING",
+          "min_progress": 0.3,
+          "max_progress": 0.7
+        },
+        {
+          "phase": "OPENING",
+          "min_progress": 0.3,
+          "max_progress": 0.7
+        }
+      ],
+      "sides": {
+        "left": {
+          "trigger_px": 1.5,
+          "recovery_px": 0.5
+        },
+        "right": {
+          "trigger_px": 1.5,
+          "recovery_px": 0.5
+        }
+      },
+      "trigger_duration_sec": 0.12,
+      "recovery_duration_sec": 0.12,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_valid_samples": 3,
+      "minimum_window_coverage": 0.8,
+      "confidence_min": 0.6,
+      "reference_duration_sec": 0.4,
+      "reference_max_range_px": 3.0,
+      "filter_window_sec": 0.05,
+      "maximum_torso_change_deg": 10.0,
+      "minimum_gap_span_B0": 0.1,
+      "status": "user_pixel_threshold_trial_requires_camera_specific_validation",
+      "feedback": "请放松肩膀，避免耸肩"
+    }
+  },
+  "gate_policy": {
+    "missing_endpoint": "UNKNOWN",
+    "right_censored_close": "UNKNOWN",
+    "insufficient_view": "UNKNOWN",
+    "near_threshold_uncertainty": "UNKNOWN",
+    "observation_coverage_min": 0.8,
+    "note": "coverage=.8 is a provisional engineering gate; endpoint observation is separately required"
+  },
+  "single_person_reference_rules": {
+    "open_range": {
+      "metric": "q_open",
+      "operator": "<=",
+      "threshold": 0.04,
+      "distance_equivalent_min": 4.053682027570255,
+      "gap_equivalent_min_px": 863.492971354026,
+      "source": "ceil_to_0.01(max(0,loo_open_p95)+max(.02,3*jitter_proxy_sigma))",
+      "require_observed_endpoint": true
+    },
+    "close_range": {
+      "metric": "q_close",
+      "operator": ">=",
+      "threshold": 0.96,
+      "distance_equivalent_max": 1.1670630898841248,
+      "gap_equivalent_max_px": 248.60133784239895,
+      "source": "floor_to_0.01(min(1,loo_close_p05)-max(.02,3*jitter_proxy_sigma))",
+      "require_observed_endpoint": true
+    }
+  },
+  "normalization": {
+    "mode": "session_shoulder_width",
+    "window_sec": 1.0,
+    "minimum_span_sec": 0.6,
+    "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04,
+    "max_relative_p95_p05": 0.15,
+    "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25,
+    "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters",
+    "reference_view": "front",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "amplitude_validation": {
+    "ready": false,
+    "status": "multi_person_trial_targets_not_met",
+    "rule_readiness_is_independent": true,
+    "open_range_ready": false,
+    "close_range_ready": false,
+    "reason": "Task160–213新增试验验证未找到同时满足目标的阈值/容差；保留原数值用于试验评分，不宣称通用。打开调参与留出组缺少确定不足样本；节奏仍按实测运动时长比较。",
+    "progress_q_scope": "single_template_display_and_segmentation_index_only",
+    "population_validation_complete": false,
+    "independent_test_athletes": [],
+    "report": "D:\\ChatGPT\\Keep\\cvat_chest_config\\task160_213_pec_fly_20261021\\validation\\stage_reviewed_report.json",
+    "evaluation_partition_athletes": [
+      "016",
+      "017"
+    ]
+  },
+  "rep_cycle": "open_close_open",
+  "observation_view": "unknown",
+  "opening_reference": {
+    "mode": "fixed_ready_pose_before_realtime_segmentation",
+    "raw_median_frames": 3,
+    "image_border_fraction": 0.01,
+    "min_direction_span": 0.1,
+    "feature": "Setup anchor retained for phase segmentation and elbow compensation baseline; open_range uses absolute shoulder-elbow opening angles without this reference.",
+    "coordinates": "elbow/wrist relative to ipsilateral shoulder, body axes, locked shoulder width",
+    "closed_direction_scope": "direction only; never replace a captured target or adapt it to later short returns",
+    "invalidated_after_observation_gap": false,
+    "manual_capture_key": "O",
+    "automatic": {
+      "enabled": true,
+      "stable_duration_sec": 0.4,
+      "minimum_samples": 6,
+      "maximum_pose_rms_B0": 0.04,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_wrist_outward_B0": 0.5,
+      "minimum_elbow_outward_B0": 0.2,
+      "maximum_vertical_offset_B0": 0.75,
+      "scope": "Realtime: acquire a stable opened preparation pose before segmentation; freeze for the selected trainer until the next set. Observation gaps reset the incomplete cycle, not the fixed reference. Geometry mismatch requires a new set.",
+      "status": "provisional_engineering_gates_not_population_calibrated",
+      "maximum_start_motion_B0": 0.12,
+      "recover_observed_open": true
+    }
+  },
+  "trial_rule_revision": "20261021_task160_213_v1",
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Count observed open-close-open cycles. Preparation waits for a frozen opening reference; observation gaps discard the interrupted cycle without recapturing reference.",
+    "provisional_feedback": "Confirmed closing phase rules and ongoing opening height windows; no early tempo verdict",
+    "note": "Near-return and stability values are provisional observation parameters, not amplitude correctness thresholds. Insufficient returns use the small-reversal path."
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.25,
+    "minimum_side_excursion_q": 0,
+    "endpoint_reversal_q": 0.05,
+    "reversal_confirm_sec": 0.08,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.15,
+    "near_return_fraction": 0.95,
+    "maximum_settled_range_q": 0.007171019260544588,
+    "minimum_stable_samples": 5
+  }
+}

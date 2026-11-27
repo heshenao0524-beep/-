@@ -1,0 +1,65 @@
+import 'dart:async';
+import 'dart:convert';
+
+import '../memory/memory_store.dart';
+import '../memory/prefs_key_value_store.dart';
+import 'reminder_planner.dart';
+
+/// 提醒来电设置的存储，按用户隔离，存在本机。
+///
+/// 设置变化时通过 [changes] 通知，宿主据此重排提醒。
+class ReminderSettingsStore {
+  ReminderSettingsStore({required KeyValueStore store, required this.userId})
+    : _kv = store;
+
+  final KeyValueStore _kv;
+  final String userId;
+
+  /// 同一个用户全 App 共用一个实例：设置页保存时，宿主也能收到变化。
+  static final Map<String, ReminderSettingsStore> _shared = {};
+
+  /// 取该用户共用的实例。默认存本机。
+  static ReminderSettingsStore forUser(String userId, {KeyValueStore? store}) =>
+      _shared.putIfAbsent(
+        userId,
+        () => ReminderSettingsStore(
+          store: store ?? PrefsKeyValueStore(),
+          userId: userId,
+        ),
+      );
+
+  /// 退出登录时丢掉，下一个用户重新取。
+  static void resetShared() {
+    for (final s in _shared.values) {
+      s.dispose();
+    }
+    _shared.clear();
+  }
+
+  final _changes = StreamController<ReminderSettings>.broadcast();
+
+  /// 设置被保存时发出新值。
+  Stream<ReminderSettings> get changes => _changes.stream;
+
+  String get _key => 'lina_reminder_v1_$userId';
+
+  /// 读取。没有、损坏或没有登录都返回默认设置。
+  Future<ReminderSettings> load() async {
+    if (userId.isEmpty) return const ReminderSettings();
+    try {
+      final raw = await _kv.read(_key);
+      if (raw == null || raw.isEmpty) return const ReminderSettings();
+      return ReminderSettings.fromJson(jsonDecode(raw));
+    } catch (_) {
+      return const ReminderSettings();
+    }
+  }
+
+  Future<void> save(ReminderSettings s) async {
+    if (userId.isEmpty) return;
+    await _kv.write(_key, jsonEncode(s.toJson()));
+    if (!_changes.isClosed) _changes.add(s);
+  }
+
+  void dispose() => _changes.close();
+}

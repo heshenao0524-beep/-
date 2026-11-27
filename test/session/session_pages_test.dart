@@ -1,0 +1,523 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_lina/coach/coach_link.dart';
+import 'package:flutter_lina/coach/session_flow.dart';
+import 'package:flutter_lina/coach/session_plan.dart';
+import 'package:flutter_lina/pages/session/demo_page.dart';
+import 'package:flutter_lina/pages/session/forced_review_page.dart';
+import 'package:flutter_lina/pages/session/live_overlay.dart';
+import 'package:flutter_lina/pages/session/rest_review_page.dart';
+import 'package:flutter_lina/pages/session/review_summary.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+const squat = PlannedExercise(
+  name: '徒手深蹲',
+  code: 'squat',
+  sets: 3,
+  reps: 12,
+  restSeconds: 45,
+  keyPoints: [
+    (title: '膝盖朝脚尖方向', detail: '双脚与肩同宽，避免膝盖向内扣。'),
+    (title: '保持腰背稳定', detail: '收紧核心，下蹲时不要弓背。'),
+  ],
+);
+
+Widget wrap(Widget child) => MaterialApp(home: child);
+
+/// 手机尺寸的视口，ListView 才会把整页内容都构建出来。
+void phone(WidgetTester t) {
+  t.view.physicalSize = const Size(900, 3200);
+  t.view.devicePixelRatio = 2.0;
+  addTearDown(() {
+    t.view.resetPhysicalSize();
+    t.view.resetDevicePixelRatio();
+  });
+}
+
+void main() {
+  group('demo page', () {
+    testWidgets('shows the plan and the key points, and the button starts', (
+      t,
+    ) async {
+      phone(t);
+      var ready = 0;
+      await t.pumpWidget(
+        wrap(
+          DemoPage(
+            exercise: squat,
+            exerciseIndex: 0,
+            exerciseCount: 6,
+            onReady: () => ready++,
+            onClose: () {},
+          ),
+        ),
+      );
+      expect(find.text('徒手深蹲'), findsOneWidget);
+      expect(find.text('第 1 / 6 个动作'), findsOneWidget);
+      expect(find.text('12 次 × 3 组  ·  组间休息 45 秒'), findsOneWidget);
+      expect(find.text('膝盖朝脚尖方向'), findsOneWidget);
+      expect(find.text('保持腰背稳定'), findsOneWidget);
+      await t.tap(find.text('看完了，摆放手机'));
+      expect(ready, 1);
+    });
+
+    testWidgets('does not pretend there is a video when there is none', (
+      t,
+    ) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          DemoPage(
+            exercise: squat,
+            exerciseIndex: 0,
+            exerciseCount: 1,
+            onReady: () {},
+            onClose: () {},
+          ),
+        ),
+      );
+      expect(find.text('这个动作暂无演示视频'), findsOneWidget);
+    });
+
+    testWidgets('without key points the card is simply not drawn', (t) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          DemoPage(
+            exercise: const PlannedExercise(name: '平板支撑', code: 'plank'),
+            exerciseIndex: 0,
+            exerciseCount: 1,
+            onReady: () {},
+            onClose: () {},
+          ),
+        ),
+      );
+      expect(find.text('平板支撑'), findsOneWidget);
+      expect(find.text('1'), findsNothing);
+    });
+
+    testWidgets(
+      'the hint does not promise voice control the page cannot hear',
+      (t) async {
+        phone(t);
+        await t.pumpWidget(
+          wrap(
+            DemoPage(
+              exercise: squat,
+              exerciseIndex: 0,
+              exerciseCount: 1,
+              onReady: () {},
+              onClose: () {},
+            ),
+          ),
+        );
+        expect(find.textContaining('准备好了'), findsNothing);
+      },
+    );
+  });
+
+  group('rest review page', () {
+    late Duration now;
+    late SessionFlow flow;
+
+    SetResult result({
+      Map<String, List<int>> errors = const {},
+      int reps = 12,
+    }) => SetResult(setIndex: 1, reps: reps, targetReps: 12, errors: errors);
+
+    setUp(() {
+      now = Duration.zero;
+      flow = SessionFlow(exercises: const [squat], clock: () => now)
+        ..startFromDemo();
+    });
+
+    Future<void> open(WidgetTester t, {VoidCallback? onNext, String? focus}) =>
+        t.pumpWidget(
+          wrap(
+            RestReviewPage(
+              flow: flow,
+              onNext: onNext ?? () {},
+              onClose: () {},
+              nextFocus: focus,
+            ),
+          ),
+        );
+
+    testWidgets('shows the countdown and the real set numbers', (t) async {
+      phone(t);
+      flow.finishSet(
+        result(
+          errors: {
+            '右膝内扣': [9, 10, 11],
+          },
+        ),
+      );
+      await open(t);
+      expect(find.text('00:45'), findsOneWidget);
+      expect(find.text('/ 45s'), findsOneWidget);
+      expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+      expect(find.text('12 / 12'), findsOneWidget);
+      expect(find.text('75%'), findsOneWidget);
+      expect(find.text('1 项'), findsOneWidget);
+      expect(find.text('右膝内扣出现 3 次'), findsOneWidget);
+      expect(find.textContaining('第 9、10、11 次'), findsOneWidget);
+    });
+
+    testWidgets('a clean set says so instead of inventing a problem', (
+      t,
+    ) async {
+      phone(t);
+      flow.finishSet(result());
+      await open(t);
+      expect(find.text('100%'), findsOneWidget);
+      expect(find.text('0 项'), findsOneWidget);
+      expect(find.text('这一组没有发现需要纠正的动作'), findsOneWidget);
+    });
+
+    testWidgets('the extend and skip buttons change the clock', (t) async {
+      phone(t);
+      flow.finishSet(result());
+      await open(t);
+      await t.tap(find.text('+ 再休息 30 秒'));
+      await t.pump();
+      expect(find.text('/ 75s'), findsOneWidget);
+      await t.tap(find.text('跳过休息'));
+      await t.pump();
+      expect(find.text('00:00'), findsOneWidget);
+      expect(find.text('休息结束，准备好就开始'), findsOneWidget);
+    });
+
+    testWidgets('when the rest ends nothing starts by itself', (t) async {
+      phone(t);
+      var started = 0;
+      flow.finishSet(result());
+      await open(t, onNext: () => started++);
+      now = const Duration(minutes: 5);
+      await t.pump(const Duration(seconds: 2));
+      expect(find.text('00:00'), findsOneWidget);
+      expect(started, 0);
+      expect(flow.stage, SessionStage.rest);
+    });
+
+    testWidgets('the primary button starts the next set', (t) async {
+      phone(t);
+      var started = 0;
+      flow.finishSet(result());
+      await open(t, onNext: () => started++);
+      expect(find.text('开始第 2 组'), findsOneWidget);
+      await t.tap(find.text('开始第 2 组'));
+      expect(started, 1);
+    });
+
+    testWidgets('the last set offers to finish the training', (t) async {
+      phone(t);
+      flow = SessionFlow(
+        exercises: const [PlannedExercise(name: 'x', code: 'x', sets: 1)],
+        clock: () => now,
+      )..startFromDemo();
+      flow.finishSet(result());
+      await open(t);
+      expect(find.text('完成训练'), findsOneWidget);
+    });
+
+    testWidgets('the next-focus block only appears when there is one', (
+      t,
+    ) async {
+      phone(t);
+      flow.finishSet(result());
+      await open(t);
+      expect(find.text('下一组，只关注这一点'), findsNothing);
+      await open(t, focus: '把“右膝内扣”做稳');
+      await t.pump();
+      expect(find.text('把“右膝内扣”做稳'), findsOneWidget);
+    });
+
+    testWidgets('the page never shows a compare video it has no material for', (
+      t,
+    ) async {
+      phone(t);
+      flow.finishSet(
+        result(
+          errors: {
+            '右膝内扣': [9],
+          },
+        ),
+      );
+      await open(t);
+      expect(find.text('动作对比'), findsNothing);
+    });
+  });
+
+  group('forced review page', () {
+    testWidgets('shows where he stopped and what went wrong', (t) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          ForcedReviewPage(
+            exerciseName: '徒手深蹲',
+            setIndex: 1,
+            doneReps: 9,
+            targetReps: 12,
+            error: '右膝内扣',
+            errorReps: const [6, 8, 9],
+            onContinue: () {},
+            onRestart: () {},
+          ),
+        ),
+      );
+      expect(find.text('先停一下，调整动作。'), findsOneWidget);
+      expect(find.text('徒手深蹲 · 第 1 组 · 已完成 9 / 12 次'), findsOneWidget);
+      expect(find.text('连续 3 次出现右膝内扣，已为你暂停训练。'), findsOneWidget);
+      expect(find.text('第 6、8、9 次'), findsOneWidget);
+      expect(find.text('09 / 12 次'), findsOneWidget);
+      expect(find.text('从第 9 次继续，还有 3 次'), findsOneWidget);
+    });
+
+    testWidgets('continue and restart are wired', (t) async {
+      phone(t);
+      var cont = 0, restart = 0;
+      await t.pumpWidget(
+        wrap(
+          ForcedReviewPage(
+            exerciseName: 'x',
+            setIndex: 1,
+            doneReps: 9,
+            targetReps: 12,
+            error: 'e',
+            errorReps: const [9],
+            onContinue: () => cont++,
+            onRestart: () => restart++,
+          ),
+        ),
+      );
+      await t.tap(find.text('继续训练'));
+      await t.tap(find.text('重新训练'));
+      expect(cont, 1);
+      expect(restart, 1);
+    });
+
+    testWidgets('fix tip, coach line and compare appear only when given', (
+      t,
+    ) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          ForcedReviewPage(
+            exerciseName: 'x',
+            setIndex: 1,
+            doneReps: 9,
+            targetReps: 12,
+            error: 'e',
+            errorReps: const [9],
+            onContinue: () {},
+            onRestart: () {},
+          ),
+        ),
+      );
+      expect(find.text('修正方法'), findsNothing);
+      expect(find.text('对照动作差别'), findsNothing);
+      expect(find.byKey(const ValueKey('forced-coach')), findsNothing);
+
+      await t.pumpWidget(
+        wrap(
+          ForcedReviewPage(
+            exerciseName: 'x',
+            setIndex: 1,
+            doneReps: 9,
+            targetReps: 12,
+            error: 'e',
+            errorReps: const [9],
+            fixTip: '右膝打开约 15°',
+            coachLine: '先保证每一次都稳定',
+            onContinue: () {},
+            onRestart: () {},
+          ),
+        ),
+      );
+      expect(find.text('右膝打开约 15°'), findsOneWidget);
+      expect(find.text('“先保证每一次都稳定”'), findsOneWidget);
+    });
+
+    testWidgets('no more reps left shows a plain continue label', (t) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          ForcedReviewPage(
+            exerciseName: 'x',
+            setIndex: 1,
+            doneReps: 12,
+            targetReps: 12,
+            error: 'e',
+            errorReps: const [12],
+            onContinue: () {},
+            onRestart: () {},
+          ),
+        ),
+      );
+      expect(find.text('从第 12 次继续'), findsOneWidget);
+    });
+  });
+
+  group('live overlay', () {
+    LiveOverlay overlay({
+      int reps = 6,
+      CoachLink link = CoachLink.ready,
+      CoachBubble bubble = const CoachBubble(),
+      bool muted = false,
+      int consecutive = 0,
+      String? status,
+      VoidCallback? onPause,
+      VoidCallback? onMute,
+      VoidCallback? onEndSet,
+    }) => LiveOverlay(
+      exerciseName: '徒手深蹲',
+      reps: reps,
+      targetReps: 12,
+      setIndex: 1,
+      totalSets: 3,
+      link: link,
+      bubble: bubble,
+      paused: false,
+      muted: muted,
+      onToggleMute: onMute ?? () {},
+      onPause: onPause ?? () {},
+      onClose: () {},
+      onEndSet: onEndSet,
+      status: status,
+      consecutiveErrors: consecutive,
+    );
+
+    testWidgets('shows count, set progress and link', (t) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.text('06'), findsOneWidget);
+      expect(find.text('/ 12'), findsOneWidget);
+      expect(find.text('第 1 / 3 组'), findsOneWidget);
+      expect(find.text('AI 正在识别'), findsOneWidget);
+    });
+
+    testWidgets('the bubble shows what the coach actually said', (t) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          Scaffold(
+            body: overlay(bubble: const CoachBubble(line: '七，手腕立住')),
+          ),
+        ),
+      );
+      expect(find.text('“七，手腕立住”'), findsOneWidget);
+    });
+
+    testWidgets('no bubble when the coach has said nothing yet', (t) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.byKey(const ValueKey('live-bubble')), findsNothing);
+    });
+
+    testWidgets('a lost connection is shown honestly', (t) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(Scaffold(body: overlay(link: CoachLink.reconnecting))),
+      );
+      expect(find.text('网络较差，重连中'), findsOneWidget);
+      await t.pumpWidget(
+        wrap(Scaffold(body: overlay(link: CoachLink.unavailable))),
+      );
+      expect(find.text('教练不可用'), findsOneWidget);
+    });
+
+    testWidgets('consecutive errors show how close a forced review is', (
+      t,
+    ) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay(consecutive: 2))));
+      expect(find.text('同类错误 2 / 3'), findsOneWidget);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.byKey(const ValueKey('live-consecutive')), findsNothing);
+    });
+
+    testWidgets('mute, pause and end set buttons are wired', (t) async {
+      phone(t);
+      var mute = 0, pause = 0, end = 0;
+      await t.pumpWidget(
+        wrap(
+          Scaffold(
+            body: overlay(
+              onMute: () => mute++,
+              onPause: () => pause++,
+              onEndSet: () => end++,
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.byKey(const ValueKey('live-mute')));
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.tap(find.byKey(const ValueKey('live-endset')));
+      expect([mute, pause, end], [1, 1, 1]);
+    });
+
+    testWidgets('muted coach says so', (t) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
+      expect(find.text('AI 私教 · 已静音'), findsOneWidget);
+    });
+
+    testWidgets('the status pill only shows when there is a status', (t) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.byKey(const ValueKey('live-status')), findsNothing);
+      await t.pumpWidget(wrap(Scaffold(body: overlay(status: '未检测到人，请站入画面'))));
+      expect(find.text('未检测到人，请站入画面'), findsOneWidget);
+    });
+  });
+
+  group('review summary', () {
+    test('stability is the share of reps without a problem', () {
+      const r = SetResult(
+        setIndex: 1,
+        reps: 12,
+        targetReps: 12,
+        errors: {
+          '右膝内扣': [9, 10, 11],
+        },
+      );
+      final s = ReviewSummary.from(r);
+      expect(s.stabilityPercent, 75);
+      expect(s.mainError, '右膝内扣');
+      expect(s.mainErrorReps, [9, 10, 11]);
+    });
+
+    test('the same rep with two errors counts once', () {
+      const r = SetResult(
+        setIndex: 1,
+        reps: 10,
+        targetReps: 10,
+        errors: {
+          'a': [1, 2],
+          'b': [2, 3],
+        },
+      );
+      final s = ReviewSummary.from(r);
+      expect(s.stabilityPercent, 70);
+      expect(s.attentionCount, 2);
+    });
+
+    test('no reps gives no percentage', () {
+      const r = SetResult(setIndex: 1, reps: 0, targetReps: 12);
+      expect(ReviewSummary.from(r).stabilityPercent, isNull);
+      expect(ReviewSummary.from(r).hasError, isFalse);
+    });
+
+    test('the most frequent error is the main one', () {
+      const r = SetResult(
+        setIndex: 1,
+        reps: 12,
+        targetReps: 12,
+        errors: {
+          'a': [1],
+          'b': [4, 5, 6],
+        },
+      );
+      expect(ReviewSummary.from(r).mainError, 'b');
+    });
+  });
+}

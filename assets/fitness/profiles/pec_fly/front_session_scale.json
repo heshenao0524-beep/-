@@ -1,0 +1,165 @@
+{
+  "schema_version": "1.0",
+  "exercise": "pec_fly_handle",
+  "track_id": 1,
+  "status": "front_reference_with_runtime_session_scale",
+  "source_csv": "D:\\Keep\\ultralytics-main\\fitness-worktree\\pose_exports\\蝴蝶机夹胸\\keypoints.csv",
+  "source_sha256": "32cf58d27e723254aad4662492468493f70d94ee5e83a624e9c5afba07973836",
+  "source_metadata": {
+    "video_path": "D:\\Keep\\data\\胸\\蝴蝶机夹胸\\standard\\mmexport1792028894770.MP4",
+    "model_path": "D:\\Keep\\ultralytics-main\\fitness-worktree\\yolo26n-pose.pt",
+    "fps": 59.96146435452794,
+    "width": 1080,
+    "height": 1920,
+    "reported_frame_count": 778,
+    "keypoint_names": [
+      "nose",
+      "left_eye",
+      "right_eye",
+      "left_ear",
+      "right_ear",
+      "left_shoulder",
+      "right_shoulder",
+      "left_elbow",
+      "right_elbow",
+      "left_wrist",
+      "right_wrist",
+      "left_hip",
+      "right_hip",
+      "left_knee",
+      "right_knee",
+      "left_ankle",
+      "right_ankle"
+    ],
+    "coordinate_system": "Original decoded frame pixels; origin top-left; x right; y down.",
+    "timestamp_source": "OpenCV CAP_PROP_POS_MSEC after decoding each frame, divided by 1000.",
+    "confidence_threshold": 0.25,
+    "tracker": "bytetrack.yaml",
+    "exported_frame_count": 778
+  },
+  "coordinates": {
+    "unit": "original_frame_pixels",
+    "image_y_direction": "down",
+    "width": 1080,
+    "height": 1920
+  },
+  "quality": {
+    "person_conf_min": 0.5,
+    "keypoint_conf_min": 0.6,
+    "threshold_origin": "engineering_assumption_not_fitted",
+    "primary_required": [
+      "left_shoulder",
+      "right_shoulder",
+      "left_wrist",
+      "right_wrist"
+    ],
+    "do_not_treat_conf_as_correctness_probability": true
+  },
+  "filter": {
+    "type": "trailing_median_then_causal_ema",
+    "median_window_frames": 5,
+    "ema_tau_sec": 0.04,
+    "timestamps": "csv_timestamp_sec",
+    "initialization": "first_observed_sample",
+    "missing_policy": "invalidate_affected_rule_and_reset_filter_after_long_gap; not exercised in this continuous reference"
+  },
+  "geometry": {
+    "shoulder_width_ref_px": 213.01448053428032,
+    "horizontal_axis": [
+      0.9999356431594013,
+      0.011345022670511752
+    ],
+    "up_axis": [
+      0.011345022670511752,
+      -0.9999356431594013
+    ],
+    "torso_length_ref_px": 335.12262003571095,
+    "shoulder_center_ref_px": [
+      537.9051730384755,
+      1009.8016967211888
+    ]
+  },
+  "endpoints": {
+    "distance_open_ref": 4.179187198774,
+    "distance_close_ref": 1.0415579186803798,
+    "distance_span_ref": 3.13762928009362,
+    "gap_open_ref_px": 890.2273902023577,
+    "gap_close_ref_px": 221.8669189940673,
+    "endpoint_radius_sec": 0.06,
+    "aggregation": "median of +/-60ms filtered endpoint neighborhood medians; exclude clip boundaries",
+    "confirmed_open_samples": 5,
+    "confirmed_close_samples": 4
+  },
+  "side_progress": {
+    "left": {
+      "r_open_ref": 2.1184314682682994,
+      "r_close_ref": 0.5233407294867565
+    },
+    "right": {
+      "r_open_ref": 2.0769046200018764,
+      "r_close_ref": 0.5108896728745651
+    }
+  },
+  "phase_reference": {
+    "file": "../../references/pec_fly/id1_calibration/phase_reference.csv",
+    "q_bin_step": 0.05,
+    "q_neighborhood_radius": 0.05,
+    "reference_reps": [
+      1,
+      2,
+      3,
+      4
+    ]
+  },
+  "progress_formula": "q=(distance_open_ref-D)/(distance_open_ref-distance_close_ref); do_not_clip",
+  "reference_finder": {
+    "offline_only": true,
+    "reversal_D": 1.0728916966393516,
+    "algorithm": "directional_change_35pct_of_reference_p95_minus_p05; not a production attempt detector"
+  },
+  "threshold_diagnostics": {
+    "loo_open_q": [
+      -0.0005064883863557344,
+      -0.0156586642940781,
+      -0.011011684933340041,
+      0.011434070519014895,
+      0.014893773834470166
+    ],
+    "loo_close_q": [
+      0.9946141591524558,
+      1.0054150052037603,
+      1.021550054563005,
+      0.987389208279701
+    ],
+    "q_jitter_mad_sigma": 0.007047832410235816,
+    "extra_q_margin": 0.02114349723070745,
+    "jitter_method": "MAD of normalized local-linear 3-point residual; proxy only",
+    "unrounded_open_candidate": 0.03534533040208656,
+    "unrounded_close_candidate": 0.9673294536799069,
+    "note": "leave-one-endpoint-out is internal sensitivity only, not a validation set"
+  },
+  "limitations": [
+    "Single person/machine/camera only",
+    "Boundary endpoints excluded from calibration",
+    "No incorrect-motion or independent test examples",
+    "2D projection does not measure true shoulder horizontal adduction",
+    "Causal filtering introduces time lag; phase times are filtered extrema, not isolated contraction durations",
+    "No active skeletal-angle or back-pad-contact rule",
+    "Final closing endpoint is right-censored"
+  ],
+  "profile_metadata": {
+    "profile_id": "pec_fly_front_session_scale",
+    "subject_label": null,
+    "machine_label": "machineA",
+    "labels_are_local_identifiers_not_verified_identity": true,
+    "original_calibration": "../../references/pec_fly/id1_calibration/calibration.json",
+    "numeric_calibration_unchanged": true,
+    "source_csv_relocation": {
+      "previous_path": "D:\\Keep\\ultralytics-main\\fitness-worktree\\pose_exports\\mmexport1792028894770_20261019_134432\\keypoints.csv",
+      "current_path": "D:\\Keep\\ultralytics-main\\fitness-worktree\\pose_exports\\蝴蝶机夹胸\\keypoints.csv",
+      "verified_sha256": "32cf58d27e723254aad4662492468493f70d94ee5e83a624e9c5afba07973836"
+    },
+    "runtime_scale_source": "current_trainee_stable_shoulders",
+    "endpoint_reference_scope": "display_and_segmentation_only_not_cross_person_correctness"
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0",
+  "coordinates": {
+    "unit": "original_frame_pixels",
+    "image_y_direction": "down",
+    "width": 1080,
+    "height": 1920
+  },
+  "quality": {
+    "person_conf_min": 0.5,
+    "keypoint_conf_min": 0.6,
+    "threshold_origin": "engineering_assumption_not_fitted",
+    "primary_required": [
+      "left_shoulder",
+      "right_shoulder",
+      "left_wrist",
+      "right_wrist"
+    ],
+    "do_not_treat_conf_as_correctness_probability": true
+  },
+  "filter": {
+    "type": "trailing_median_then_causal_ema",
+    "median_window_frames": 5,
+    "ema_tau_sec": 0.04,
+    "timestamps": "csv_timestamp_sec",
+    "initialization": "first_observed_sample",
+    "missing_policy": "invalidate_affected_rule_and_reset_filter_after_long_gap; not exercised in this continuous reference"
+  },
+  "exercise": "seated_chest_press",
+  "track_id": 1,
+  "status": "one_video_trial_not_independently_validated",
+  "source_metadata": {
+    "keypoint_names": [
+      "nose",
+      "left_eye",
+      "right_eye",
+      "left_ear",
+      "right_ear",
+      "left_shoulder",
+      "right_shoulder",
+      "left_elbow",
+      "right_elbow",
+      "left_wrist",
+      "right_wrist",
+      "left_hip",
+      "right_hip",
+      "left_knee",
+      "right_knee",
+      "left_ankle",
+      "right_ankle"
+    ]
+  },
+  "geometry": {
+    "shoulder_width_ref_px": 200.0,
+    "horizontal_axis": [
+      1.0,
+      0.0
+    ]
+  },
+  "endpoints": {
+    "endpoint_radius_sec": 0.06
+  },
+  "limitations": [
+    "Signed wrist-to-same-shoulder projection on configured frozen body axes; projection must increase during effort.",
+    "References are fixed exploratory calibration from one supplied camera view, not population thresholds.",
+    "No Android device inference validation."
+  ],
+  "motion_reference": {
+    "view": "front",
+    "camera_id": "seated_chest_press_supplied_video",
+    "source_video": "20261020_153321.mp4",
+    "status": "exploratory_fixed_reference_requires_target_camera_validation",
+    "left": {
+      "return": -0.68,
+      "effort": -0.42
+    },
+    "right": {
+      "return": -0.68,
+      "effort": -0.42
+    }
+  }
+}

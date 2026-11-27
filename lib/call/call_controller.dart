@@ -1,0 +1,300 @@
+import 'dart:async';
+
+import '../coach/safety_keywords.dart';
+import '../memory/memory_models.dart';
+import '../memory/memory_service.dart';
+import '../voice/realtime/realtime_bridge.dart';
+import 'call_models.dart';
+import 'chat_inbox.dart';
+import 'plan_editor.dart';
+import 'plan_tools.dart';
+
+/// 一次通话的全部逻辑：什么时候算结束、教练能做什么、挂断后写什么。
+///
+/// 只依赖 [RealtimeBridge]，不碰界面和音频，所以能完整测试。页面只负责显示
+/// 和把麦克风、播放接到桥接层上。
+class CallController {
+  CallController({
+    required this.bridge,
+    required this.mode,
+    required this.editor,
+    required this.inbox,
+    required this.memory,
+    required this.callId,
+    this.limits = const CallLimits(),
+    this.trainingInProgress,
+    this.onPhase,
+    this.onSafety,
+    this.onMissed,
+  });
+
+  final RealtimeBridge bridge;
+  final CallMode mode;
+  final PlanEditor editor;
+  final ChatInbox inbox;
+  final MemoryService memory;
+  final String callId;
+  final CallLimits limits;
+
+  /// 训练是否正在进行（训练页在跑）。进行中不能改今天的计划。
+  final bool Function()? trainingInProgress;
+
+  final void Function(CallPhase phase)? onPhase;
+
+  /// 用户在电话里说疼等安全词。
+  final void Function(String text)? onSafety;
+  final void Function()? onMissed;
+
+  CallPhase _phase = CallPhase.connecting;
+  CallEndReason? _endReason;
+  final List<PendingChange> _pending = [];
+  List<AppliedChange> _applied = const [];
+
+  Timer? _silence;
+  Timer? _maxTimer;
+  Timer? _farewell;
+  bool _userSpoke = false;
+  bool _coachSpeaking = false;
+  bool _endAfterSpeech = false;
+  StreamSubscription<BridgeEvent>? _sub;
+
+  CallPhase get phase => _phase;
+  CallEndReason? get endReason => _endReason;
+  List<PendingChange> get pending => List.unmodifiable(_pending);
+  List<AppliedChange> get applied => _applied;
+  bool get userHasSpoken => _userSpoke;
+
+  /// 开始监听桥接层。连接成功后调用 [markConnected]。
+  void start() {
+    _sub = bridge.events.listen(_onEvent);
+  }
+
+  /// 连接建立：开始计时。
+  void markConnected() {
+    if (_phase != CallPhase.connecting) return;
+    _setPhase(CallPhase.active);
+    _armSilence();
+    if (mode == CallMode.reminder) {
+      _maxTimer = Timer(
+        limits.reminderMax,
+        () => _end(CallEndReason.durationLimit),
+      );
+    }
+  }
+
+  void markConnectFailed() {
+    if (_phase == CallPhase.ended) return;
+    unawaited(_end(CallEndReason.connectFailed, wrapUp: false));
+  }
+
+  // ── 静默计时 ──────────────────────────────────────────
+
+  /// 静默只在“没人说话”的时候计：教练在说话时不算用户静默，用户在说话时重置。
+  Timer? _pause;
+
+  /// 结束语说完：像真人一样停一下再挂。
+  void _hangUpAfterPause() {
+    if (_pause != null || _phase == CallPhase.ended) return;
+    _pause = Timer(limits.hangUpPause, () => unawaited(_finish()));
+  }
+
+  void _armSilence() {
+    _silence?.cancel();
+    if (_phase != CallPhase.active || _coachSpeaking) return;
+    _silence = Timer(limits.silenceFor(mode), _onSilence);
+  }
+
+  void _onSilence() {
+    if (_phase != CallPhase.active) return;
+    // 提醒来电：用户从头到尾没开口，算没接，不重拨。
+    if (mode == CallMode.reminder && !_userSpoke) onMissed?.call();
+    unawaited(_end(CallEndReason.silenceTimeout));
+  }
+
+  // ── 桥接层事件 ────────────────────────────────────────
+
+  void _onEvent(BridgeEvent e) {
+    switch (e) {
+      case UserSpeechStart():
+        _userSpoke = true;
+        _armSilence();
+      case UserTranscript():
+        _userSpoke = true;
+        _armSilence();
+        if (SafetyKeywords.triggered(e.text)) {
+          onSafety?.call(e.text);
+          unawaited(memory.addBodyStatus(e.text, source: MemorySource.call));
+        }
+      case CoachAudioStart():
+        _coachSpeaking = true;
+        _silence?.cancel(); // 教练在说话：不计用户静默
+      case CoachAudioEnd():
+        _coachSpeaking = false;
+        if (_endAfterSpeech) {
+          _hangUpAfterPause();
+        } else {
+          _armSilence(); // 教练说完，开始等用户开口
+        }
+      case ToolCallEvent():
+        unawaited(_onTool(e.call));
+      case Disconnected():
+        if (_phase == CallPhase.active || _phase == CallPhase.ending) {
+          unawaited(_end(CallEndReason.disconnected, wrapUp: false));
+        }
+      default:
+        break;
+    }
+  }
+
+  // ── 工具 ──────────────────────────────────────────────
+
+  Future<void> _onTool(ToolCall call) async {
+    Map<String, Object?> result;
+    var respond = true;
+    try {
+      switch (call.name) {
+        case 'get_plan':
+          result = await _getPlan();
+        case 'postpone_training':
+          result = await _postpone(call.arguments);
+        case 'change_preferred_time':
+          result = await _longTerm(call.arguments);
+        case 'save_preference':
+        case 'save_body_status':
+          final text = '${call.arguments['text'] ?? ''}'.trim();
+          if (text.isEmpty) {
+            result = {'ok': false, 'reason': '没有要记的内容'};
+          } else if (!await memory.isEnabled()) {
+            result = {'ok': false, 'reason': '他关闭了记忆功能，没有保存'};
+          } else {
+            if (call.name == 'save_preference') {
+              await memory.addPreference(text, source: MemorySource.call);
+            } else {
+              await memory.addBodyStatus(text, source: MemorySource.call);
+            }
+            result = {'ok': true};
+            respond = false; // 记账成功不打断对话
+          }
+        case 'end_call':
+          result = {'ok': true};
+          respond = false; // 结束语已经说了，不要再开口
+          _endAfterSpeech = true;
+          // 结束语和挂断在同一轮：她此刻没在说话（已说完或只调用了挂断）就停一下再挂；
+          // 在说就等说完再停。
+          if (!_coachSpeaking) _hangUpAfterPause();
+          _farewell ??= Timer(limits.farewellWait, () => unawaited(_finish()));
+        default:
+          result = {'ok': false, 'reason': '不支持这个操作'};
+      }
+    } catch (_) {
+      result = {'ok': false, 'reason': '这次没有成功'};
+    }
+    if (_phase == CallPhase.ended) return;
+    bridge.sendToolResult(call.callId, result, respond: respond);
+  }
+
+  late final _plan = PlanTools(editor);
+
+  Future<Map<String, Object?>> _getPlan() => _plan.getPlan();
+
+  Future<Map<String, Object?>> _postpone(Map<String, Object?> args) async {
+    final r = await _plan.planChange(
+      args,
+      trainingInProgress: trainingInProgress,
+    );
+    final c = r.change;
+    if (c == null) return r.result;
+    // 同一天的训练只保留最新的一次改动，避免“先改 8 点又改 9 点”变成两条。
+    _pending.removeWhere((p) => p.scheduleId == c.scheduleId);
+    _pending.add(c);
+    return {...r.result, 'note': '挂断后才会真正生效'};
+  }
+
+  /// 长期改时间：和改单次一样挂断后才生效。一通电话里只留最后一次。
+  Future<Map<String, Object?>> _longTerm(Map<String, Object?> args) async {
+    final r = await _plan.planLongTerm(args);
+    final c = r.change;
+    if (c == null) return r.result;
+    _pending.removeWhere((p) => p.kind == 'preferred_time');
+    _pending.add(c);
+    return {...r.result, 'note': '挂断后才会真正生效'};
+  }
+
+  // ── 结束 ──────────────────────────────────────────────
+
+  /// 用户点挂断。
+  Future<void> hangUp() => _end(CallEndReason.userHangup, wrapUp: false);
+
+  /// 触发结束：让教练说句结束语，说完再挂。已经在说就等它说完。
+  Future<void> _end(CallEndReason reason, {bool wrapUp = true}) async {
+    if (_phase == CallPhase.ended || _phase == CallPhase.ending) return;
+    _endReason = reason;
+    _silence?.cancel();
+    if (!wrapUp || _phase == CallPhase.connecting) {
+      await _finish();
+      return;
+    }
+    // 提醒来电静默和主动电话静默：说一句结束语。
+    _setPhase(CallPhase.ending);
+    _endAfterSpeech = true;
+    bridge.sendObservation(
+      '[观察] ${_reasonText(reason)}\n[需要回应] 说一句简短的结束语，然后结束通话',
+      respond: true,
+      priority: ObservationPriority.high,
+      maxOutputTokens: 60,
+    );
+    // 兜底：教练没开口或说太久，也要挂断。
+    _farewell?.cancel();
+    _farewell = Timer(limits.farewellWait, () => unawaited(_finish()));
+  }
+
+  String _reasonText(CallEndReason r) => switch (r) {
+    CallEndReason.silenceTimeout => '他一直没有说话',
+    CallEndReason.durationLimit => '这通提醒电话时间到了',
+    CallEndReason.coachEnded => '他表示知道了',
+    _ => '通话要结束了',
+  };
+
+  /// 真正挂断：关闭会话，把挂断后才生效的改动写入，落回对话框。只执行一次。
+  Future<void> _finish() async {
+    if (_phase == CallPhase.ended) return;
+    _endReason ??= CallEndReason.coachEnded;
+    _setPhase(CallPhase.ended);
+    _silence?.cancel();
+    _maxTimer?.cancel();
+    _farewell?.cancel();
+    _pause?.cancel();
+    // 先断开语音连接：通话已经结束，不能因为后面写计划慢而一直占着连接。
+    // 订阅取消和关闭连接同时发起，不互相等。
+    unawaited(_sub?.cancel() ?? Future<void>.value());
+    try {
+      await bridge.close();
+    } catch (_) {}
+
+    // 再让挂断后才生效的改动生效，并落回对话框。
+    final results = <AppliedChange>[];
+    for (final c in _pending) {
+      results.add(await editor.apply(c));
+    }
+    _applied = results;
+    // 改了时间：提醒来电要按新时间重排。
+    if (results.any((r) => r.ok)) ScheduleChanges.notify();
+    try {
+      await inbox.recordCallChanges(results, callId: callId);
+    } catch (_) {}
+  }
+
+  /// 页面被销毁时的兜底：不弹窗，只保证改动和连接不丢。
+  Future<void> dispose() async {
+    if (_phase != CallPhase.ended) {
+      _endReason ??= CallEndReason.userHangup;
+      await _finish();
+    }
+  }
+
+  void _setPhase(CallPhase p) {
+    if (_phase == p) return;
+    _phase = p;
+    onPhase?.call(p);
+  }
+}

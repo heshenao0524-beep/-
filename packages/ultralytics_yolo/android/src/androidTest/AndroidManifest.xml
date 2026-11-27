@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The standalone library test reads the actual installed Flutter release APK asset. -->
+    <queries>
+        <package android:name="com.example.flutter_lina" />
+    </queries>
+</manifest>

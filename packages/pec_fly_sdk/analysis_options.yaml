@@ -1,0 +1,10 @@
+include: package:lints/recommended.yaml
+
+analyzer:
+  language:
+    strict-casts: true
+    strict-raw-types: true
+  exclude:
+    # Tests exercise the current Map<String,dynamic> result contract (JSON-shaped), so they legitimately
+    # juggle dynamic maps/lists; strict-raw-types/casts apply to library code, not these fixtures.
+    - test/**

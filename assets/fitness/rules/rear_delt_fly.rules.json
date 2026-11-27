@@ -1,0 +1,108 @@
+{
+  "schema_version": "1.0",
+  "exercise": "rear_delt_fly",
+  "status": "placeholder_thresholds_pending_calibration",
+  "rep_cycle": "return_effort_return",
+  "observation_view": "back",
+  "production_error_feedback_enabled": true,
+  "normalization": {
+    "mode": "session_shoulder_width", "window_sec": 1.0, "minimum_span_sec": 0.6, "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04, "max_relative_p95_p05": 0.15, "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25, "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters", "reference_view": "back",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Observed return-effort-return cycles, configured cycle_counting confirmation; no completion inferred at video end."
+  },
+  "rules": {
+    "return_range": {"enabled": false, "reason": "No return-range error requested"},
+    "tempo": {"enabled": false, "reason": "Not requested for rear delt fly"},
+    "shoulder_tilt": {"enabled": false, "reason": "Tilt metric is validated for the front view only"},
+    "shoulder_shrug": {"enabled": false, "reason": "Replaced by shrug_ratio"},
+    "elbow_height_open": {"enabled": false, "reason": "Not requested for rear delt fly"},
+    "bilateral_sync": {
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "bilateral_push_phase_lag_sec",
+      "operator": "<=",
+      "threshold_sec": 0.3,
+      "minimum_valid_samples": 5,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.12,
+      "supported_views": ["back"],
+      "feedback": "双手同时向两侧打开，不要一侧先动",
+      "status": "borrowed_from_chest_press_pending_rear_fly_calibration",
+      "evaluation_mode": "full_push",
+      "minimum_projected_span_B0": 0.03,
+      "phase_estimation": {
+        "motion_speed_min_B0_per_sec": 0.15,
+        "pause_speed_max_B0_per_sec": 0.05,
+        "minimum_motion_run_sec": 0.08,
+        "maximum_opposite_motion_sec": 0.12,
+        "maximum_sample_interval_sec": 0.1,
+        "boundary_uncertainty_sec": 0.04,
+        "status": "projection_velocity_trial_not_independently_validated"
+      }
+    },
+    "shrug_ratio": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "shoulder_elevation_over_torso",
+      "phase": "full_rep",
+      "aggregate": "duration_over",
+      "operator": "<=",
+      "threshold": 0.12,
+      "recovery": 0.06,
+      "min_duration_sec": 0.3,
+      "baseline": "setup_median",
+      "sides": "any_fail",
+      "supported_views": ["back"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "放松肩膀，别耸肩",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "沿用推胸的肩相对髋高度/躯干长度，扣组前基线；背面机位未验证，髋部被座椅/靠垫遮挡时为UNKNOWN。"
+    },
+    "open_over": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "wrist_gap_over_shoulder_width",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": "<=",
+      "threshold": 2.1,
+      "sides": "any_fail",
+      "supported_views": ["back"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "打开幅度别过大，两臂与肩成一线即可",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "双腕距离/肩宽，取打开相位峰值，超过阈值为打开过大。2.1为占位（过大截图约2.3）。若错误视频里手越过身体平面向镜头方向走，背面看到的距离会反而变小，该规则就会失效。"
+    }
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.35,
+    "minimum_side_excursion_q": 0.15,
+    "endpoint_reversal_q": 0.1,
+    "reversal_confirm_sec": 0.1,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.2,
+    "near_return_fraction": 0.85,
+    "maximum_settled_range_q": 0.06,
+    "minimum_stable_samples": 5
+  },
+  "gate_policy": {
+    "missing_endpoint": "UNKNOWN",
+    "right_censored_close": "UNKNOWN",
+    "insufficient_view": "UNKNOWN",
+    "near_threshold_uncertainty": "UNKNOWN",
+    "observation_coverage_min": 0.8,
+    "note": "coverage=.8 is a provisional engineering gate; endpoint observation is separately required"
+  }
+}

@@ -1,0 +1,220 @@
+import 'package:flutter_lina/coach/observation_builder.dart';
+import 'package:flutter_lina/coach/set_stats.dart';
+import 'package:flutter_lina/voice/realtime/leak_detector.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  const builder = ObservationBuilder();
+
+  test('peak observation with an error matches the plan example', () {
+    final stats = SetStats()
+      ..addError('塌腕', 4, side: 'right')
+      ..addError('塌腕', 6)
+      ..addError('塌腕', 7)
+      ..concentricMs.addAll([1800, 1800, 1800, 2250, 2250, 2250]);
+    final text = builder.peak(
+      setIndex: 2,
+      repIndex: 7,
+      targetReps: 12,
+      stats: stats,
+      recentUtterances: ['六，手腕立住'],
+      currentError: '塌腕',
+      currentErrorSide: 'right',
+    );
+    expect(text, contains('[观察] 第2组 第7/12次 到顶点'));
+    expect(text, contains('塌腕（右手）'));
+    expect(text, contains('本组塌腕第3次（第4、6、7次）'));
+    expect(text, contains('最近3次明显变慢'));
+    expect(text, contains('“六，手腕立住”'));
+    expect(text, endsWith('[需要回应] 先报“7”，后面说不说、说什么你判断，不超过12个字'));
+  });
+
+  test('clean rep only asks for counting', () {
+    final text = builder.peak(
+      setIndex: 1,
+      repIndex: 3,
+      targetReps: 12,
+      stats: SetStats(),
+      recentUtterances: const [],
+    );
+    expect(text, isNot(contains('本次')));
+    expect(text, isNot(contains('速度')));
+    expect(text, isNot(contains('你最近说过')));
+    expect(text, contains('[需要回应]'));
+  });
+
+  test('pending error from the previous rep is carried over', () {
+    final text = builder.peak(
+      setIndex: 1,
+      repIndex: 5,
+      targetReps: 12,
+      stats: SetStats(),
+      recentUtterances: const [],
+      pendingError: '没回到位',
+    );
+    expect(text, contains('上一次：没回到位'));
+  });
+
+  test('disputed error is marked', () {
+    final stats = SetStats()
+      ..addError('塌腕', 4)
+      ..dispute('塌腕');
+    final text = builder.peak(
+      setIndex: 1,
+      repIndex: 5,
+      targetReps: 12,
+      stats: stats,
+      recentUtterances: const [],
+      currentError: '塌腕',
+    );
+    expect(text, contains('他认为没有这个问题'));
+  });
+
+  test('set end asks for a real wrap-up and sends him to the phone', () {
+    final stats = SetStats()
+      ..addError('塌腕', 4)
+      ..addError('塌腕', 6);
+    final text = builder.setEnd(
+      setIndex: 2,
+      reps: 12,
+      stats: stats,
+      weightKg: 20,
+      rest: const Duration(seconds: 90),
+    );
+    expect(text, contains('第2组结束，完成12次，重量20公斤'));
+    expect(text, contains('塌腕2次'));
+    expect(text, contains('休息90秒'));
+    expect(text, allOf(contains('[需要回应] 一句收尾'), contains('让他去看手机上的复盘')));
+  });
+
+  group('opening', () {
+    test('first exercise of the day gives the full context', () {
+      final text = builder.opening(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        nickname: '小雨',
+        partOfDay: '晚上',
+        todayBodyPart: '胸',
+        lastTimeNote: '最后一组塌腕明显，重量17.5公斤',
+        bodyStatusNote: '最近膝盖不舒服',
+        firstTimeUser: true,
+      );
+      expect(text, contains('当天第一个动作：蝴蝶机夹胸'));
+      expect(text, contains('现在是晚上'));
+      expect(text, contains('他叫小雨'));
+      expect(text, contains('今天练胸'));
+      expect(text, contains('上次的情况：最后一组塌腕明显'));
+      expect(text, contains('他最近说过：最近膝盖不舒服'));
+      expect(text, contains('第一次使用'));
+      expect(text, contains('3组，每组12次'));
+      expect(
+        text,
+        allOf(contains('打招呼'), contains('说今天练什么'), contains('准备好就告诉你')),
+      );
+    });
+
+    test('later exercises only ask for a short intro', () {
+      final text = builder.opening(
+        exerciseName: '坐姿推胸',
+        firstExerciseOfDay: false,
+        targetReps: 12,
+        totalSets: 3,
+        nickname: '小雨',
+        partOfDay: '晚上',
+        todayBodyPart: '胸',
+      );
+      expect(text, contains('换到下一个动作：坐姿推胸'));
+      expect(text, isNot(contains('小雨')));
+      expect(text, isNot(contains('现在是')));
+      expect(text, endsWith('[需要回应] 只说这组是什么动作，让他准备好就告诉你'));
+    });
+
+    test('missing facts are left out, never invented', () {
+      final text = builder.opening(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+      );
+      expect(text, isNot(contains('他叫')));
+      expect(text, isNot(contains('上次')));
+      expect(text, isNot(contains('他最近说过')));
+      expect(text, isNot(contains('第一次使用')));
+    });
+
+    test('opening carries no system words', () {
+      final detector = LeakDetector();
+      final text = builder.opening(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        nickname: '小雨',
+      );
+      final body = text.replaceAll('[观察]', '').replaceAll('[需要回应]', '');
+      expect(detector.check(body), isNull);
+    });
+  });
+
+  test(
+    'observations contain no English identifiers the coach could read out',
+    () {
+      final detector = LeakDetector();
+      final stats = SetStats()
+        ..addError('塌腕', 4)
+        ..concentricMs.addAll([1800, 1800, 1800, 2520, 2520, 2520]);
+      final text = builder.peak(
+        setIndex: 2,
+        repIndex: 7,
+        targetReps: 12,
+        stats: stats,
+        recentUtterances: ['七'],
+        currentError: '塌腕',
+      );
+      // 去掉合法的标记后，正文不能再命中状态名、标识符、JSON 等。
+      final body = text.replaceAll('[观察]', '').replaceAll('[需要回应]', '');
+      expect(detector.check(body), isNull);
+    },
+  );
+
+  group('his history is there for her to use', () {
+    const growth = '蝴蝶机夹胸：塌腕：4 组出现过，已经改好了';
+    test('the set wrap-up carries it', () {
+      final t = ObservationBuilder().setEnd(
+        setIndex: 1,
+        reps: 12,
+        stats: SetStats(),
+        rest: const Duration(seconds: 90),
+        growth: growth,
+      );
+      expect(t, contains(growth));
+    });
+
+    test('a rep with a problem carries it, so she can compare', () {
+      final t = ObservationBuilder().peak(
+        setIndex: 1,
+        repIndex: 5,
+        targetReps: 12,
+        stats: SetStats(),
+        recentUtterances: const [],
+        currentError: '塌腕',
+        growth: growth,
+      );
+      expect(t, contains(growth));
+    });
+
+    test('a clean rep mid-set does not repeat it every time', () {
+      final t = ObservationBuilder().peak(
+        setIndex: 1,
+        repIndex: 5,
+        targetReps: 12,
+        stats: SetStats(),
+        recentUtterances: const [],
+        growth: growth,
+      );
+      expect(t, isNot(contains(growth)));
+    });
+  });
+}

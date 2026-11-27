@@ -1,0 +1,150 @@
+name: flutter_lina
+description: "A new Flutter project."
+# The following line prevents the package from being accidentally published to
+# pub.dev using `flutter pub publish`. This is preferred for private packages.
+publish_to: 'none' # Remove this line if you wish to publish to pub.dev
+
+# The following defines the version and build number for your application.
+# A version number is three numbers separated by dots, like 1.2.43
+# followed by an optional build number separated by a +.
+# Both the version and the builder number may be overridden in flutter
+# build by specifying --build-name and --build-number, respectively.
+# In Android, build-name is used as versionName while build-number used as versionCode.
+# Read more about Android versioning at https://developer.android.com/studio/publish/versioning
+# In iOS, build-name is used as CFBundleShortVersionString while build-number is used as CFBundleVersion.
+# Read more about iOS versioning at
+# https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
+# In Windows, build-name is used as the major, minor, and patch parts
+# of the product and file versions while build-number is used as the build suffix.
+version: 1.0.0
+
+environment:
+  sdk: ^3.12.2
+
+# Dependencies specify other packages that your package needs in order to work.
+# To automatically upgrade your package dependencies to the latest versions
+# consider running `flutter pub upgrade --major-versions`. Alternatively,
+# dependencies can be manually updated by changing the version numbers below to
+# the latest version available on pub.dev. To see which dependencies have newer
+# versions available, run `flutter pub outdated`.
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # 中文 Material 组件（日期选择器等）需要的本地化代理。
+  flutter_localizations:
+    sdk: flutter
+
+  # The following adds the Cupertino Icons font to your application.
+  # Use with the CupertinoIcons class for iOS style icons.
+  cupertino_icons: ^1.0.8
+  flutter_dotenv: ^6.0.0
+  logger: ^2.7.0
+  shared_preferences: ^2.5.4
+  file_picker: ^12.1.1
+  image_picker: ^1.2.4
+  video_player: ^2.9.2
+  # 用户协议 / 隐私政策等外链页面用 WebView 打开
+  webview_flutter: ^4.10.0
+  # 版本更新时跳转到 APK 下载页 / App Store
+  url_launcher: ^6.3.1
+  # 训练报告分享
+  share_plus: ^13.3.1
+
+  # ── YOLO 姿态识别：插件源码已内置在 packages/ultralytics_yolo（仅保留 Dart + Android + iOS）──
+  ultralytics_yolo:
+    path: packages/ultralytics_yolo
+
+  # ── 蝴蝶机夹胸 / 坐姿推胸算法 SDK（纯 Dart，逐帧因果评价）──────────────
+  pec_fly_sdk:
+    path: packages/pec_fly_sdk
+
+  # ── 语音（sherpa-onnx 离线唤醒 + 语音转文字，系统 TTS 播报）──────────────
+  # 版本沿用 Ultralytics 官方 example 验证过的组合：
+  # permission_handler 锁 12.x（13.x 依赖 AGP 9 builtInKotlin 的写法，会导致 Android 编译失败）。
+  sherpa_onnx: 2.0.0
+  record: 6.2.1
+  permission_handler: 12.0.3
+  flutter_tts: 4.2.5
+  path_provider: 2.1.6
+  # 本地修改版：增加语音通话播放用途，配合回声消除（见 packages/flutter_pcm_sound）。
+  flutter_pcm_sound:
+    path: packages/flutter_pcm_sound
+  wakelock_plus: ^1.8.0
+  flutter_local_notifications: 22.3.3
+  timezone: ^0.11.2
+  flutter_timezone: ^5.1.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  # The "flutter_lints" package below contains a set of recommended lints to
+  # encourage good coding practices. The lint set provided by the package is
+  # activated in the `analysis_options.yaml` file located at the root of your
+  # package. See that file for information about deactivating specific lint
+  # rules and activating additional ones.
+  flutter_lints: ^6.0.0
+  fake_async: ^1.3.3
+
+# For information on the generic Dart part of this file, see the
+# following page: https://dart.dev/tools/pub/pubspec
+
+# The following section is specific to Flutter packages.
+flutter:
+
+  # The following line ensures that the Material Icons font is
+  # included with your application, so that you can use the icons in
+  # the material Icons class.
+  uses-material-design: true
+  assets:
+    - .env
+    # 启动页图片
+    - assets/splash.png
+    # 默认用户头像（用户未设置头像时展示）
+    - assets/user_avatar.png
+    # 训练默认 640，保留 320；离线语音示例模型不进入正式应用包。
+    - assets/models/yolo26n-pose-640.tflite
+    - assets/models/yolo26n-pose-320.tflite
+    - assets/models/wrist/seed123-75.tflite
+    - assets/models/wrist/seed123-75.json
+    # SDK 配置三件套（actions/profiles/rules），profiles 子目录逐个声明
+    - assets/fitness/actions/
+    - assets/fitness/profiles/pec_fly/
+    - assets/fitness/profiles/seated_chest_press/
+    - assets/fitness/profiles/flat_chest_press/
+    - assets/fitness/profiles/incline_chest_press/
+    - assets/fitness/profiles/dumbbell_lateral_raise/
+    - assets/fitness/profiles/seated_shoulder_press/
+    - assets/fitness/profiles/rear_delt_fly/
+    - assets/fitness/rules/
+
+  # To add assets to your application, add an assets section, like this:
+  # assets:
+  #   - images/a_dot_burr.jpeg
+  #   - images/a_dot_ham.jpeg
+
+  # An image asset can refer to one or more resolution-specific "variants", see
+  # https://flutter.dev/to/resolution-aware-images
+
+  # For details regarding adding assets from package dependencies, see
+  # https://flutter.dev/to/asset-from-package
+
+  # To add custom fonts to your application, add a fonts section here,
+  # in this "flutter" section. Each entry in this list should have a
+  # "family" key with the font family name, and a "fonts" key with a
+  # list giving the asset and other descriptors for the font. For
+  # example:
+  # fonts:
+  #   - family: Schyler
+  #     fonts:
+  #       - asset: fonts/Schyler-Regular.ttf
+  #       - asset: fonts/Schyler-Italic.ttf
+  #         style: italic
+  #   - family: Trajan Pro
+  #     fonts:
+  #       - asset: fonts/TrajanPro.ttf
+  #       - asset: fonts/TrajanPro_Bold.ttf
+  #         weight: 700
+  #
+  # For details regarding fonts from package dependencies,
+  # see https://flutter.dev/to/font-from-package

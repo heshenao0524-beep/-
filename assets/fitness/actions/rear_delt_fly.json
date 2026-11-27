@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "action_id": "rear_delt_fly",
+  "name": "后飞鸟",
+  "category": "肩",
+  "required_view": "back",
+  "supported_views": ["back"],
+  "feature_extractor": "bilateral_projection_v1",
+  "rep_segmenter": "causal_reversal_v1",
+  "rules_file": "../rules/rear_delt_fly.rules.json",
+  "default_profile": "../profiles/rear_delt_fly/back_session_scale.json",
+  "rep_cycle": "return_effort_return",
+  "normalization_mode": "session_shoulder_width",
+  "independently_validated": false,
+  "status": "placeholder_thresholds_pending_calibration",
+  "motion_feature": {
+    "mode": "bilateral",
+    "normalization": "session_shoulder_width",
+    "phase_labels": ["OPENING", "CLOSING"],
+    "left": {"point": "left_wrist", "origin": "left_shoulder", "axis": [-1, 0]},
+    "right": {"point": "right_wrist", "origin": "right_shoulder", "axis": [1, 0]}
+  }
+}

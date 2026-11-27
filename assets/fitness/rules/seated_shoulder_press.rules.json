@@ -1,0 +1,99 @@
+{
+  "schema_version": "1.0",
+  "exercise": "seated_shoulder_press",
+  "status": "placeholder_thresholds_pending_calibration",
+  "rep_cycle": "return_effort_return",
+  "observation_view": "front",
+  "production_error_feedback_enabled": true,
+  "normalization": {
+    "mode": "session_shoulder_width", "window_sec": 1.0, "minimum_span_sec": 0.6, "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04, "max_relative_p95_p05": 0.15, "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25, "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters", "reference_view": "front",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Observed return-effort-return cycles, configured cycle_counting confirmation; no completion inferred at video end."
+  },
+  "rules": {
+    "return_range": {"enabled": false, "reason": "No return-range error requested"},
+    "bilateral_sync": {"enabled": false, "reason": "Not requested for shoulder press"},
+    "tempo": {"enabled": false, "reason": "Not requested for shoulder press"},
+    "shoulder_tilt": {"enabled": false, "reason": "Not requested for shoulder press"},
+    "shoulder_shrug": {"enabled": false, "reason": "Not requested for shoulder press"},
+    "elbow_height_open": {"enabled": false, "reason": "Elbow-height feedback is not used for shoulder press"},
+    "press_short": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "wrist_rise_over_torso",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": ">=",
+      "threshold": 0.7,
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}再往上推高一点",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "(肩y-腕y)/躯干长度，取推起相位峰值。>=阈值为推到位；0.7为占位，待上举不足视频标定。"
+    },
+    "lower_too_deep": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "elbow_rise_over_torso",
+      "phase": "full_rep",
+      "aggregate": "min",
+      "operator": ">=",
+      "threshold": -0.30,
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}别放太低，肘部到与肩同高即可",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "(肩y-肘y)/躯干长度，整次动作最低值。肘比肩低越多值越小；低于阈值为下放过低。-0.30为占位，待下放过低视频标定。"
+    },
+    "elbow_back": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "upper_arm_over_shoulder_width",
+      "phase": "full_rep",
+      "aggregate": "min",
+      "operator": ">=",
+      "threshold": 0.5,
+      "sides": "any_fail",
+      "supported_views": ["front"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}肘部别往后送，保持在身体两侧",
+      "status": "hypothesis_requires_data_check_silent",
+      "note": "肩到肘的画面长度/肩宽。肘朝镜头深度方向后送时上臂被透视缩短，值下降。假设尚未验证：先对比肘往后送与standard视频的最小值能否分开，分不开说明正面看不到该错误，需加斜机位。"
+    }
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.35,
+    "minimum_side_excursion_q": 0.15,
+    "endpoint_reversal_q": 0.1,
+    "reversal_confirm_sec": 0.1,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.2,
+    "near_return_fraction": 0.85,
+    "maximum_settled_range_q": 0.06,
+    "minimum_stable_samples": 5
+  },
+  "gate_policy": {
+    "missing_endpoint": "UNKNOWN",
+    "right_censored_close": "UNKNOWN",
+    "insufficient_view": "UNKNOWN",
+    "near_threshold_uncertainty": "UNKNOWN",
+    "observation_coverage_min": 0.8,
+    "note": "coverage=.8 is a provisional engineering gate; endpoint observation is separately required"
+  }
+}

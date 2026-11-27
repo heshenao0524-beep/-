@@ -1,0 +1,609 @@
+import '../../utils/lina_log.dart';
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'audio_sink.dart';
+import 'latency_log.dart';
+import 'leak_detector.dart';
+import 'realtime_bridge.dart';
+import 'realtime_transport.dart';
+import 'voice_slot.dart';
+
+/// 去掉模型自己编的舞台提示，比如“[说话]”“【停顿】”“（笑）”。
+///
+/// 真机实测她的转写里出现了“[说话] 嗯，对……”。这不是我们的系统标记，
+/// 不当成泄露取消回复（会把她的结束语一起掐掉），只从文字里去掉，
+/// 免得进记忆、进对话框。最多 6 个字、不含空格的才算标签。
+String stripStageCues(String text) => text
+    .replaceAll(RegExp(r'[\[【（(][^\]】）)\s]{1,6}[\]】）)]'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim();
+
+/// 千问双工桥接实现。
+///
+/// 注意：`response.cancel`、工具调用相关事件名（`response.function_call_arguments.done`、
+/// `function_call_output`）按 OpenAI 兼容约定编写，M0 尚未对 flash 实测，
+/// 实测后如有出入只改本文件。
+class QwenRealtimeBridge implements RealtimeBridge {
+  QwenRealtimeBridge({
+    required this.transportFactory,
+    required this.audioSink,
+    this.serverVad = false,
+    this.halfDuplex = halfDuplexDefault,
+    this.echoTail = const Duration(milliseconds: 400),
+    LeakDetector? leakDetector,
+    LatencyLog? latencyLog,
+    int Function()? nowMs,
+  }) : _leak = leakDetector ?? LeakDetector(),
+       latency = latencyLog ?? LatencyLog(),
+       _nowMs = nowMs ?? _defaultClock();
+
+  final TransportFactory transportFactory;
+
+  /// 是否让服务端检测“用户说完了”并自动回复。
+  /// - false（训练页）：开口时机由编排器显式触发，服务端不自动回复。
+  /// - true（电话）：自然对话，用户说完服务端自动回答，也能收到“用户开始说话”。
+  final bool serverVad;
+
+  /// Lina 的声音还在播时不收音（只对通话生效）。
+  ///
+  /// 真机实测（三星 S938，外放）：录音和播放都走了语音通话通道、系统回声消除已开，
+  /// 她每句话开头仍有一截漏进麦克风，被当成用户说话，把她自己打断
+  /// （“好嘞，我记下了”被听成用户说的）。所以外放时打开，听筒时关闭
+  /// （听筒声音小、离麦克风远，用户可以随时打断她）。通话页随外放按钮切换。
+  bool halfDuplex;
+
+  static const halfDuplexDefault = bool.fromEnvironment('LINA_HALF_DUPLEX');
+
+  /// 半双工时，Lina 播完以后再等这么久才重新收音（扬声器余音、房间混响）。
+  final Duration echoTail;
+
+  final AudioSink audioSink;
+  final LatencyLog latency;
+  final LeakDetector _leak;
+  final int Function() _nowMs;
+
+  final _events = StreamController<BridgeEvent>.broadcast();
+  final _slot = VoiceSlot();
+  final _transcript = StringBuffer();
+
+  RealtimeTransport? _transport;
+  StreamSubscription<String>? _sub;
+  ListenMode _mode = ListenMode.full;
+  List<ToolDef> _tools = const [];
+  String _prompt = '';
+  int _nextId = 0;
+  bool _leaked = false;
+  bool _firstAudioSeen = false;
+  LatencyRecord? _record;
+
+  String get _area => serverVad ? 'call' : 'train';
+
+  static int Function() _defaultClock() {
+    final watch = Stopwatch()..start();
+    return () => watch.elapsedMilliseconds;
+  }
+
+  @override
+  Stream<BridgeEvent> get events => _events.stream;
+
+  @override
+  Future<void> connect({
+    required String systemPrompt,
+    required List<ToolDef> tools,
+  }) async {
+    _prompt = systemPrompt;
+    _tools = tools;
+    await _open();
+  }
+
+  Future<void> _open() async {
+    final transport = await transportFactory();
+    _transport = transport;
+    linaLog(_area, '已建立连接');
+    _sub = transport.messages.listen(
+      _onMessage,
+      onError: (Object e) {
+        linaLog(_area, '连接出错：$e');
+        _events.add(Disconnected('$e'));
+      },
+      onDone: () {
+        linaLog(_area, '连接关闭');
+        _events.add(const Disconnected('closed'));
+      },
+    );
+    _send({'type': 'session.update', 'session': _sessionConfig()});
+  }
+
+  Map<String, Object?> _sessionConfig() => {
+    'modalities': ['audio', 'text'],
+    'instructions': _prompt,
+    // 训练页关闭服务端 VAD：开口时机由编排器显式触发。电话打开，自然对话。
+    'turn_detection': serverVad
+        ? {'type': 'server_vad', 'threshold': 0.5, 'silence_duration_ms': 600}
+        : null,
+    'input_audio_transcription': {'language': 'zh'},
+    if (_tools.isNotEmpty)
+      'tools': [
+        for (final t in _tools)
+          {
+            'type': 'function',
+            'name': t.name,
+            'description': t.description,
+            'parameters': t.parameters,
+          },
+      ],
+  };
+
+  void _send(Map<String, Object?> event) {
+    _transport?.send(jsonEncode(event));
+  }
+
+  @override
+  void sendObservation(
+    String text, {
+    required bool respond,
+    ObservationPriority priority = ObservationPriority.normal,
+    int? maxOutputTokens,
+    DateTime? expiresAt,
+  }) {
+    final id = ++_nextId;
+    final t1 = _nowMs();
+
+    // 观察一律作为上下文写入会话。
+    _send({
+      'type': 'conversation.item.create',
+      'item': {
+        'type': 'message',
+        'role': 'user',
+        'content': [
+          {'type': 'input_text', 'text': text},
+        ],
+      },
+    });
+    if (!respond) return;
+
+    final request = SlotRequest(
+      id: id,
+      priority: priority,
+      createdAt: DateTime.now(),
+      expiresAt: expiresAt,
+    );
+    if (!_slot.canPreempt(request)) {
+      // 安全语音正在说，报数不打断，直接作废。
+      latency.start(id, 'dropped', t0: t1)
+        ..t1 = t1
+        ..expired = true;
+      return;
+    }
+    if (_slot.acquire(request) != null) {
+      cancelCurrentResponse();
+    }
+
+    _record = latency.start(id, priority.name, t0: t1)
+      ..t1 = t1
+      ..t2 = _nowMs();
+    _firstAudioSeen = false;
+    _transcript.clear();
+    _leaked = false;
+    _send({
+      'type': 'response.create',
+      if (maxOutputTokens != null)
+        'response': {'max_output_tokens': maxOutputTokens},
+    });
+  }
+
+  @override
+  void cancelCurrentResponse() {
+    _send({'type': 'response.cancel'});
+    unawaited(audioSink.flush());
+    _playingUntilMs = 0; // 播放已经清空，立刻恢复收音
+    final rec = _record;
+    if (rec != null && rec.t4 == null) rec.cancelled = true;
+  }
+
+  @override
+  void setListenMode(ListenMode mode) {
+    _mode = mode;
+  }
+
+  // ── 通话防回声 ────────────────────────────────────────
+  //
+  // 真机实测（三星 S938，外放）：Lina 一开口，0.1 到 1 秒内服务端就报“用户开口”，
+  // 转写出来正是 Lina 自己的话（“喂，木青，是我，李娜”）。系统回声消除在这台机器上
+  // 没有消掉扬声器的声音，于是她把自己打断、再回答自己，反复说同一句。
+  //
+  // 千问实时接口没有服务端回声消除或降噪参数（官方 session.update 参数表），
+  // 所以在客户端处理。首选方案是系统回声消除：录音和播放都走语音通话通道
+  // （RecordMicInput、PcmPlayerSink 的 voiceCommunication）。[halfDuplex] 是备用方案：
+  // Lina 的声音还在播（含播完后 [echoTail]），麦克风不往服务端送。
+
+  /// 已经交给播放器、按实时速度估算还没播完的音频，播完的时刻。
+  int _playingUntilMs = 0;
+
+  bool get _coachAudible =>
+      halfDuplex &&
+      serverVad &&
+      _playingUntilMs > 0 &&
+      _nowMs() < _playingUntilMs + echoTail.inMilliseconds;
+
+  void _notePlayed(int bytes) {
+    // 24kHz、16 位、单声道：每毫秒 48 字节。服务端发得比实时快几十倍，
+    // 所以按“上一段还没播完就接在后面”累加。
+    final now = _nowMs();
+    final start = _playingUntilMs > now ? _playingUntilMs : now;
+    _playingUntilMs = start + bytes ~/ 48;
+  }
+
+  /// 她说话期间，麦克风音量连续超过这个值（PCM16 有效值）这么多帧，才算他在插话。
+  /// 她的回声在外放时一般在 200 到 1500 之间（三星 S938 实测后再调）；人对着手机说话
+  /// 通常在 2000 以上。
+  static const bargeInLevel = 2500;
+  static const bargeInFrames = 3;
+
+  int _loudFrames = 0;
+  final List<Uint8List> _heldWhileLoud = [];
+  int _levelLogAt = 0;
+
+  /// 一段 PCM16 的有效值（音量）。
+  static int levelOf(Uint8List pcm16) {
+    final d = ByteData.sublistView(pcm16);
+    final n = pcm16.length ~/ 2;
+    if (n == 0) return 0;
+    var sum = 0.0;
+    for (var i = 0; i < n; i++) {
+      final v = d.getInt16(i * 2, Endian.little);
+      sum += v * v;
+    }
+    return math.sqrt(sum / n).round();
+  }
+
+  // ── 训练页：听用户说话 ────────────────────────────────
+  //
+  // 训练页关了服务端 VAD（开口时机由编排器控制），音频只追加不提交，服务端就
+  // 永远不转写，教练听不到他说的任何话：问问题、说“暂停”、甚至说“疼”都没反应。
+  // 这里用音量在本地判断他说了一句话（响了一阵、又安静 0.6 秒），提交给服务端
+  // 转写，转写结果走 UserTranscript，由教练会话决定怎么回应。
+
+  /// 训练页认为他在说话的音量（PCM16 有效值）。环境噪音、器械声一般低于这个值。
+  static const speechLevel = 1200;
+
+  /// 说话至少这么长才算一句（过滤器械碰撞这类短促的响声）。
+  static const minUtteranceMs = 400;
+
+  /// 安静这么久算说完。
+  static const endSilenceMs = 600;
+
+  int? _speechStartMs;
+  int? _lastLoudMs;
+
+  /// 服务端的收音缓冲超过 30 秒不提交就会报错。安静时没人说话、不会提交，
+  /// 缓冲一直涨：真机上连续报错几十次。安静超过这么久就清空一次。
+  static const idleClearMs = 10000;
+  int? _bufferSinceMs;
+
+  void _trackUtterance(Uint8List pcm16) {
+    if (serverVad) return; // 通话：服务端自己判断
+    final now = _nowMs();
+    final loud = levelOf(pcm16) >= speechLevel;
+    if (loud) {
+      _speechStartMs ??= now;
+      _lastLoudMs = now;
+      return;
+    }
+    final start = _speechStartMs;
+    final last = _lastLoudMs;
+    if (start == null || last == null) return;
+    if (now - last < endSilenceMs) return;
+    _speechStartMs = null;
+    _lastLoudMs = null;
+    _bufferSinceMs = null; // 提交或清空后缓冲从头算
+    if (last - start < minUtteranceMs) {
+      _send({'type': 'input_audio_buffer.clear'}); // 一声响动，不是说话
+      return;
+    }
+    linaLog(_area, '他说了一句话（${last - start}ms），提交转写');
+    _send({'type': 'input_audio_buffer.commit'});
+  }
+
+  @override
+  void pushMicAudio(Uint8List pcm16) {
+    if (_mode == ListenMode.muted) return;
+    if (_coachAudible) {
+      // 她在说话：回声不往服务端送；但他明显大声、连续说了几帧，算插话。
+      final level = levelOf(pcm16);
+      final now = _nowMs();
+      if (now - _levelLogAt > 1000) {
+        _levelLogAt = now;
+        linaLog(_area, '她说话时麦克风音量 $level（插话门槛 $bargeInLevel）');
+      }
+      if (level >= bargeInLevel) {
+        _loudFrames++;
+        _heldWhileLoud.add(pcm16);
+        if (_loudFrames >= bargeInFrames) {
+          linaLog(_area, '他大声插话（音量 $level），停下教练');
+          final held = [..._heldWhileLoud];
+          _loudFrames = 0;
+          _heldWhileLoud.clear();
+          _interruptForUser();
+          // 先把这几帧补发出去，服务端才能听到他开头那几个字。
+          for (final b in held) {
+            _send({
+              'type': 'input_audio_buffer.append',
+              'audio': base64Encode(b),
+            });
+          }
+        }
+      } else {
+        _loudFrames = 0;
+        _heldWhileLoud.clear();
+      }
+      return;
+    }
+    final now = _nowMs();
+    if (!serverVad && _speechStartMs == null) {
+      final since = _bufferSinceMs ??= now;
+      if (now - since >= idleClearMs) {
+        _bufferSinceMs = now;
+        _send({'type': 'input_audio_buffer.clear'});
+      }
+    }
+    _send({'type': 'input_audio_buffer.append', 'audio': base64Encode(pcm16)});
+    _trackUtterance(pcm16);
+  }
+
+  @override
+  void sendToolResult(
+    String callId,
+    Map<String, Object?> result, {
+    bool respond = true,
+  }) {
+    _send({
+      'type': 'conversation.item.create',
+      'item': {
+        'type': 'function_call_output',
+        'call_id': callId,
+        'output': jsonEncode(result),
+      },
+    });
+    if (!respond) return;
+    // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
+    final id = ++_nextId;
+    _slot.acquire(
+      SlotRequest(
+        id: id,
+        priority: ObservationPriority.high,
+        createdAt: DateTime.now(),
+      ),
+    );
+    _record = latency.start(id, 'tool_result', t0: _nowMs())
+      ..t1 = _nowMs()
+      ..t2 = _nowMs();
+    _firstAudioSeen = false;
+    _transcript.clear();
+    _leaked = false;
+    _send({'type': 'response.create'});
+  }
+
+  void _onMessage(String raw) {
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return;
+    }
+    if (decoded is! Map) return;
+    final type = '${decoded['type']}';
+    final rid = '${decoded['response_id'] ?? _slot.active?.id ?? ''}';
+
+    switch (type) {
+      case 'error':
+        // 服务端拒绝了请求（参数错、凭证错、超限）。之前被静默丢掉，教练就一直不说话。
+        final err = decoded['error'];
+        linaLog(
+          _area,
+          '服务端报错：${err is Map ? '${err['code'] ?? ''} ${err['message'] ?? ''}' : err}',
+        );
+      case 'session.updated':
+        linaLog(_area, '会话配置已生效');
+      case 'input_audio_buffer.speech_stopped':
+        linaLog(_area, '用户说完了');
+      case 'response.created':
+        linaLog(_area, '开始一条回复${_slot.active == null ? '（服务端自发）' : ''}');
+        _adoptServerResponse();
+      case 'response.audio.delta':
+        _onAudioDelta(decoded, rid);
+      case 'response.audio_transcript.delta':
+        _transcript.write('${decoded['delta'] ?? ''}');
+        _checkLeak(rid);
+      case 'response.audio_transcript.done':
+        break; // 整句转写在 response.done 时统一处理
+      case 'response.done':
+        final response = decoded['response'];
+        final status = response is Map ? '${response['status']}' : '';
+        if (status == 'cancelled') {
+          // 取消的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
+          _cancelledDone();
+        } else {
+          _finishResponse(rid);
+        }
+      case 'conversation.item.input_audio_transcription.completed':
+        final text = '${decoded['transcript'] ?? ''}'.trim();
+        linaLog(_area, '听到用户：$text');
+        if (text.isNotEmpty) _events.add(UserTranscript(text));
+      case 'input_audio_buffer.speech_started':
+        linaLog(_area, '检测到用户开口${_slot.active != null ? '（教练正在说）' : ''}');
+        _events.add(const UserSpeechStart());
+        _bargeIn();
+      case 'response.function_call_arguments.done':
+        _onToolCall(decoded);
+    }
+  }
+
+  void _onAudioDelta(Map decoded, String rid) {
+    final active = _slot.active;
+    if (active == null || _leaked) return;
+    // 过期作废：首包到达时已超过有效期，不再播放。
+    if (!_firstAudioSeen && active.isExpired(DateTime.now())) {
+      linaLog(_area, '回复来得太晚，作废不播');
+      _record?.expired = true;
+      cancelCurrentResponse();
+      _slot.release(active.id);
+      return;
+    }
+    final delta = decoded['delta'];
+    if (delta is! String || delta.isEmpty) return;
+    final now = _nowMs();
+    if (!_firstAudioSeen) {
+      _firstAudioSeen = true;
+      _record?.t3 = now;
+      _record?.t4 = now; // 写入播放缓冲即视为开始播放；蓝牙延迟另计。
+      _events.add(CoachAudioStart(rid));
+    }
+    final pcm = base64Decode(delta);
+    _notePlayed(pcm.length);
+    audioSink.write(pcm);
+  }
+
+  void _checkLeak(String rid) {
+    if (_leaked) return;
+    final kind = _leak.check(_transcript.toString());
+    if (kind == null) return;
+    _leaked = true;
+    final said = _transcript.toString();
+    linaLog(
+      _area,
+      '拦截：教练要念系统内容（$kind），已取消：${said.length > 40 ? said.substring(0, 40) : said}',
+    );
+    cancelCurrentResponse();
+    final active = _slot.active;
+    if (active != null) _slot.release(active.id);
+    _events.add(LeakDetected(kind, rid));
+  }
+
+  /// 服务端自己发起的回复（通话里用户说完后自动回答）：给它占一个发声槽。
+  ///
+  /// 训练页的每一次开口都由我们显式触发，槽一定先被占好。通话里服务端 VAD
+  /// 检测到用户说完就直接生成回复，我们并没有发过请求，槽是空的；不占槽，
+  /// 音频会被当成“没人要的”整段丢掉，教练一个字也播不出来（实测复现）。
+  /// 槽里已经有人（我们自己发起的回复、或工具结果之后的回复）就不动。
+  void _adoptServerResponse() {
+    // 训练页的回复全部由我们触发；槽是空的说明这条已经作废，不能再放出来。
+    if (!serverVad || _slot.active != null) return;
+    final id = ++_nextId;
+    _slot.acquire(
+      SlotRequest(
+        id: id,
+        priority: ObservationPriority.normal,
+        createdAt: DateTime.now(),
+      ),
+    );
+    _firstAudioSeen = false;
+    _transcript.clear();
+    _leaked = false;
+  }
+
+  /// 用户在教练说话时开口：立刻停下教练。
+  ///
+  /// 只在通话（服务端 VAD）里生效。实测服务端会把整段回复比实时快几十倍地发过来，
+  /// 手机端播放队列里常积压十几秒到几十秒；服务端虽然会在约 0.4 秒内自己取消，
+  /// 但已经发到手机的音频不会被收回，不清空本地队列，教练就会接着念完。
+  /// 训练页关闭了服务端 VAD，不会收到这个事件；就算收到也不该打断报数。
+  void _bargeIn() {
+    if (!serverVad) return;
+    final active = _slot.active;
+    if (active == null) return;
+    // 安全提醒不被用户开口打断：用户说话的同时她还要把话说完。
+    if (active.priority == ObservationPriority.safety) return;
+    linaLog(_area, '用户插话，停下教练并清空播放');
+    cancelCurrentResponse();
+    _slot.release(active.id);
+  }
+
+  /// 客户端判断他在插话（外放时用音量判断）：停下她，后面的声音正常送。
+  void _interruptForUser() {
+    final active = _slot.active;
+    if (active != null && active.priority == ObservationPriority.safety) return;
+    cancelCurrentResponse(); // 会清空播放并把 _playingUntilMs 归零，恢复收音
+    if (active != null) _slot.release(active.id);
+  }
+
+  void _cancelledDone() {
+    // 旧回复的转写缓冲不能带进新回复。
+    // 新请求在 sendObservation 里已经清空过一次；这里只处理没有后续请求的情况。
+    if (_slot.active == null) _transcript.clear();
+  }
+
+  void _finishResponse(String rid) {
+    final active = _slot.active;
+    if (active != null) _slot.release(active.id);
+    final text = stripStageCues(_transcript.toString());
+    linaLog(
+      _area,
+      '教练说完：${text.isEmpty ? '（没有文字）' : text}${_firstAudioSeen ? '' : '（没有收到音频）'}',
+    );
+    if (!_leaked && text.isNotEmpty) {
+      _events.add(CoachTranscript(rid, text));
+    }
+    if (_firstAudioSeen) _endAudioWhenPlayed(rid);
+    _transcript.clear();
+  }
+
+  Timer? _audioEndTimer;
+
+  /// 通话里，“说完了”要等声音真的播完再发：服务端早就发完了，手机还在播。
+  /// 之前一收到 response.done 就算说完，挂断会把还没播完的结束语掐掉，
+  /// 静默计时也从她还在说话时就开始算。训练页保持原来的时机（报数靠它对齐）。
+  void _endAudioWhenPlayed(String rid) {
+    _audioEndTimer?.cancel();
+    final wait = serverVad ? _playingUntilMs - _nowMs() : 0;
+    if (wait <= 0) {
+      _events.add(CoachAudioEnd(rid));
+      return;
+    }
+    _audioEndTimer = Timer(Duration(milliseconds: wait), () {
+      if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
+    });
+  }
+
+  void _onToolCall(Map decoded) {
+    final callId = '${decoded['call_id'] ?? ''}';
+    final name = '${decoded['name'] ?? ''}';
+    if (callId.isEmpty || name.isEmpty) return;
+    Map<String, Object?> args = const {};
+    try {
+      final parsed = jsonDecode('${decoded['arguments'] ?? '{}'}');
+      if (parsed is Map) args = Map<String, Object?>.from(parsed);
+    } catch (_) {}
+    linaLog(_area, '教练调用工具：$name $args');
+    _events.add(
+      ToolCallEvent(ToolCall(callId: callId, name: name, arguments: args)),
+    );
+  }
+
+  @override
+  Future<void> rollover(String systemPrompt) async {
+    final old = _transport;
+    final oldSub = _sub;
+    _prompt = systemPrompt;
+    await _open();
+    await oldSub?.cancel();
+    try {
+      // 旧通道可能已经断了，关闭失败不能让重连被判为失败。
+      await old?.close();
+    } catch (_) {}
+  }
+
+  @override
+  Future<void> close() async {
+    _audioEndTimer?.cancel();
+    await _sub?.cancel();
+    await _transport?.close();
+    _transport = null;
+    _slot.clear();
+    await audioSink.flush();
+    await _events.close();
+  }
+}

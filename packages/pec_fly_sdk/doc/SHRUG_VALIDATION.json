@@ -1,0 +1,838 @@
+{
+  "legacy_replay": [
+    {
+      "case": "angle_closing_elbow",
+      "records": 232,
+      "exact_match": true
+    },
+    {
+      "case": "angle_gap_restart",
+      "records": 148,
+      "exact_match": true
+    },
+    {
+      "case": "angle_low_fps",
+      "records": 99,
+      "exact_match": true
+    },
+    {
+      "case": "angle_never_move",
+      "records": 295,
+      "exact_match": true
+    },
+    {
+      "case": "angle_normal",
+      "records": 232,
+      "exact_match": true
+    },
+    {
+      "case": "angle_open_fail_both",
+      "records": 295,
+      "exact_match": true
+    },
+    {
+      "case": "angle_open_fail_one",
+      "records": 295,
+      "exact_match": true
+    },
+    {
+      "case": "angle_prep_motion",
+      "records": 232,
+      "exact_match": true
+    },
+    {
+      "case": "angle_scale_change",
+      "records": 295,
+      "exact_match": true
+    },
+    {
+      "case": "angle_shoulder_tilt",
+      "records": 232,
+      "exact_match": true
+    },
+    {
+      "case": "angle_sparse_5fps",
+      "records": 50,
+      "exact_match": true
+    }
+  ],
+  "sample": {
+    "frames": 1950,
+    "reference_time_sec": 1.0016666666666667,
+    "completed_reps": 12,
+    "final_results": [
+      {
+        "rep_id": 1,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.9877431999119892,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18500000000000005,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333313,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.3536621267878286,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 1
+        }
+      },
+      {
+        "rep_id": 2,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.5477088355963815,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.414338824911929,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 2
+        }
+      },
+      {
+        "rep_id": 3,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.176118881242786,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.480142325895777,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 3
+        }
+      },
+      {
+        "rep_id": 4,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 2.8532164492646075,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 15,
+              "selected_samples": 15,
+              "valid_duration_sec": 0.2333333333333325,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.4947068280197455,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 4
+        }
+      },
+      {
+        "rep_id": 5,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.0801791903578817,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 15,
+              "selected_samples": 15,
+              "valid_duration_sec": 0.23333333333333428,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.21833333333333194,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.4161069662753976,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 5
+        }
+      },
+      {
+        "rep_id": 6,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "FAIL",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 2.818565090966132,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": "right",
+          "message": "请放松肩膀，避免耸肩",
+          "evidence_time_sec": 16.006666666666668,
+          "evidence_phase": "OPENING",
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.216666666666665,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [
+            "right"
+          ],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.4603117412736646,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 6
+        }
+      },
+      {
+        "rep_id": 7,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "FAIL",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.4267136020700093,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": "right",
+          "message": "请放松肩膀，避免耸肩",
+          "evidence_time_sec": 17.308333333333334,
+          "evidence_phase": "CLOSING",
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 13,
+              "selected_samples": 13,
+              "valid_duration_sec": 0.20000000000000284,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [
+            "right"
+          ],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.467113104789243,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 7
+        }
+      },
+      {
+        "rep_id": 8,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 2.444975580830061,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.216666666666665,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.4208799560773455,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 8
+        }
+      },
+      {
+        "rep_id": 9,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 4.0788432408408255,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 11,
+              "selected_samples": 11,
+              "valid_duration_sec": 0.16666666666666785,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.2183333333333337,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.40363083911025,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 9
+        }
+      },
+      {
+        "rep_id": 10,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "FAIL",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 2.0474010648297565,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": "right",
+          "message": "请放松肩膀，避免耸肩",
+          "evidence_time_sec": 24.953333333333337,
+          "evidence_phase": "CLOSING",
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.21666666666666856,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 15,
+              "selected_samples": 15,
+              "valid_duration_sec": 0.23333333333333428,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [
+            "right"
+          ],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.4111542232986807,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 10
+        }
+      },
+      {
+        "rep_id": 11,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "FAIL",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 3.209352161272676,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": "right",
+          "message": "请放松肩膀，避免耸肩",
+          "evidence_time_sec": 28.725,
+          "evidence_phase": "OPENING",
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 14,
+              "selected_samples": 14,
+              "valid_duration_sec": 0.216666666666665,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 16,
+              "selected_samples": 16,
+              "valid_duration_sec": 0.25,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [
+            "right"
+          ],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.445357256749891,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 11
+        }
+      },
+      {
+        "rep_id": 12,
+        "status": "complete_settled_return",
+        "shrug": {
+          "result": "PASS",
+          "reason": "",
+          "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+          "unit": "px",
+          "value": 2.4657505754470606,
+          "threshold": {
+            "left": 1.5,
+            "right": 1.5
+          },
+          "recovery_threshold": {
+            "left": 0.5,
+            "right": 0.5
+          },
+          "direction": null,
+          "message": "",
+          "evidence_time_sec": null,
+          "evidence_phase": null,
+          "evaluation_mode": "phase_windows",
+          "interval_result": [
+            {
+              "phase": "CLOSING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 12,
+              "selected_samples": 12,
+              "valid_duration_sec": 0.18333333333333357,
+              "coverage": 1.0
+            },
+            {
+              "phase": "OPENING",
+              "progress_range": [
+                0.3,
+                0.7
+              ],
+              "valid_samples": 13,
+              "selected_samples": 13,
+              "valid_duration_sec": 0.201666666666668,
+              "coverage": 1.0
+            }
+          ],
+          "current_state": "UNKNOWN",
+          "sides_failed": [],
+          "bilateral_confirmed": false,
+          "progress_source": "frozen_open_and_calibration_close",
+          "progress_gap_open_B0": 3.3994145136302087,
+          "progress_gap_close_B0": 1.0415579186803798,
+          "rep_id": 12
+        }
+      }
+    ]
+  },
+  "refactor_validation": {
+    "date": "2026-10-30",
+    "sdk_tests": 80,
+    "flutter_integration_tests": 38,
+    "dart_analyze_fatal_infos": "passed",
+    "comparison": "entire serialized output including errors, before vs after simplification",
+    "cases": [
+      {
+        "case": "angle_closing_elbow",
+        "records": 232,
+        "exact_match": true
+      },
+      {
+        "case": "angle_gap_restart",
+        "records": 148,
+        "exact_match": true
+      },
+      {
+        "case": "angle_low_fps",
+        "records": 99,
+        "exact_match": true
+      },
+      {
+        "case": "angle_never_move",
+        "records": 295,
+        "exact_match": true
+      },
+      {
+        "case": "angle_normal",
+        "records": 232,
+        "exact_match": true
+      },
+      {
+        "case": "angle_open_fail_both",
+        "records": 295,
+        "exact_match": true
+      },
+      {
+        "case": "angle_open_fail_one",
+        "records": 295,
+        "exact_match": true
+      },
+      {
+        "case": "angle_prep_motion",
+        "records": 232,
+        "exact_match": true
+      },
+      {
+        "case": "angle_scale_change",
+        "records": 295,
+        "exact_match": true
+      },
+      {
+        "case": "angle_shoulder_tilt",
+        "records": 232,
+        "exact_match": true
+      },
+      {
+        "case": "angle_sparse_5fps",
+        "records": 50,
+        "exact_match": true
+      },
+      {
+        "case": "long_full_rep",
+        "records": 5101,
+        "exact_match": true
+      },
+      {
+        "case": "long_phase_windows",
+        "records": 5101,
+        "exact_match": true
+      },
+      {
+        "case": "real_full",
+        "records": 1951,
+        "exact_match": true
+      },
+      {
+        "case": "real_windows",
+        "records": 1951,
+        "exact_match": true
+      }
+    ],
+    "total_records": 16509,
+    "desktop_benchmark": {
+      "input": "IMG_5835, 1950 frames, phase_windows",
+      "scope": "whole SDK session replay, input predecoded; 1 warmup then 4 measured runs; Dart JIT on Windows, not mobile",
+      "before_runs_us": [
+        283104,
+        287599,
+        303129,
+        305928
+      ],
+      "after_runs_us": [
+        256345,
+        260024,
+        272142,
+        288674
+      ],
+      "before_median_us": 295364,
+      "after_median_us": 266083,
+      "reduction_percent": 9.91
+    }
+  }
+}

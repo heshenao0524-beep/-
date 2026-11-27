@@ -1,0 +1,280 @@
+{
+  "normalization": {
+    "mode": "session_shoulder_width",
+    "window_sec": 1.0,
+    "minimum_span_sec": 0.6,
+    "minimum_samples": 12,
+    "max_relative_mad_sigma": 0.04,
+    "max_relative_p95_p05": 0.15,
+    "min_shoulder_width_px": 40.0,
+    "max_locked_scale_ratio_change": 0.25,
+    "max_locked_axis_delta_deg": 20.0,
+    "status": "provisional_engineering_parameters",
+    "reference_view": "front",
+    "estimate_motion_endpoints_from_current_user": false
+  },
+  "realtime_feedback": {
+    "enabled": true,
+    "counting": "Observed return-effort-return cycles, configured cycle_counting confirmation; no completion inferred at video end."
+  },
+  "schema_version": "1.0",
+  "exercise": "incline_chest_press",
+  "status": "example_thresholds_borrowed_from_seated_chest_press_pending_calibration",
+  "production_error_feedback_enabled": true,
+  "rep_cycle": "return_effort_return",
+  "observation_view": "front",
+  "rules": {
+    "return_range": {
+      "enabled": false,
+      "reason": "No return-range error requested"
+    },
+    "bilateral_sync": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "metric": "bilateral_push_phase_lag_sec",
+      "operator": "<=",
+      "threshold_sec": 0.3,
+      "minimum_valid_samples": 5,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.12,
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "feedback": "双手同步向前推，不要一侧先推",
+      "status": "borrowed_from_seated_chest_press_pending_incline_calibration",
+      "evaluation_mode": "full_push",
+      "minimum_projected_span_B0": 0.03,
+      "phase_estimation": {
+        "motion_speed_min_B0_per_sec": 0.15,
+        "pause_speed_max_B0_per_sec": 0.05,
+        "minimum_motion_run_sec": 0.08,
+        "maximum_opposite_motion_sec": 0.12,
+        "maximum_sample_interval_sec": 0.1,
+        "boundary_uncertainty_sec": 0.04,
+        "status": "projection_velocity_trial_not_independently_validated"
+      }
+    },
+    "tempo": {
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "return_phase_span_sec",
+      "operator": ">",
+      "exclude_pauses": false,
+      "equal_is_pass": false,
+      "source": "confirmed_incline_review_20261126",
+      "feedback": "回位慢一点，不要快速收回",
+      "phase_estimation": {
+        "status": "projection_velocity_trial_not_independently_validated",
+        "motion_speed_min_B0_per_sec": 0.15,
+        "pause_speed_max_B0_per_sec": 0.05,
+        "minimum_motion_run_sec": 0.08,
+        "maximum_opposite_motion_sec": 0.12,
+        "maximum_sample_interval_sec": 0.1,
+        "boundary_uncertainty_sec": 0.04,
+        "note": "These are observation/phase engineering parameters, not a prescribed exercise tempo or calibrated statistical bounds."
+      },
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "validation_stage": "offline_candidate_silent_not_validated_on_device",
+      "decision_mode": "return_phase_span",
+      "threshold_sec": 0.60,
+      "note": "回程动作开始到已观测回位终点的相位时长，≤0.60秒为偏快，不计推出端等待，不扣回程中途停顿。仅观察。"
+    },
+    "shoulder_tilt": {
+      "enabled": true,
+      "feedback_enabled": true,
+      "metric": "signed_shoulder_to_torso_tilt_2d_deg",
+      "definition": "alpha=degrees(asin(clip(dot(SL-SR,(Cs-Ch)/norm(Cs-Ch))/norm(SL-SR),-1,1))); positive=model-left relatively high; negative=model-right relatively high",
+      "classification": "shoulder_tilt_not_bilateral_shrug",
+      "trigger_angle_deg": 1.45,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_shoulder_width_px": 40.0,
+      "minimum_torso_length_px": 40.0,
+      "supported_views": ["front"],
+      "direction_policy": "Use shared elbow_height_open.left_right_mapping; do not infer anatomical side from image left/right or preview mirroring",
+      "active_scope": "Full repetition including push, return, endpoints and pauses; retain confirmed failure until the final repetition result",
+      "quality_policy": "Shoulders/hips conf>=.5; five valid-sample causal coordinate medians; invalid current observations stay UNKNOWN; retain smoothing over <=.10s valid-to-valid gaps only",
+      "continuity_policy": "Timestamp span from first to last same-side over-trigger sample; same-sign subthreshold samples do not reset; any valid opposite sign or valid-to-valid gap>.10s breaks span; never bridge repetitions",
+      "status": "borrowed_from_seated_chest_press_pending_incline_calibration",
+      "validation_ready": false,
+      "confidence_min": 0.5,
+      "coordinate_median_frames": 5,
+      "minimum_valid_samples": 5,
+      "minimum_observed_span_sec": 0.12,
+      "minimum_window_coverage": 0.8,
+      "minimum_consistent_fraction": 0.6,
+      "setup_angle_deg": 8.0,
+      "setup_window_sec": 0.4,
+      "setup_min_span_sec": 0.3,
+      "open_aux_window_sec": 0.2,
+      "open_aux_speed_max_B0_per_sec": 0.15,
+      "hip_missing_grace_sec": 0.5,
+      "fallback_lateral_shift_B0": 0.1,
+      "decision_policy": "Either signed 1.45deg for >=.30s with >=60% same-side samples, or signed 3.5deg for >=.12s with >=80% in a trailing <=.20s window; both require >=5 valid samples and >=80% coverage. Emit during the full repetition as soon as evidence qualifies; preserve failure and deduplicate its final report.",
+      "initial_posture_policy": "Stable pre-exercise abs(angle)>8deg: one setup prompt; no repeated exercise errors; do not subtract initial angle",
+      "fallback_policy": "Primary stays UNKNOWN without hips; only if prior trusted torso reference and visible nose/shoulder-center lateral shift <=.1 B0, record lower-priority fixed-reference shoulder tilt. No proof of true torso alignment.",
+      "minimum_gap_span_B0": 0.1,
+      "recovery_angle_deg": 1.0,
+      "angle_tolerance_deg": 0.45,
+      "trigger_duration_sec": 0.3,
+      "maximum_missing_span_sec": 0.1,
+      "hysteresis_policy": "Trigger magnitude1.45deg; release held threshold state at abs(angle)<=1.00deg, retain it in between. Recovery does not erase a confirmed phase error or reset a same-sign span candidate; borderline nonconfirmed phase is UNKNOWN.",
+      "tolerance_source": "Inherited trial hysteresis band; not calibrated for chest press and not an added trigger offset",
+      "live_feedback_enabled": true,
+      "fast_trigger": {
+        "angle_deg": 3.5,
+        "duration_sec": 0.12,
+        "minimum_consistent_fraction": 0.8,
+        "window_sec": 0.2
+      },
+      "evaluation_mode": "full_rep"
+    },
+    "shoulder_shrug": {
+      "enabled": false,
+      "reason": "Pixel-threshold shrug replaced by shrug_ratio (shoulder_elevation_over_torso, dimensionless; works across resolutions and views).",
+      "metric": "fixed_axis_shoulder_hip_elevation_px_v1",
+      "unit": "px",
+      "operator": ">=",
+      "reference_mode": "stable_relaxed_setup",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "evaluation_mode": "full_rep",
+      "windows": [],
+      "sides": {
+        "left": {
+          "trigger_px": 1.5,
+          "recovery_px": 0.5
+        },
+        "right": {
+          "trigger_px": 1.5,
+          "recovery_px": 0.5
+        }
+      },
+      "trigger_duration_sec": 0.12,
+      "recovery_duration_sec": 0.12,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_valid_samples": 3,
+      "minimum_window_coverage": 0.8,
+      "confidence_min": 0.6,
+      "reference_duration_sec": 0.4,
+      "reference_max_range_px": 3.0,
+      "filter_window_sec": 0.05,
+      "maximum_torso_change_deg": 10.0,
+      "minimum_gap_span_B0": 0.1,
+      "status": "user_pixel_threshold_trial_requires_camera_specific_validation",
+      "feedback": "请放松肩膀，避免耸肩"
+    },
+    "push_short": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "wrist_rise_over_torso",
+      "phase": "effort",
+      "aggregate": "max",
+      "operator": ">=",
+      "threshold": 0.31,
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "{side}再往上推高一点",
+      "status": "offline_candidate_silent_not_validated_on_device",
+      "note": "(肩y-腕y)/锁定躯干长度，逐侧取推出相位峰值；任一可判侧低于0.31为推出不足。来自2026-11-26人工复核的离线候选，仅观察。"
+    },
+    "shrug_ratio": {
+      "type": "metric_threshold",
+      "enabled": true,
+      "feedback_enabled": false,
+      "metric": "shoulder_elevation_over_torso",
+      "phase": "full_rep",
+      "aggregate": "duration_over",
+      "operator": "<=",
+      "threshold": 0.12,
+      "recovery": 0.06,
+      "min_duration_sec": 0.3,
+      "baseline": "setup_median",
+      "sides": "any_fail",
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "confidence_min": 0.5,
+      "evidence": {"min_samples": 5, "min_coverage": 0.8, "max_interval_sec": 0.1},
+      "feedback": "放松肩膀，别耸肩",
+      "status": "placeholder_threshold_not_calibrated_silent",
+      "note": "肩相对髋竖直位置/躯干长度，扣组前放松基线。耸肩使其变大；持续0.3秒超0.12判错(滞回恢复0.06)。阈值为占位(好动作扣基线后max约0.03~0.08)，取代像素版shoulder_shrug，待标定；标定前保持静默。"
+    },
+    "elbow_height_open": {
+      "enabled": false,
+      "reason": "Elbow-height feedback is not used for incline chest press.",
+      "feedback_enabled": true,
+      "feedback_high": "{side}压低一点，上斜推出时别向上抬",
+      "feedback_low": "{side}抬高一点，贴着上斜轨迹推出",
+      "validation_ready": false,
+      "status": "disabled",
+      "metric": "signed_elbow_offset_normal_to_shoulder_line_divided_by_fixed_same_side_upper_arm_reference",
+      "normalization": "fixed_per_side_projected_upper_arm_from_first_observable_confirmed_open_endpoint",
+      "window_half_width_sec": 0.1,
+      "confidence_min": 0.5,
+      "minimum_shoulder_width_px": 40.0,
+      "minimum_arm_length_px": 40.0,
+      "projection_ratio_range": [
+        0.7,
+        1.3
+      ],
+      "minimum_valid_samples": 3,
+      "minimum_window_coverage": 0.8,
+      "minimum_observed_span_sec": 0.08,
+      "maximum_sample_interval_sec": 0.1,
+      "minimum_consistent_fraction": 0.8,
+      "supported_views": ["front", "left_oblique", "right_oblique"],
+      "left_right_mapping": "coco",
+      "sides": {
+        "left": {
+          "T_high": 0.3,
+          "T_low": 0.62,
+          "maximum_window_deviation": 0.06,
+          "threshold_tolerance": 0.07
+        },
+        "right": {
+          "T_high": 0.3,
+          "T_low": 0.62,
+          "maximum_window_deviation": 0.07,
+          "threshold_tolerance": 0.07
+        }
+      },
+      "evaluation_scope": "continuous_motion_windows_in_both_rep_relative_progress_bands",
+      "evaluation_window_sec": 0.2,
+      "phases": [
+        "PUSHING",
+        "RETURNING"
+      ],
+      "closing_r_range": [
+        0.25,
+        0.6
+      ],
+      "opening_r_range": [
+        0.4,
+        0.75
+      ],
+      "minimum_gap_span": 0.1,
+      "minimum_evaluation_samples": 5,
+      "minimum_evaluation_span_sec": 0.12,
+      "classification": "d < 0.23: high; 0.23 <= d <= 0.69: normal; d > 0.69: low; tolerance bands and equality pass"
+    }
+  },
+  "cycle_counting": {
+    "mode": "bilateral",
+    "minimum_phase_excursion_q": 0.35,
+    "minimum_side_excursion_q": 0.15,
+    "endpoint_reversal_q": 0.1,
+    "reversal_confirm_sec": 0.1,
+    "maximum_observation_gap_sec": 0.25,
+    "maximum_sample_interval_sec": 0.1,
+    "settled_return_sec": 0.2,
+    "near_return_fraction": 0.85,
+    "maximum_settled_range_q": 0.06,
+    "minimum_stable_samples": 5
+  },
+  "gate_policy": {
+    "missing_endpoint": "UNKNOWN",
+    "right_censored_close": "UNKNOWN",
+    "insufficient_view": "UNKNOWN",
+    "near_threshold_uncertainty": "UNKNOWN",
+    "observation_coverage_min": 0.8,
+    "note": "coverage=.8 is a provisional engineering gate; endpoint observation is separately required"
+  }
+}

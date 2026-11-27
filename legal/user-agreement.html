@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0B1424">
+<title>聆悦健身 · 用户服务协议</title>
+<style>
+  :root{
+    --brand:#00C48C;--brand-2:#2E7CF6;
+    --ink:#0E1726;--ink2:#22314B;--body:#40506B;--muted:#7B8AA3;
+    --line:#E6EBF3;--line2:#EEF2F8;--bg:#F4F7FC;--card:#fff;--soft:#F6F8FC;
+    --mint:#E8FBF4;--sky:#EAF2FF;--amber:#FFF6E6;--amber-ink:#9A6300;
+    --red:#D8384B;--red-bg:#FFF1F3;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Source Han Sans SC",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--body);font-family:var(--sans);font-size:15px;line-height:1.85;-webkit-font-smoothing:antialiased}
+  ::selection{background:rgba(0,196,140,.22)}
+  #bar{position:fixed;top:0;left:0;height:3px;width:0;z-index:120;background:linear-gradient(90deg,var(--brand),var(--brand-2));transition:width .12s linear}
+
+  /* 文档头 */
+  .wrap{max-width:900px;margin:0 auto;padding:26px 22px 70px}
+  .hero{border-radius:16px;padding:30px 32px;color:#fff;position:relative;overflow:hidden;
+    background:radial-gradient(600px 240px at 8% -20%,rgba(0,196,140,.26),transparent 62%),
+               radial-gradient(520px 220px at 96% 0%,rgba(46,124,246,.28),transparent 60%),
+               linear-gradient(150deg,#0B1424,#12203A 62%,#0E1B31)}
+  .hero .kick{display:inline-flex;align-items:center;gap:7px;font-size:11.5px;letter-spacing:1.3px;font-weight:600;color:#8FE9CB;border:1px solid rgba(143,233,203,.26);background:rgba(0,196,140,.08);border-radius:999px;padding:4px 11px}
+  .hero .kick i{width:5px;height:5px;border-radius:50%;background:var(--brand);display:block}
+  .hero h1{margin:14px 0 8px;font-size:27px;line-height:1.35;letter-spacing:.4px}
+  .hero p{margin:0;color:#A9BAD2;font-size:13.5px;max-width:620px}
+  .hero .m{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}
+  .hero .m span{font-size:12px;color:#C7D5E8;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.1);border-radius:8px;padding:6px 11px}
+  .hero .m b{color:#fff;font-weight:600}
+
+  /* 正文 */
+  .doc{background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 1px 2px rgba(14,23,38,.04),0 10px 30px rgba(14,23,38,.05);padding:38px 42px 44px}
+  .doc-head{border-bottom:1px solid var(--line2);padding-bottom:20px;margin-bottom:24px}
+  .doc-head h2{margin:0 0 6px;font-size:22px;color:var(--ink);font-weight:700;letter-spacing:.3px}
+  .doc-head p{margin:0;font-size:12.5px;color:var(--muted)}
+  .doc-head .rl{width:40px;height:3px;border-radius:2px;margin-top:14px;background:linear-gradient(90deg,var(--brand),var(--brand-2))}
+
+  section{margin:0;padding:0;scroll-margin-top:80px}
+  h3{margin:34px 0 10px;font-size:17px;line-height:1.5;color:var(--ink);font-weight:700;padding-left:12px;position:relative;scroll-margin-top:78px}
+  h3::before{content:"";position:absolute;left:0;top:.4em;bottom:.32em;width:3px;border-radius:2px;background:linear-gradient(180deg,var(--brand),var(--brand-2))}
+  section:first-of-type h3{margin-top:6px}
+  h4{margin:20px 0 6px;font-size:14.3px;color:var(--ink2);font-weight:650}
+  p{margin:9px 0;text-align:justify}
+  strong{color:var(--ink2);font-weight:650}
+  a{color:var(--brand-2);text-decoration:none;border-bottom:1px solid rgba(46,124,246,.28)}
+  ul,ol{margin:9px 0;padding-left:21px}
+  li{margin:5px 0}
+  li::marker{color:#A9B8CD}
+  code{background:#EDF2FA;padding:1px 5px;border-radius:4px;color:#4A5A72;font-size:12.5px}
+
+  /* 提示框 */
+  .box{border-radius:12px;padding:14px 17px;margin:16px 0;border:1px solid;font-size:13.8px;line-height:1.8}
+  .box .t{display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.3px;margin-bottom:5px}
+  .box .t svg{width:15px;height:15px;flex:0 0 auto}
+  .box p{margin:5px 0}.box p:first-of-type{margin-top:0}.box p:last-child{margin-bottom:0}
+  .box ul{margin:5px 0 0}
+  .k{background:var(--mint);border-color:#BFEEDD;color:#126B52}.k .t{color:#0B7A5B}
+  .w{background:var(--amber);border-color:#F5DFB4;color:#7E5714}.w .t{color:var(--amber-ink)}
+  .d{background:var(--red-bg);border-color:#F8CDD4;color:#8E2433}.d .t{color:var(--red)}
+  .i{background:var(--sky);border-color:#CFE0F9;color:#1C457E}.i .t{color:#1E4E93}
+
+  .tw{overflow-x:auto;margin:16px 0;border:1px solid var(--line);border-radius:12px;-webkit-overflow-scrolling:touch}
+  table{border-collapse:collapse;width:100%;font-size:13.3px;min-width:520px}
+  thead th{background:var(--soft);color:var(--ink2);font-weight:650;text-align:left;padding:10px 13px;border-bottom:1px solid var(--line);white-space:nowrap;font-size:12.3px}
+  td{padding:10px 13px;border-bottom:1px solid var(--line2);vertical-align:top;line-height:1.7}
+  tr:last-child td{border-bottom:0}
+  tbody tr:nth-child(even){background:#FBFCFE}
+  td b{color:var(--ink2)}
+
+
+  .end{margin-top:36px;padding-top:18px;border-top:1px solid var(--line2);font-size:12.8px;color:var(--muted)}
+  .end .sign{margin-top:10px;text-align:right;line-height:2}
+  .end .sign b{color:var(--ink2)}
+  .ft{max-width:900px;margin:0 auto;padding:0 22px 54px;text-align:center;color:#9AA9C0;font-size:12px;line-height:1.9}
+  .ft a{color:#7B8AA3}
+  #top{position:fixed;right:20px;bottom:20px;z-index:90;width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer;display:flex;align-items:center;justify-content:center;box-shadow:0 6px 20px rgba(14,23,38,.1);opacity:0;pointer-events:none;transition:.25s}
+  #top.on{opacity:1;pointer-events:auto}
+  #top svg{width:15px;height:15px}
+
+  @media (max-width:900px){
+    .wrap{padding:18px 14px 60px}
+    .doc{padding:24px 18px 30px;border-radius:14px}
+    .hero{padding:22px 20px;border-radius:14px}
+    .hero h1{font-size:21px}
+    .hero p{font-size:12.8px}
+    body{font-size:14.5px;line-height:1.8}
+  }
+  @media (max-width:480px){
+    .hero .m span{font-size:11.3px}
+  }
+  @media print{
+    body{background:#fff;font-size:11.4pt;line-height:1.75;color:#000}
+    #bar,.hero .m,#top,.ft{display:none!important}
+    .wrap{max-width:none;padding:0}
+    .doc{border:0;box-shadow:none;padding:0;border-radius:0}
+    .hero{background:#fff!important;color:#000;padding:0 0 12px;border-radius:0;border-bottom:2px solid #000}
+    .hero .kick{display:none}
+    .hero h1{font-size:20pt;color:#000;margin:0 0 6px}
+    .hero p{color:#333}
+    h3{font-size:13pt;page-break-after:avoid}
+    h4{font-size:12pt;page-break-after:avoid}
+    table{min-width:0;font-size:10pt}
+    tr,li{page-break-inside:avoid}
+    .box{background:#fff!important;color:#000!important}
+    .box .t{color:#000!important}
+    a{color:#000;border:0}
+  }
+</style>
+</head>
+<body>
+<div id="bar"></div>
+
+<div class="wrap">
+
+  <div class="hero">
+    <span class="kick"><i></i>用户服务协议</span>
+    <h1>聆悦健身用户服务协议</h1>
+    <p>本协议是您与运营者之间就使用 聆悦健身 App 所订立的约定。请在使用前完整阅读，其中<strong style="color:#fff">加粗</strong>条款及红框提示涉及您的健康安全与责任限制，请您重点阅读。</p>
+    <div class="m">
+      <span>版本 <b>v1.0</b></span>
+      <span>生效日期 <b>2026 年 11 月 9 日</b></span>
+      <span>适用 App 版本 <b>1.0.0</b></span>
+      <span>配套文件 <b>《隐私政策》</b></span>
+    </div>
+  </div>
+
+  <article class="doc">
+
+      <div class="doc-head">
+        <h2>聆悦健身用户服务协议</h2>
+        <p>User Service Agreement · 版本 v1.0 · 生效日期 2026 年 11 月 9 日</p>
+        <div class="rl"></div>
+      </div>
+
+      <section id="a1">
+        <h3>特别提示</h3>
+        <div class="box d">
+          <div class="t">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            请在注册前重点阅读以下条款
+          </div>
+          <ul>
+            <li><strong>第六条 健康与运动安全</strong>：本 App 不是医疗器械，不提供医疗、诊断或康复建议；运动存在受伤风险，AI 识别结果存在误差。</li>
+            <li><strong>第十三条 免责与责任限制</strong>：对服务中断、AI 结果准确性等情形的责任约定。</li>
+            <li><strong>第十六条 法律适用与争议解决</strong>：争议由有管辖权的人民法院管辖。</li>
+          </ul>
+          <p>您勾选同意或实际使用本服务，即表示您已阅读并接受本协议全部内容。若您不同意，请停止注册与使用。</p>
+        </div>
+      </section>
+
+      <section id="a2">
+        <h3>一、协议的范围与接受</h3>
+        <p>1.1 本协议是您与 <strong>聆悦健身 App 运营者</strong>（以下简称“我们”）之间，就您下载、安装、注册、登录和使用 <strong>聆悦健身</strong> 移动应用（以下简称“本 App”或“本服务”）所订立的协议。</p>
+        <p>1.2 本协议内容包括协议正文及所有我们已经发布或将来可能发布的各类规则、公告、操作提示。上述内容为本协议不可分割的组成部分，与本协议具有同等法律效力。</p>
+        <p>1.3 本协议与《聆悦健身隐私政策》共同构成您与我们之间的完整约定。<strong>《隐私政策》是本协议不可分割的组成部分</strong>；两者就个人信息保护事项约定不一致的，以《隐私政策》为准。</p>
+        <p>1.4 您在注册页面勾选“我已阅读并同意《用户服务协议》和《隐私政策》”，或实际使用本服务，即视为您已充分阅读、理解并同意本协议。您应确保在注册时已年满 18 周岁，或已取得监护人的同意。</p>
+      </section>
+
+      <section id="a3">
+        <h3>二、定义</h3>
+        <ul>
+          <li><strong>本服务</strong>：我们通过本 App 提供的训练计划生成、AI 动作识别与计数、语音交互、训练记录与身体数据管理、意见反馈等功能及相应技术支持。</li>
+          <li><strong>账号</strong>：您以手机号码为标识注册、用于登录本服务的凭证。</li>
+          <li><strong>用户内容</strong>：您在使用本服务过程中提交或形成的文字、图片、身体数据、训练记录、反馈内容等。</li>
+          <li><strong>AI 识别结果</strong>：本 App 在您的设备本地运行姿态识别模型后输出的关节角度、动作次数、姿态评分等计算结果。</li>
+          <li><strong>端侧处理</strong>：数据仅在您的移动设备本地完成计算、不上传至我们服务器的处理方式。</li>
+        </ul>
+      </section>
+
+      <section id="a4">
+        <h3>三、账号注册与使用</h3>
+
+        <h4>3.1 注册方式</h4>
+        <p>您需使用本人合法持有的手机号码，通过<strong>短信验证码</strong>校验完成注册，并设置登录密码。您也可以使用“手机号 + 验证码”方式登录。同一手机号码仅可注册一个账号。</p>
+
+        <h4>3.2 信息真实性</h4>
+        <p>您承诺不以他人身份或手机号码注册，不冒用他人信息。您在注册问卷与个人资料中填写的昵称、身高、体重、训练目标、伤病情况等信息应真实、准确、完整，否则可能影响训练计划编排与热量估算的合理性，由此产生的不利后果由您自行承担。</p>
+
+        <h4>3.3 账号安全</h4>
+        <p>账号仅限您本人使用，<strong>不得出借、出租、转让、赠与或售卖</strong>。您应妥善保管账号密码与短信验证码。因您保管不善、主动泄露或遭受他人攻击、诈骗等行为导致的损失及后果，由您自行承担。若发现账号被非法使用，请立即通过第十七条方式通知我们，或使用“忘记密码”功能重置凭证。</p>
+
+        <h4>3.4 账号注销</h4>
+        <p>您可随时通过 <strong>我的 → 设置 → 注销账号</strong> 申请注销。注销后，您的账号及关联的问卷、身体数据、训练计划、训练记录等信息将被<strong>永久删除且无法恢复</strong>。请您在注销前自行确认是否需要留存相关信息。注销完成后，本协议终止，我们不再向您提供本服务。</p>
+
+        <h4>3.5 账号异常处理</h4>
+        <p>为保障账号安全，当系统检测到异常登录、频繁请求验证码、异常设备切换等风险时，我们可能要求您进行二次验证，或临时限制部分功能。您可通过客服渠道申诉，我们将在核实后及时处理。</p>
+      </section>
+
+      <section id="a5">
+        <h3>四、服务内容与规则</h3>
+        <p>我们根据您在训练问卷中填写的信息（训练目标、训练部位、当前与目标体重、体型、身体状态、课程等级、既往伤病、日常活动量、每周可训练日、偏好时段、单次时长、可用器械等）为您生成训练计划，并在训练过程中提供辅助。具体功能如下：</p>
+
+        <h4>4.1 个性化训练计划</h4>
+        <p>系统依据问卷与历史训练记录，自动生成阶段性训练安排（按周排期、动作组合、组数与次数目标）。计划由算法生成，仅供参考，您可自行调整或放弃执行。</p>
+
+        <h4>4.2 AI 动作识别与自动计数</h4>
+        <p>开启摄像头后，本 App 在<strong>设备本地</strong>实时识别人体关键点，计算关节角度变化并统计动作次数、评估动作质量，形成训练记录。该功能无需联网，画面不录制、不保存、不上传。</p>
+
+        <h4>4.3 语音唤醒与语音交互</h4>
+        <p>在您授权麦克风权限后，可通过本地关键词唤醒本 App 并下达语音指令（如开始、暂停、计数播报）。语音识别在设备本地完成，音频不写入文件、不上传服务器；语音播报调用您设备系统自带的语音合成引擎。</p>
+
+        <h4>4.4 训练记录与身体数据</h4>
+        <p>本 App 记录训练日期、动作、组数、目标次数、完成次数、有效次数、用时、记录方式、姿态评分、消耗热量、主观感受与备注，并支持按日期查看历史与统计；您可手动记录体重、体脂率等身体数据并查看变化趋势。</p>
+
+        <h4>4.5 意见反馈</h4>
+        <p>您可通过“我的 → 帮助与反馈”提交问题、建议与图片，我们将在合理期限内处理，并通过 App 内反馈记录向您回复。</p>
+
+        <h4>4.6 服务使用的基本条件</h4>
+        <p>使用本服务需要具备可正常联网的移动设备与相应系统版本。您理解并同意，为保障服务稳定与安全，我们可能进行系统维护、版本升级、接口调整或功能下线；我们将尽可能提前公告。</p>
+      </section>
+
+      <section id="a6">
+        <h3>五、AI 功能的特别说明</h3>
+        <div class="box i">
+          <div class="t">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>
+            AI 结果是估算，不是结论
+          </div>
+          <p>本 App 的计数、姿态评分、热量消耗、体重趋势预测等均由算法估算产生，受拍摄角度、光线、遮挡、着装、设备性能、您填写数据的准确性等因素影响，<strong>可能存在偏差或错误</strong>，不构成对您动作规范性、训练效果或身体状况的专业判断。</p>
+        </div>
+
+        <h4>5.1 数据来源</h4>
+        <p>AI 识别仅基于您设备摄像头实时采集的画面与本地模型推理结果，不上传原始画面；训练报告中的数值由识别结果与您填写的信息共同计算得出。</p>
+
+        <h4>5.2 不构成自动化决策</h4>
+        <p>训练计划由算法基于规则生成，属于<strong>辅助性建议</strong>，未对您的个人权益作出具有法律效力的自动化决策，也不会据此对您实行不合理的差别待遇。您可随时自行调整计划或停止执行。</p>
+
+        <h4>5.3 使用建议</h4>
+        <ul>
+          <li>将设备固定在正前方，确保全身（或训练部位）完整入镜，避免逆光与遮挡；</li>
+          <li>动作幅度过小、速度过快或多人同时入镜时，计数准确率会明显下降；</li>
+          <li>如对动作标准性有疑问，请咨询持证教练或康复治疗师，不要仅依赖本 App 的评分。</li>
+        </ul>
+      </section>
+
+      <section id="a7">
+        <h3>六、健康与运动安全</h3>
+        <div class="box d">
+          <div class="t">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+          本 App 不是医疗器械
+        </div>
+        <p>聆悦健身是一款<strong>运动健身辅助工具</strong>。本 App 提供的训练计划、动作建议、姿态评分、热量与体脂估算等内容，<strong>不构成任何医疗诊断、治疗方案、康复指导或专业教练服务</strong>，不能替代执业医师、康复治疗师或持证健身教练的专业意见。</p>
+        </div>
+
+        <h4>6.1 运动风险自评</h4>
+        <p>体育锻炼本身存在肌肉拉伤、关节损伤、心血管意外等风险。您应在开始训练前确认自身健康状况适合运动。若您存在下列情形之一，请<strong>事先咨询医生</strong>并在取得许可后使用本服务，或遵医嘱调整训练内容：心脏病、高血压、糖尿病、癫痫、严重骨关节疾病、近期接受手术、妊娠期或产后恢复期、既往运动损伤未愈，以及其他不宜进行剧烈运动的疾病。</p>
+
+        <h4>6.2 训练中身体不适的处理</h4>
+        <p>训练中如出现疼痛、眩晕、胸闷、心悸、呼吸困难、恶心等不适，请<strong>立即停止训练</strong>并视情况就医。切勿以“坚持完成次数”为目标而忽视身体信号。</p>
+
+        <h4>6.3 强度与动作选择</h4>
+        <p>您应根据自身体能循序渐进地增加训练强度，自主判断动作是否适合自身条件。对于需要器械的动作，请确保器械状态良好、场地安全，并在必要时请他人保护。</p>
+
+        <h4>6.4 责任承担</h4>
+        <p>因您未遵循本条提示、隐瞒或未如实告知健康状况、自行调整动作、超负荷训练或在不安全环境下训练所导致的损害，由您自行承担；我们存在过错的，依法承担相应责任。</p>
+      </section>
+
+      <section id="a8">
+        <h3>七、用户行为规范</h3>
+        <p>您承诺遵守法律法规与公序良俗，不得实施下列行为：</p>
+        <ol>
+          <li>利用本服务从事任何违法违规活动，或提交、传播含有违法、淫秽、暴力、侮辱诽谤、侵犯他人合法权益内容的信息；</li>
+          <li>干扰、破坏本服务的正常运行，包括使用外挂、自动化脚本、爬虫批量请求接口、恶意刷取短信验证码或图形验证码；</li>
+          <li>对本 App 进行反向工程、反向编译、反汇编，或试图获取源代码、模型权重、密钥等非公开内容；</li>
+          <li>绕过、破解或删除本 App 的安全措施、权限校验与身份验证机制；</li>
+          <li>在摄像头前拍摄他人并上传其影像，或收集、存储、传播他人个人信息，侵犯他人肖像权、隐私权；</li>
+          <li>冒用他人身份注册登录，或盗用他人账号、验证码；</li>
+          <li>将本服务用于医疗诊断、治疗目的，或向他人宣称本 App 具有医疗功效；</li>
+          <li>未经许可将本服务的账号、内容、接口用于商业用途（如代练、代刷数据、二次销售）；</li>
+          <li>其他违反法律法规、本协议或损害我们及第三方合法权益的行为。</li>
+        </ol>
+      </section>
+
+      <section id="a9">
+        <h3>八、知识产权</h3>
+        <p>8.1 本 App 的软件程序、界面设计、图形图标、文字说明、训练课程编排、数据库结构及其组合，其著作权、商标权及其他知识产权归我们或相关权利人所有。未经书面许可，任何人不得复制、修改、传播、出租、出售或用于商业目的。</p>
+        <p>8.2 本 App 集成的开源软件（如 sherpa-onnx 语音引擎、基于 Ultralytics YOLO 的姿态识别框架等）依照各自的开源许可证授权使用，相关权利归其作者所有，具体见《隐私政策》附录二。</p>
+        <p>8.3 您对自己提交的用户内容（如反馈文字与图片）保留权利。为向您提供服务之目的，您授予我们在必要范围内存储、处理、展示该内容的非独占许可；该许可不涉及对外公开披露，并随账号注销而终止。</p>
+        <p>8.4 您不得使用我们的名称、商标、标识进行宣传，或作出任何使人误认为存在合作、代理、担保关系的意思表示。</p>
+      </section>
+
+      <section id="a10">
+        <h3>九、第三方服务</h3>
+        <p>9.1 本 App 的语音播报功能调用您设备系统自带的语音合成（TTS）引擎，该引擎由您的设备厂商或操作系统提供，其数据处理行为受该厂商的隐私政策约束，我们无法控制。您可在系统设置中关闭或更换 TTS 引擎。</p>
+        <p>9.2 本 App 可能包含指向第三方网站或页面的链接。您点击后将离开本 App，第三方网站的信息处理行为不适用本协议与我们的《隐私政策》，请您自行审阅其条款。</p>
+        <p>9.3 本 App 目前<strong>未集成</strong>第三方广告、统计分析、消息推送或社交登录 SDK。若未来引入，我们将提前更新《隐私政策》并依法取得您的同意。</p>
+      </section>
+
+      <section id="a11">
+        <h3>十、服务费用</h3>
+        <p>10.1 本服务当前<strong>免费</strong>向您提供。您使用本服务产生的网络流量费、设备损耗等费用由您自行承担。</p>
+        <p>10.2 我们可能在未来就部分增值功能收取费用。收费前，我们会在相应页面显著位置公示收费项目、价格、计费方式与退订规则，由您自主选择是否购买；<strong>未取得您明确同意，不会自动扣费</strong>。</p>
+        <p>10.3 若通过应用商店完成支付，退款事宜依该应用商店的规则办理。</p>
+      </section>
+
+      <section id="a12">
+        <h3>十一、违约处理</h3>
+        <p>11.1 若您违反本协议或相关法律法规，我们有权视情节采取以下一项或多项措施：发送警示通知、删除违规内容、限制部分功能、暂停服务、冻结或注销账号。</p>
+        <p>11.2 因您的违约行为给我们或第三方造成损失的，您应依法承担赔偿责任；涉嫌违法犯罪的，我们将依法向有关主管部门报告并配合调查。</p>
+        <p>11.3 您对处理措施有异议的，可通过第十七条方式申诉，我们将在核实后作出答复。</p>
+      </section>
+
+      <section id="a13">
+        <h3>十二、服务变更与终止</h3>
+        <p>12.1 我们有权根据经营策略调整服务内容，或决定终止运营本 App。终止运营前，我们将提前不少于 <strong>30 日</strong>在本 App 内公告，并为您提供数据导出或删除的合理安排。</p>
+        <p>12.2 出现下列情形之一时，我们可中止或终止向您提供服务，且无需承担违约责任：您严重违反本协议；您的行为可能危及服务安全或他人合法权益；应司法机关、行政机关的合法要求；不可抗力或第三方原因导致服务无法继续。</p>
+        <p>12.3 您可随时停止使用本服务并注销账号。协议终止后，关于知识产权、免责与责任限制、争议解决等条款仍然有效。</p>
+      </section>
+
+      <section id="a14">
+        <h3>十三、免责与责任限制</h3>
+        <p>13.1 我们将尽合理努力保障服务的连续性与安全性，但<strong>不对服务完全不中断、无差错作出保证</strong>。因网络故障、设备故障、系统维护、黑客攻击、不可抗力等非我们原因导致的服务中断或数据延迟，我们不承担责任，但会采取合理措施减少影响。</p>
+        <p>13.2 您理解并同意：AI 识别结果、训练计划、热量与体脂估算均属于<strong>参考性信息</strong>，我们不对其绝对准确性、适用性或特定健身效果作出承诺。</p>
+        <p>13.3 在法律允许的最大范围内，我们对因使用或无法使用本服务产生的间接损失、附带损失、利润损失、数据损失不承担赔偿责任。因我们故意或重大过失造成您人身损害或财产损失的，依法承担相应责任。</p>
+        <p>13.4 本条不排除或限制依法不可排除或限制的责任，包括因故意或重大过失造成人身损害应承担的赔偿责任。</p>
+      </section>
+
+      <section id="a15">
+        <h3>十四、未成年人使用</h3>
+        <p>14.1 若您为未满 18 周岁的未成年人，应在监护人同意与指导下使用本服务，并由监护人协助判断训练强度是否适合您的年龄与身体状况。</p>
+        <p>14.2 若您为不满 14 周岁的儿童，请与监护人共同阅读本协议与《隐私政策》，并在取得监护人<strong>单独同意</strong>后再注册使用。</p>
+        <p>14.3 监护人如发现在未获同意的情况下儿童注册了本服务，可通过第十七条方式联系我们，我们将及时删除相关账号与信息。</p>
+      </section>
+
+      <section id="a16">
+        <h3>十五、协议的更新</h3>
+        <p>15.1 我们可能因法律法规变化、监管要求或业务调整修订本协议，修订后的协议将在本 App 内公布，并标注更新日期与版本号。</p>
+        <p>15.2 修订内容涉及服务内容重大调整、责任限制加重、争议解决方式变更等对您权益有重大影响的事项时，我们将以弹窗、红点提示等显著方式通知您，并在必要时重新取得您的同意。</p>
+        <p>15.3 若您不同意修订内容，应停止使用本服务并可注销账号；继续使用即视为接受修订后的协议。</p>
+      </section>
+
+      <section id="a17">
+        <h3>十六、法律适用与争议解决</h3>
+        <p>16.1 本协议的订立、效力、解释、履行及争议解决，均适用<strong>中华人民共和国大陆地区法律</strong>（不含冲突法规则）。</p>
+        <p>16.2 因本协议产生的争议，双方应首先友好协商解决；协商不成的，任何一方均可向<strong>有管辖权的人民法院</strong>提起诉讼。</p>
+        <p>16.3 本协议任一条款被认定无效或不可执行，不影响其余条款的效力。</p>
+      </section>
+
+      <section id="a18">
+        <h3>十七、联系我们</h3>
+        <p>如您对本协议有任何疑问、意见或投诉，可通过以下方式联系我们，我们将在收到后 <strong>15 个工作日</strong>内答复：</p>
+        <div class="tw">
+          <table>
+            <thead><tr><th style="width:32%">联系渠道</th><th>信息</th></tr></thead>
+            <tbody>
+              <tr><td>App 内意见反馈</td><td>我的 → 帮助与反馈 → 意见反馈</td></tr>
+              <tr><td>答复时限</td><td>收到后 15 个工作日内</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="a19">
+        <h3>十八、其他</h3>
+        <p>18.1 我们通过 App 内通知、弹窗、页面公告或您预留的手机号码发送的通知，均视为有效送达。</p>
+        <p>18.2 本协议标题仅为方便阅读而设，不影响条款含义的解释。</p>
+        <p>18.3 我们未行使或延迟行使本协议项下任何权利，不构成对该权利的放弃。</p>
+        <p>18.4 本协议部分或全部转让给关联方或受让方时，我们将提前公告；您不同意转让的，可停止使用并注销账号。</p>
+        <p>18.5 本协议自 2026 年 11 月 9 日起生效，适用于 聆悦健身 App 1.0.0 及以上版本。</p>
+      </section>
+
+      <div class="end">
+        <p>请您再次确认：您已阅读并理解本协议全部内容，特别是第五条 AI 功能的特别说明、第六条健康与运动安全、第十三条免责与责任限制条款。</p>
+        <div class="sign">
+          <b>聆悦健身</b><br>
+          2026 年 11 月 9 日
+        </div>
+      </div>
+
+  </article>
+</div>
+
+<div class="ft">
+  聆悦健身 · 用户服务协议 v1.0 ·
+  <a href="privacy-policy.html">查看《隐私政策》</a>
+</div>
+
+<button id="top" aria-label="回到顶部">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+</button>
+
+<script>
+(function(){
+  var bar=document.getElementById('bar'),top=document.getElementById('top');
+  function onScroll(){
+    var h=document.documentElement,max=h.scrollHeight-h.clientHeight,s=h.scrollTop||document.body.scrollTop;
+    bar.style.width=(max>0?Math.min(100,s/max*100):0)+'%';
+    top.classList.toggle('on',s>600);
+  }
+  window.addEventListener('scroll',onScroll,{passive:true});
+  window.addEventListener('resize',onScroll);
+  top.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+
+  onScroll();
+})();
+</script>
+</body>
+</html>

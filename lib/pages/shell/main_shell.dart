@@ -1,0 +1,96 @@
+import '../../call/reminder_system.dart';
+import 'package:flutter/material.dart';
+
+import '../../app/app_session.dart';
+import '../../app/app_tabs.dart';
+import '../coach/ai_coach_page.dart';
+import '../home/exercise_library_page.dart';
+import '../home/home_page.dart';
+import '../call/reminder_host.dart';
+import '../mine/mine_page.dart';
+
+class MainShell extends StatefulWidget {
+  const MainShell({super.key});
+
+  @override
+  State<MainShell> createState() => _MainShellState();
+}
+
+class _MainShellState extends State<MainShell> {
+  late int _currentIndex = AppTabs.index.value;
+
+  @override
+  void initState() {
+    super.initState();
+    AppTabs.index.addListener(_onTabChanged);
+  }
+
+  @override
+  void dispose() {
+    AppTabs.index.removeListener(_onTabChanged);
+    super.dispose();
+  }
+
+  void _onTabChanged() {
+    final index = AppTabs.index.value;
+    if (mounted && index != _currentIndex) {
+      setState(() => _currentIndex = index);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const pages = [
+      HomePage(),
+      ExerciseLibraryPage(),
+      AiCoachPage(embedded: true),
+      MinePage(),
+    ];
+
+    String userId = '';
+    try {
+      userId = AppSessionScope.of(context).id;
+    } catch (_) {}
+
+    return ReminderHost(
+      // 换账号时重建，让提醒和未接来电都归当前用户。
+      key: ValueKey('reminder-host-$userId'),
+      userId: userId,
+      system: NativeReminderSystem.instance,
+      child: Scaffold(
+        body: IndexedStack(index: _currentIndex, children: pages),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _currentIndex,
+          onDestinationSelected: (index) {
+            // 切 Tab 时收起键盘，避免 AI 教练的输入框在别的页面还挂着焦点。
+            FocusManager.instance.primaryFocus?.unfocus();
+            AppTabs.index.value = index;
+            setState(() => _currentIndex = index);
+          },
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.home_outlined),
+              selectedIcon: Icon(Icons.home),
+              label: '首页',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.fitness_center_outlined),
+              selectedIcon: Icon(Icons.fitness_center),
+              label: '动作库',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.chat_bubble_outline_rounded),
+              selectedIcon: Icon(Icons.chat_bubble_rounded),
+              label: 'AI教练',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.person_outline),
+              selectedIcon: Icon(Icons.person),
+              label: '我的',
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "coordinates": {"unit": "original_frame_pixels", "image_y_direction": "down", "width": 1080, "height": 1920},
+  "quality": {
+    "person_conf_min": 0.5,
+    "keypoint_conf_min": 0.6,
+    "threshold_origin": "engineering_assumption_not_fitted",
+    "primary_required": ["left_shoulder", "right_shoulder", "left_wrist", "right_wrist"],
+    "do_not_treat_conf_as_correctness_probability": true
+  },
+  "filter": {
+    "type": "trailing_median_then_causal_ema",
+    "median_window_frames": 5,
+    "ema_tau_sec": 0.04,
+    "timestamps": "csv_timestamp_sec",
+    "initialization": "first_observed_sample",
+    "missing_policy": "invalidate_affected_rule_and_reset_filter_after_long_gap"
+  },
+  "exercise": "rear_delt_fly",
+  "track_id": 1,
+  "status": "placeholder_reference_not_calibrated",
+  "source_metadata": {
+    "keypoint_names": ["nose", "left_eye", "right_eye", "left_ear", "right_ear", "left_shoulder", "right_shoulder", "left_elbow", "right_elbow", "left_wrist", "right_wrist", "left_hip", "right_hip", "left_knee", "right_knee", "left_ankle", "right_ankle"]
+  },
+  "geometry": {"shoulder_width_ref_px": 200.0, "horizontal_axis": [1.0, 0.0]},
+  "endpoints": {"endpoint_radius_sec": 0.06},
+  "limitations": [
+    "Back view only. Signed wrist-to-same-shoulder horizontal projection, outward positive, in shoulder-width units.",
+    "return/effort are eyeballed from one screenshot; recalibrate from D:/Keep/data/肩/后飞鸟/standard.",
+    "Assumes the pose model keeps COCO anatomical sides from behind. If left/right come out swapped, q is negative and no reps count: flip both axes in the action file."
+  ],
+  "motion_reference": {
+    "view": "back",
+    "camera_id": "rear_delt_fly_back_placeholder",
+    "status": "placeholder_requires_calibration_from_standard_videos",
+    "left": {"return": -0.35, "effort": 0.6},
+    "right": {"return": -0.35, "effort": 0.6}
+  }
+}

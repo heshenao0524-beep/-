@@ -1,0 +1,127 @@
+import 'dart:typed_data';
+
+/// 观察优先级：safety 不会被报数打断。
+enum ObservationPriority { safety, high, normal }
+
+/// 收音模式：full 正常对话；intentOnly 只取转写不自动回复；muted 不收音。
+enum ListenMode { full, intentOnly, muted }
+
+/// 教练工具定义（JSON Schema 参数）。
+class ToolDef {
+  const ToolDef({
+    required this.name,
+    required this.description,
+    this.parameters = const {'type': 'object', 'properties': {}},
+  });
+
+  final String name;
+  final String description;
+  final Map<String, Object?> parameters;
+}
+
+/// 模型发起的一次工具调用。
+class ToolCall {
+  const ToolCall({
+    required this.callId,
+    required this.name,
+    required this.arguments,
+  });
+
+  final String callId;
+  final String name;
+  final Map<String, Object?> arguments;
+}
+
+/// 桥接层向外发出的事件。
+sealed class BridgeEvent {
+  const BridgeEvent();
+}
+
+class CoachAudioStart extends BridgeEvent {
+  const CoachAudioStart(this.responseId);
+  final String responseId;
+}
+
+class CoachAudioEnd extends BridgeEvent {
+  const CoachAudioEnd(this.responseId);
+  final String responseId;
+}
+
+class UserTranscript extends BridgeEvent {
+  const UserTranscript(this.text);
+  final String text;
+}
+
+class UserSpeechStart extends BridgeEvent {
+  const UserSpeechStart();
+}
+
+/// 教练说话内容（转写增量合并后的整句）。
+class CoachTranscript extends BridgeEvent {
+  const CoachTranscript(this.responseId, this.text);
+  final String responseId;
+  final String text;
+}
+
+class ToolCallEvent extends BridgeEvent {
+  const ToolCallEvent(this.call);
+  final ToolCall call;
+}
+
+class Disconnected extends BridgeEvent {
+  const Disconnected(this.reason);
+  final String reason;
+}
+
+class Reconnected extends BridgeEvent {
+  const Reconnected();
+}
+
+/// 检测到教练转写里出现系统内容，已取消当前回复。
+class LeakDetected extends BridgeEvent {
+  const LeakDetected(this.kind, this.responseId);
+  final String kind;
+  final String responseId;
+}
+
+/// 语音会话桥：训练页与通话页共用，封装具体的双工模型。
+abstract interface class RealtimeBridge {
+  Stream<BridgeEvent> get events;
+
+  Future<void> connect({
+    required String systemPrompt,
+    required List<ToolDef> tools,
+  });
+
+  /// 发送一条观察。[respond] 为 true 时显式触发教练开口。
+  /// [expiresAt] 之前仍没开口则作废（毫秒时间戳，单调时钟）。
+  void sendObservation(
+    String text, {
+    required bool respond,
+    ObservationPriority priority = ObservationPriority.normal,
+    int? maxOutputTokens,
+    DateTime? expiresAt,
+  });
+
+  /// 取消当前回复并清空本地播放缓冲。
+  void cancelCurrentResponse();
+
+  void setListenMode(ListenMode mode);
+
+  /// 回传工具结果。[respond] 为 true 时让教练接着说一句（比如告诉用户结果）；
+  /// 为 false 时只把结果写入上下文，教练保持安静。组中记偏好、记重量这类
+  /// 记账型工具用 false，不能为此打断训练。
+  void sendToolResult(
+    String callId,
+    Map<String, Object?> result, {
+    bool respond = true,
+  });
+
+  /// 用新的提示词（含状态快照）新建会话并无缝替换。
+  Future<void> rollover(String systemPrompt);
+
+  /// 推送用户麦克风 PCM16 16kHz 单声道。
+  void pushMicAudio(Uint8List pcm16);
+
+  Future<void> close();
+}
