@@ -387,6 +387,9 @@ class QwenRealtimeClient {
     }
   }
 
+  /// 当前是否有可用的连接。断开或出错后为 false，下一次提问会重新建立会话。
+  bool get isConnected => _socket != null && !_disposed;
+
   void _resetConnection() {
     _sessionReady = null;
     _reply.clear();

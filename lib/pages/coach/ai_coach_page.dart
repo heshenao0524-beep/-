@@ -72,13 +72,17 @@ class AiCoachPage extends StatefulWidget {
   State<AiCoachPage> createState() => _AiCoachPageState();
 }
 
-enum _ChatRole { user, coach }
+/// system：App 自己给出的状态提示（没连上、没发出去），不是教练说的话。
+enum _ChatRole { user, coach, system }
 
 class _ChatMessage {
-  const _ChatMessage({required this.role, required this.text});
+  const _ChatMessage({required this.role, required this.text, this.retryText});
 
   final _ChatRole role;
   final String text;
+
+  /// 仅 system 提示用：点「重试」时重新发送的那句话。
+  final String? retryText;
 }
 
 class _AiCoachPageState extends State<AiCoachPage> {
@@ -261,6 +265,20 @@ class _AiCoachPageState extends State<AiCoachPage> {
     }();
   }
 
+  /// 丢掉当前客户端，下一次发送会新建会话（重新读档案和记忆）。
+  /// 只在连接已断或超时后才用：普通的服务端错误不该把对话上下文一起丢掉。
+  void _dropClient() {
+    final old = _clientInstance;
+    _clientInstance = null;
+    _clientFuture = null;
+    if (old != null) unawaited(old.dispose().catchError((Object _) {}));
+  }
+
+  /// 失败后是否要重建会话：超时，或连接已经断了。
+  bool _shouldDropClient(Object error) {
+    return error is TimeoutException || !(_clientInstance?.isConnected ?? false);
+  }
+
   /// 教练要求记住偏好或身体状况。写本地记忆；记忆关闭时会被忽略。
   static const _chatTools = [...memoryToolSchemas, ...chatPlanToolSchemas];
 
@@ -368,15 +386,24 @@ class _AiCoachPageState extends State<AiCoachPage> {
     try {
       final client = await _getClient();
       final reply = await client.askText(text);
+      // 只记长度不记内容：用来确认这条消息真的走了模型。
+      linaLog('chat', '教练回复 ${reply.length} 字');
       if (!mounted) return;
       setState(() {
         _messages.add(_ChatMessage(role: _ChatRole.coach, text: _plain(reply)));
       });
-    } catch (_) {
+    } catch (e) {
+      // 失败时不能用本地话术顶替教练：只告诉用户没发出去，由他决定重试。
+      linaLog('chat', '文字提问失败：${e.runtimeType}: $e');
+      if (_shouldDropClient(e)) _dropClient();
       if (!mounted) return;
       setState(() {
         _messages.add(
-          _ChatMessage(role: _ChatRole.coach, text: _localReply(text)),
+          _ChatMessage(
+            role: _ChatRole.system,
+            text: '没有连上教练，这条消息没有发出去',
+            retryText: text,
+          ),
         );
       });
     } finally {
@@ -453,18 +480,22 @@ class _AiCoachPageState extends State<AiCoachPage> {
       _stopVoice();
       linaLog('chat', '语音提问：录到 ${pcm.length ~/ 32} 毫秒');
       final reply = await client.askAudio(pcm, speak: _playVoice);
+      linaLog('chat', '教练回复 ${reply.length} 字');
       if (!mounted) return;
       setState(() {
         _messages.add(_ChatMessage(role: _ChatRole.coach, text: _plain(reply)));
       });
     } catch (e) {
       linaLog('chat', '语音提问失败：${e.runtimeType}: $e');
+      // 失败前可能已经播出了半句回复，先停掉。
+      _stopVoice();
+      if (_shouldDropClient(e)) _dropClient();
       if (!mounted) return;
       setState(() {
         _messages.add(
           const _ChatMessage(
-            role: _ChatRole.coach,
-            text: '语音服务暂时没连上，先用文字告诉我也可以。',
+            role: _ChatRole.system,
+            text: '语音没有发出去，可以再录一次或直接打字',
           ),
         );
       });
@@ -474,22 +505,19 @@ class _AiCoachPageState extends State<AiCoachPage> {
     }
   }
 
-  /// AI 服务未配置 / 网络异常时的本地兜底回复，保证页面仍然可用。
-  String _localReply(String question) {
-    if (question.contains('累') || question.contains('疲惫')) {
-      return '今天别硬顶。把计划里的组数减半、强度降一档，练完拉伸 10 分钟；'
-          '如果还是发虚，就改成散步 + 拉伸，明天再补回来。';
-    }
-    if (question.contains('家') || question.contains('徒手')) {
-      return '在家可以换成：徒手深蹲 3×12、臀桥 3×15、跪姿俯卧撑 3×8，'
-          '组间休息 60 秒，全程不用器械。';
-    }
-    if (question.contains('计划')) {
-      return '今天按首页的排期练就行：先热身 5 分钟，再按动作顺序完成，'
-          '组间休息 60–90 秒；练完记得在训练记录里打卡。';
-    }
-    return '我在。你可以直接说：今天累不累、想练哪个部位、有没有器械，'
-        '我按你的状态帮你把今天的训练调轻或调重。';
+  /// 点系统提示上的「重试」：去掉这条提示和它前面那条没发出去的用户消息，再发一次。
+  void _retry(_ChatMessage notice) {
+    final text = notice.retryText;
+    if (text == null || _sending || _recording) return;
+    final at = _messages.indexOf(notice);
+    if (at < 0) return;
+    setState(() {
+      _messages.removeAt(at);
+      if (at > 0 && _messages[at - 1].role == _ChatRole.user) {
+        _messages.removeAt(at - 1);
+      }
+    });
+    unawaited(_send(text));
   }
 
   void _scrollToBottom() {
@@ -645,7 +673,13 @@ class _AiCoachPageState extends State<AiCoachPage> {
       children: [
         for (final n in _notices)
           _NoticeCard(notice: n, onDismiss: () => _dismissNotice(n)),
-        for (final message in _messages) _MessageBubble(message: message),
+        for (final message in _messages)
+          _MessageBubble(
+            message: message,
+            onRetry: message.retryText != null && !_sending
+                ? () => _retry(message)
+                : null,
+          ),
         if (_sending) const _TypingBubble(),
       ],
     );
@@ -854,13 +888,40 @@ class _SuggestionButton extends StatelessWidget {
 }
 
 class _MessageBubble extends StatelessWidget {
-  const _MessageBubble({required this.message});
+  const _MessageBubble({required this.message, this.onRetry});
 
   final _ChatMessage message;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     final isUser = message.role == _ChatRole.user;
+
+    // 系统提示：居中灰字，没有教练头像和气泡，一眼看出不是教练说的。
+    if (message.role == _ChatRole.system) {
+      return Padding(
+        key: const ValueKey('chat-system-notice'),
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          children: [
+            Text(
+              message.text,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: _AiCoachPageState._hint,
+                fontSize: 12,
+                height: 1.6,
+              ),
+            ),
+            if (message.retryText != null)
+              TextButton(
+                onPressed: onRetry,
+                child: const Text('重试'),
+              ),
+          ],
+        ),
+      );
+    }
 
     if (isUser) {
       return Align(

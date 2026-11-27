@@ -113,6 +113,9 @@ void main() {
   late FakeSink sink;
   late MemoryService memory;
   late FakeTransport transport;
+
+  /// 设了它，客户端每次建连都走它（用来模拟没网、服务端报错、第二次才成功）。
+  Future<RealtimeTransport> Function()? transportBuilder;
   String? capturedInstructions;
   List<Map<String, Object?>>? capturedTools;
   Future<Map<String, Object?>> Function(String, Map<String, Object?>)?
@@ -129,6 +132,7 @@ void main() {
     kv = MemoryKeyValueStore();
     memory = MemoryService(store: LocalMemoryStore(kv), userId: 'u1');
     transport = FakeTransport();
+    transportBuilder = null;
     capturedInstructions = null;
     capturedTools = null;
     toolHandler = null;
@@ -165,7 +169,8 @@ void main() {
                   instructions: instructions,
                   tools: tools,
                   onToolCall: onToolCall,
-                  transportFactory: () async => transport,
+                  transportFactory: () =>
+                      transportBuilder?.call() ?? Future.value(transport),
                 );
               },
         ),
@@ -669,6 +674,99 @@ void main() {
     });
   });
 
+  group('when the model cannot be reached, the app never answers as the coach', () {
+    const question = '今天有点累，训练怎么调整？';
+    const notice = '没有连上教练，这条消息没有发出去';
+    final localAdvice = ['组数减半', '3×12', '我在。', '按首页的排期'];
+
+    Future<void> settle(WidgetTester t) async {
+      for (var i = 0; i < 20; i++) {
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await t.pump();
+      }
+    }
+
+    testWidgets('no network: a plain notice with a retry, no coaching text', (
+      t,
+    ) async {
+      transportBuilder = () async => throw StateError('no network');
+      await open(t);
+      await send(t, question);
+      expect(find.text(notice), findsOneWidget);
+      expect(find.text('重试'), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-system-notice')), findsOneWidget);
+      for (final fragment in localAdvice) {
+        expect(find.textContaining(fragment), findsNothing);
+      }
+    });
+
+    testWidgets('a server error event is shown the same way', (t) async {
+      transportBuilder = () async => _ErrorTransport();
+      await open(t);
+      await send(t, '你好');
+      expect(find.text(notice), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat-system-notice')), findsOneWidget);
+    });
+
+    testWidgets('retry sends the same question again without duplicating it', (
+      t,
+    ) async {
+      var attempts = 0;
+      transportBuilder = () async {
+        attempts++;
+        if (attempts == 1) throw StateError('no network');
+        return transport;
+      };
+      await open(t);
+      await send(t, question);
+      expect(find.text(question), findsOneWidget);
+
+      await t.tap(find.text('重试'));
+      await settle(t);
+      expect(find.text(notice), findsNothing);
+      expect(find.text(question), findsOneWidget);
+      expect(find.text('好的'), findsOneWidget);
+      expect(attempts, 2);
+    });
+
+    testWidgets('the failure is logged with its exception type', (t) async {
+      final logs = <String>[];
+      final old = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
+      try {
+        transportBuilder = () async => throw StateError('no network');
+        await open(t);
+        await send(t, question);
+      } finally {
+        // 测试结束前必须还原，否则框架会报「基础变量被改动」。
+        debugPrint = old;
+      }
+      expect(
+        logs.any((l) => l.contains('[Lina][chat] 文字提问失败：StateError')),
+        isTrue,
+      );
+    });
+
+    testWidgets('a good reply is logged by length only, never by content', (
+      t,
+    ) async {
+      final logs = <String>[];
+      final old = debugPrint;
+      debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
+      try {
+        await open(t);
+        await send(t, '你好');
+      } finally {
+        debugPrint = old;
+      }
+      expect(find.text('好的'), findsOneWidget);
+      expect(logs.any((l) => l.contains('[Lina][chat] 教练回复 2 字')), isTrue);
+      expect(logs.any((l) => l.contains('好的')), isFalse);
+    });
+  });
+
   group('the chat coach speaks in Lina\'s own voice', () {
     testWidgets('a typed message does not speak', (t) async {
       await open(t);
@@ -680,6 +778,23 @@ void main() {
       expect(sink.written, isEmpty);
     });
   });
+}
+
+/// 收到 response.create 就回一个服务端 error 事件，像密钥无效时那样。
+class _ErrorTransport extends FakeTransport {
+  @override
+  void send(String json) {
+    final e = jsonDecode(json) as Map<String, dynamic>;
+    sent.add(e);
+    if (e['type'] == 'response.create') {
+      scheduleMicrotask(
+        () => push({
+          'type': 'error',
+          'error': {'message': 'invalid api key'},
+        }),
+      );
+    }
+  }
 }
 
 class _BrokenStore implements MemoryStore {
