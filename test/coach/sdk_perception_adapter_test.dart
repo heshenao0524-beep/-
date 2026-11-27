@@ -673,4 +673,231 @@ void main() {
       expect(a.wristError(t, repId: 1, left: true)?.repIndex, 1);
     });
   });
+
+  group('SDK rep_id is not the number of reps done', () {
+    // SDK（typed_evaluator.dart _emit）：rep_id 每发一次非预览事件就加一，
+    // left_censored 也加；completed_reps 只在 complete_* 时加。
+    // 第一次动作是半截的（left_censored）之后，rep_id 永远比 completed_reps 大一。
+    Map<String, dynamic> sdkEvent(
+      int repId,
+      int completed,
+      String status, {
+      Map<String, String>? corrections,
+    }) => {
+      'feedback_stage': 'final',
+      'rep_id': repId,
+      'completed_reps': completed,
+      'status': status,
+      'completed_rep_corrections': ?corrections,
+    };
+
+    late SdkPerceptionAdapter a;
+    var t = 0;
+
+    setUp(() {
+      a = newAdapter();
+      t = 0;
+      // 开头一次半截动作：SDK 发 left_censored，不计数。
+      a.onFrame(
+        frame(phase: 'RETURNING', events: [sdkEvent(1, 0, 'left_censored')]),
+        t,
+      );
+    });
+
+    List<PerceptionEvent> step(
+      String phase, {
+      int completed = 0,
+      List<Map<String, dynamic>> events = const [],
+      List<Map<String, dynamic>> errors = const [],
+      int dt = 500,
+    }) {
+      t += dt;
+      return a.onFrame({
+        ...frame(phase: phase, completed: completed, events: events),
+        'errors': errors,
+      }, t);
+    }
+
+    test('a final error lands on the rep that was counted, not the next', () {
+      step('PUSHING');
+      final atPeak = step('RETURNING');
+      final peak = reps(atPeak).singleWhere((e) => e.phase == RepPhase.peak);
+      final out = step(
+        'RETURNING',
+        completed: 1,
+        events: [
+          sdkEvent(
+            2,
+            1,
+            'complete_reversal_confirmed',
+            corrections: {'elbow_rise': '手肘再放低一点'},
+          ),
+        ],
+      );
+      final err = out.whereType<FormErrorEvent>().single;
+      expect(peak.repIndex, 1);
+      expect(err.repIndex, peak.repIndex, reason: '错误和顶点要在同一套编号里');
+    });
+
+    test('a live error for the rep in progress uses the same numbers', () {
+      step('PUSHING');
+      // 进行中的这一次 SDK 叫 rep 2（rep 1 是被删掉的半截），屏幕上是第 1 次。
+      final out = step(
+        'PUSHING',
+        errors: [
+          {'code': 'shoulder_shrug', 'repId': 2, 'side': null, 'message': 'x'},
+        ],
+      );
+      expect(out.whereType<FormErrorEvent>().single.repIndex, 1);
+    });
+
+    test('a live error is not repeated when the final summary arrives', () {
+      step('PUSHING');
+      final live = step(
+        'PUSHING',
+        errors: [
+          {'code': 'elbow_rise', 'repId': 2, 'side': null, 'message': 'x'},
+        ],
+      );
+      step('RETURNING');
+      final fin = step(
+        'RETURNING',
+        completed: 1,
+        events: [
+          sdkEvent(
+            2,
+            1,
+            'complete_reversal_confirmed',
+            corrections: {'elbow_rise': '手肘再放低一点'},
+          ),
+        ],
+      );
+      expect(live.whereType<FormErrorEvent>(), hasLength(1));
+      expect(fin.whereType<FormErrorEvent>(), isEmpty);
+    });
+
+    test('the censored rep itself never produces an error', () {
+      final out = step(
+        'RETURNING',
+        errors: [
+          {'code': 'return_range', 'repId': 1, 'side': null, 'message': 'x'},
+        ],
+      );
+      expect(out.whereType<FormErrorEvent>(), isEmpty);
+    });
+
+    test('a wrist alert carries the SDK rep_id and lands on the same rep', () {
+      step('PUSHING');
+      step('RETURNING');
+      step(
+        'RETURNING',
+        completed: 1,
+        events: [sdkEvent(2, 1, 'complete_reversal_confirmed')],
+      );
+      expect(a.wristError(t, repId: 2, left: true)?.repIndex, 1);
+    });
+
+    test('numbers stay aligned for later reps and after a correction', () {
+      for (var i = 1; i <= 3; i++) {
+        step('PUSHING', completed: i - 1);
+        step('RETURNING', completed: i - 1);
+        final out = step(
+          'RETURNING',
+          completed: i,
+          events: [
+            sdkEvent(
+              i + 1,
+              i,
+              'complete_reversal_confirmed',
+              corrections: {'tempo': 'x'},
+            ),
+          ],
+        );
+        expect(out.whereType<FormErrorEvent>().single.repIndex, i);
+      }
+      a.correctCountTo(2);
+      // 迟到的第 3 次（SDK rep_id 4）属于改之前，不能记到新编号上。
+      expect(a.wristError(t, repId: 4, left: true), isNull);
+    });
+  });
+
+  group('the confirmed attempt supplies the time', () {
+    test(
+      'a rejected first attempt keeps the peak, the counted one the time',
+      () {
+        final a = newAdapter();
+        final out = <PerceptionEvent>[];
+        void f(String p, int at, {int completed = 0}) =>
+            out.addAll(a.onFrame(frame(phase: p, completed: completed), at));
+        f('PUSHING', 0);
+        f('RETURNING', 800); // 被 SDK 拒绝的尝试：发力 0.8 秒
+        f('PUSHING', 1000);
+        f('RETURNING', 3500); // 后来被认下的这一次：发力 2.5 秒
+        f('RETURNING', 3900, completed: 1);
+        final peaks = reps(out).where((e) => e.phase == RepPhase.peak).toList();
+        final ends = reps(out).where((e) => e.phase == RepPhase.end).toList();
+        expect(peaks.map((e) => e.repIndex), [1], reason: '一次只报一个顶点');
+        expect(peaks.single.concentricMs, 800);
+        expect(ends.single.repIndex, 1);
+        expect(ends.single.concentricMs, 2500);
+      },
+    );
+
+    test('a clean rep carries the same time on both events', () {
+      final a = newAdapter();
+      final out = <PerceptionEvent>[
+        ...a.onFrame(frame(phase: 'PUSHING'), 0),
+        ...a.onFrame(frame(phase: 'RETURNING'), 1200),
+        ...a.onFrame(frame(phase: 'RETURNING', completed: 1), 1600),
+      ];
+      final r = reps(out);
+      expect(r.firstWhere((e) => e.phase == RepPhase.peak).concentricMs, 1200);
+      expect(r.firstWhere((e) => e.phase == RepPhase.end).concentricMs, 1200);
+    });
+
+    test('a time is used once, the next end without a flip has none', () {
+      final a = newAdapter();
+      a.onFrame(frame(phase: 'PUSHING'), 0);
+      a.onFrame(frame(phase: 'RETURNING'), 1000);
+      a.onFrame(frame(phase: 'RETURNING', completed: 1), 1200);
+      // 第 2 次：相位标签缺失，只有计数。
+      final out = a.onFrame(frame(phase: 'UNKNOWN', completed: 2), 5000);
+      final end = reps(out).singleWhere((e) => e.phase == RepPhase.end);
+      expect(end.repIndex, 2);
+      expect(end.concentricMs, isNull);
+    });
+  });
+
+  group('a rep number is never given twice', () {
+    test('a peak announced before a pause is not announced again', () {
+      final a = newAdapter();
+      final out = <PerceptionEvent>[];
+      out.addAll(a.onFrame(frame(phase: 'PUSHING'), 0));
+      out.addAll(a.onFrame(frame(phase: 'RETURNING'), 1000)); // 第 1 次顶点
+      a.resync(); // 暂停：这一次还没被 SDK 确认
+      out.addAll(a.onFrame(frame(phase: 'PUSHING'), 5000)); // 恢复，对齐
+      out.addAll(a.onFrame(frame(phase: 'PUSHING'), 5200));
+      out.addAll(a.onFrame(frame(phase: 'RETURNING'), 6200));
+      // SDK 后来确认了这一次。
+      out.addAll(a.onFrame(frame(phase: 'RETURNING', completed: 1), 6600));
+      final peaks = reps(out).where((e) => e.phase == RepPhase.peak);
+      expect(peaks.map((e) => e.repIndex), [1]);
+      expect(
+        reps(out).where((e) => e.phase == RepPhase.end).map((e) => e.repIndex),
+        [1],
+      );
+    });
+
+    test('a confirmation that arrives late does not announce it again', () {
+      final a = newAdapter();
+      final out = <PerceptionEvent>[];
+      out.addAll(a.onFrame(frame(phase: 'PUSHING'), 0));
+      out.addAll(a.onFrame(frame(phase: 'RETURNING'), 1000));
+      a.resync();
+      out.addAll(a.onFrame(frame(phase: 'RETURNING'), 3000)); // 只对齐，基线 0
+      out.addAll(a.onFrame(frame(phase: 'RETURNING', completed: 1), 3300));
+      final peaks = reps(out).where((e) => e.phase == RepPhase.peak);
+      expect(peaks.map((e) => e.repIndex), [1]);
+    });
+  });
 }

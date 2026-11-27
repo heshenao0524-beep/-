@@ -110,4 +110,38 @@ void main() {
       isTrue,
     );
   });
+
+  group('a plain turn never cuts off a sentence she is saying', () {
+    test('a plain rep does not replace a plain reply', () {
+      final slot = VoiceSlot()..acquire(req(1, ObservationPriority.normal));
+      expect(slot.canPreempt(req(2, ObservationPriority.normal)), isFalse);
+    });
+
+    test('nor a reply to him', () {
+      final slot = VoiceSlot()..acquire(req(1, ObservationPriority.high));
+      expect(slot.canPreempt(req(2, ObservationPriority.normal)), isFalse);
+    });
+
+    test('but what he says to her still replaces her chatter', () {
+      final slot = VoiceSlot()..acquire(req(1, ObservationPriority.normal));
+      expect(slot.canPreempt(req(2, ObservationPriority.high)), isTrue);
+    });
+
+    test('a reply that never ended does not block the plain turns forever', () {
+      final slot = VoiceSlot()..acquire(req(1, ObservationPriority.normal));
+      final later = SlotRequest(
+        id: 2,
+        priority: ObservationPriority.normal,
+        createdAt: DateTime(2026, 11, 26).add(VoiceSlot.staleAfter * 2),
+      );
+      expect(slot.canPreempt(later), isTrue);
+    });
+
+    test('an empty slot takes a plain turn', () {
+      expect(
+        VoiceSlot().canPreempt(req(1, ObservationPriority.normal)),
+        isTrue,
+      );
+    });
+  });
 }

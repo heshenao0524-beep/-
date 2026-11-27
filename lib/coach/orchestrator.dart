@@ -69,8 +69,6 @@ class Orchestrator {
     this.targetReps = targetReps;
     this.weightKg = weightKg ?? this.weightKg;
     repCount = 0;
-    _silentReps = 0;
-    _correctionUntil = null;
     if (!continuing) stats = _newStats();
     _currentError = _currentErrorSide = _pendingError = null;
   }
@@ -115,6 +113,9 @@ class Orchestrator {
       case RepPhase.peak:
         // 做到目标这一组就停了，不会有更多次；超出的只可能是识别的误差，不报。
         if (targetReps > 0 && e.repIndex > targetReps) return;
+        // 这个编号已经给过教练了（恢复后重新对齐、迟到的确认）：不再报第二遍，
+        // 同一个次数不会出现两次。
+        if (e.repIndex <= repCount) return;
         repCount = e.repIndex;
         // 向心时长随顶点事件一起到（适配器在顶点算出来），要在报数前记下，
         // 这样本次的用时也在本次的观察里。
@@ -122,39 +123,22 @@ class Orchestrator {
         if (ms != null) stats.addConcentric(e.repIndex, ms);
         _announcePeak(e);
       case RepPhase.end:
+        // SDK 确认这一次时，适配器带来被认下的那一次的发力时长。顶点是第一次翻转时报的，
+        // 被拒绝的尝试可能占了它。这里只改记录，不再报一遍。
+        final ms = e.concentricMs;
+        if (ms != null && e.repIndex <= repCount) {
+          stats.addConcentric(e.repIndex, ms);
+        }
       case RepPhase.start:
         break;
     }
   }
 
-  /// 上次给她开口机会之后，过了几次动作。
-  int _silentReps = 0;
-
-  /// 这一次要不要让她开口。真人教练不是每一下都说话：有问题、快做完、或者
-  /// 已经安静了好几下，才开口。其余时候只把事实给她，屏幕上有数字。
-  bool _peakNeedsVoice(RepPhaseEvent e) {
-    if (_currentError != null || _pendingError != null) return true;
-    // 她刚在讲一个动作问题：这几下先不要求开口，别把纠错说到一半切掉。
-    final protectUntil = _correctionUntil;
-    if (protectUntil != null && _clock().isBefore(protectUntil)) return false;
-    if (e.repIndex == 1) return true;
-    if (targetReps > 0 && targetReps - e.repIndex < config.finalReps) {
-      return true;
-    }
-    return _silentReps >= config.maxSilentReps;
-  }
-
-  /// 讲纠错期间不再打断她的截止时间。
-  DateTime? _correctionUntil;
-
+  /// 每一下动作都把事实交给她，并给她一个回合：说不说、说什么由她自己判断。
+  /// 代码不替她定“第几下开口”“安静几下”。通道上只做一件事：她一句话还没说完，
+  /// 新的一下不去切断它（见 VoiceSlot），这一下的事实照样进了上下文。
   void _announcePeak(RepPhaseEvent e) {
-    final speak = _peakNeedsVoice(e);
-    if (speak && (_currentError != null || _pendingError != null)) {
-      _correctionUntil = _clock().add(config.errorReplyProtect);
-    }
-    _silentReps = speak ? 0 : _silentReps + 1;
     final text = builder.peak(
-      respond: speak,
       setIndex: setIndex,
       repIndex: e.repIndex,
       targetReps: targetReps,
@@ -168,10 +152,10 @@ class Orchestrator {
     _currentError = _currentErrorSide = _pendingError = null;
     bridge.sendObservation(
       text,
-      respond: speak,
+      respond: true,
       priority: ObservationPriority.normal,
-      maxOutputTokens: speak ? config.maxSetReplyTokens : null,
-      expiresAt: speak ? _clock().add(config.peakObservationTtl) : null,
+      maxOutputTokens: config.maxSetReplyTokens,
+      expiresAt: _clock().add(config.peakObservationTtl),
     );
   }
 
@@ -187,7 +171,11 @@ class Orchestrator {
   /// [reps] 是训练页屏幕上的次数（SDK 确认过的），以它为准告诉教练做了几次。
   void endSet({bool clean = false, int? reps}) {
     if (!machine.tryGo(TrainingState.setEnd)) return;
-    if (reps != null) repCount = reps;
+    if (reps != null) {
+      repCount = reps;
+      // 屏幕上的次数是 SDK 确认过的。报过数但没被确认的那一次，用时和错误不属于这一组。
+      stats.trimAfter(reps);
+    }
     bridge.sendObservation(
       builder.setEnd(
         setIndex: setIndex,

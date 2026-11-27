@@ -7,6 +7,7 @@ import 'package:flutter_lina/voice/realtime/leak_detector.dart';
 import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
+import 'package:flutter_lina/voice/realtime/voice_slot.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class FakeTransport implements RealtimeTransport {
@@ -167,12 +168,28 @@ void main() {
     expect(transport.count('conversation.item.create'), 1);
   });
 
-  test('new observation cancels the current response first', () {
+  test('what he says to her cancels the current response first', () {
     bridge.sendObservation('a', respond: true);
-    bridge.sendObservation('b', respond: true);
+    bridge.sendObservation(
+      'b',
+      respond: true,
+      priority: ObservationPriority.high,
+    );
     expect(transport.count('response.cancel'), 1);
     expect(transport.count('response.create'), 2);
     expect(sink.flushed, 1);
+  });
+
+  test('a plain rep while she is speaking is only added as context', () {
+    bridge.sendObservation('手肘放低一点', respond: true);
+    bridge.sendObservation('第8次', respond: true);
+    expect(transport.count('response.cancel'), 0, reason: '不切断她正在说的话');
+    expect(transport.count('response.create'), 1);
+    final items = transport.sent
+        .where((e) => e['type'] == 'conversation.item.create')
+        .toList();
+    expect(items, hasLength(2), reason: '这一下的事实还是进了上下文');
+    expect(sink.flushed, 0);
   });
 
   test('safety speech is not interrupted by counting', () {
@@ -252,6 +269,130 @@ void main() {
     await pump();
     expect(sink.written, 1);
     expect(events.whereType<CoachAudioEnd>(), isEmpty);
+  });
+
+  group('the voice channel never wedges and never talks over itself', () {
+    test('a reply the server refuses frees the slot at once', () async {
+      bridge.sendObservation('第7次', respond: true);
+      // 服务端没有开始生成就报错（已有回复在进行 / 限流）：这一条永远不会有 response.done。
+      transport.push({
+        'type': 'error',
+        'error': {'code': 'invalid_value', 'message': 'busy'},
+      });
+      await pump();
+      final before = transport.count('response.create');
+      bridge.sendObservation('第8次', respond: true);
+      expect(
+        transport.count('response.create'),
+        before + 1,
+        reason: '槽已经放掉，下一下照常发，不用干等 8 秒',
+      );
+    });
+
+    test(
+      'an error while a reply is really being spoken keeps its slot',
+      () async {
+        bridge.sendObservation('第7次', respond: true);
+        transport.push({
+          'type': 'response.created',
+          'response': {'id': 'r1'},
+        });
+        await pump();
+        transport.push({
+          'type': 'error',
+          'error': {'message': 'Conversation has no active response.'},
+        });
+        await pump();
+        final before = transport.count('response.create');
+        bridge.sendObservation('第8次', respond: true);
+        expect(transport.count('response.create'), before, reason: '她还在说，不抢');
+      },
+    );
+
+    test(
+      'a plain rep waits while earlier speech is still playing out',
+      () async {
+        final clock = [0];
+        final t = FakeTransport();
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => t,
+          audioSink: FakeSink(),
+          nowMs: () => clock[0],
+        );
+        await b.connect(systemPrompt: 'p', tools: const []);
+        b.sendObservation('第5次', respond: true);
+        t.push({
+          'type': 'response.created',
+          'response': {'id': 'r1'},
+        });
+        // 服务端几十倍实时地发来 3 秒的音频（24kHz 16 位：每毫秒 48 字节）。
+        t.push({
+          'type': 'response.audio.delta',
+          'delta': base64Encode(Uint8List(3000 * 48)),
+        });
+        t.push({
+          'type': 'response.done',
+          'response': {'status': 'completed'},
+        });
+        await pump();
+        final before = t.count('response.create');
+        clock[0] = 1000; // 生成早结束了，手机上还有 2 秒要播
+        b.sendObservation('第6次', respond: true);
+        expect(t.count('response.create'), before, reason: '不排在她的话后面叠延迟');
+        clock[0] = 3500; // 播完了
+        b.sendObservation('第7次', respond: true);
+        expect(t.count('response.create'), before + 1);
+        await b.close();
+      },
+    );
+
+    test(
+      'a late first packet is cancelled without flushing earlier speech',
+      () async {
+        final sink5 = FakeSink();
+        final t = FakeTransport();
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => t,
+          audioSink: sink5,
+        );
+        await b.connect(systemPrompt: 'p', tools: const []);
+        b.sendObservation(
+          '第7次',
+          respond: true,
+          expiresAt: DateTime.now().subtract(const Duration(seconds: 1)),
+        );
+        t.push({'type': 'response.audio.delta', 'delta': pcm()});
+        await pump();
+        expect(t.count('response.cancel'), 1);
+        expect(sink5.flushed, 0, reason: '播放器里是上一句，不能连它一起掐断');
+        await b.close();
+      },
+    );
+
+    test(
+      'a plain rep is sent at normal priority, the whole no-cut design rests on it',
+      () async {
+        final slot = VoiceSlot();
+        // 平常的一下和他说话（high）的关系：前者不抢后者，后者抢前者。
+        slot.acquire(
+          SlotRequest(
+            id: 1,
+            priority: ObservationPriority.high,
+            createdAt: DateTime(2026),
+          ),
+        );
+        expect(
+          slot.canPreempt(
+            SlotRequest(
+              id: 2,
+              priority: ObservationPriority.normal,
+              createdAt: DateTime(2026),
+            ),
+          ),
+          isFalse,
+        );
+      },
+    );
   });
 
   group('a tool result waits for the reply that asked for it', () {

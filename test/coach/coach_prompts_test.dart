@@ -75,13 +75,30 @@ void main() {
     });
 
     test('tone is made with the voice, never written out', () {
-      expect(p, contains('绝不写括号里的动作或语气说明'));
+      expect(p, contains('括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写'));
       expect(p, contains('语速、音量、停顿、尾音'));
     });
 
-    test('she may stay quiet, and does not fill in skipped counts', () {
-      expect(p, contains('没收到[需要回应]就安静'));
-      expect(p, contains('不要把漏掉的数补报出来'));
+    test(
+      'whether to speak is her judgment, with principles and no schedule',
+      () {
+        expect(p, contains('说不说、说什么由你判断'));
+        expect(p, contains('大部分时候安静就好'));
+        expect(p, contains('别让他不知道你还在'));
+        expect(p, contains('不要把漏掉的数补出来'));
+        for (final rule in ['第 1 下', '最后 3 下', '每隔', '每第']) {
+          expect(p, isNot(contains(rule)), reason: '提示词里也不写成排好的时刻表：$rule');
+        }
+      },
+    );
+
+    test('counting and commenting are two different things', () {
+      expect(p, contains('报数是一回事，评语和提醒是另一回事'));
+    });
+
+    test('the [需要回应] marker means she must answer', () {
+      expect(p, contains('[需要回应] 是该你开口的时候'));
+      expect(p, contains('组中每一下动作的观察没有这个标记'));
     });
 
     test('no fixed praise words she would repeat', () {
@@ -126,7 +143,7 @@ void main() {
     });
 
     test('his count wins over hers when he says so', () {
-      expect(p, contains('先认，以他为准，调用 correct_rep_count'));
+      expect(p, contains('先调用 correct_rep_count，不要先开口；工具返回成功后，用一句话认下来，以他为准'));
     });
 
     test('pain: stop first, then care', () {

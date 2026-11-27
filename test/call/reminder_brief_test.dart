@@ -300,7 +300,7 @@ void main() {
         expect(p, contains('温和、沉稳、话不多'));
       }
       expect(call, contains('【你的声音】'));
-      expect(call, contains('绝不写括号里的动作或语气说明'));
+      expect(call, contains('括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写'));
       expect(chat, isNot(contains('【你的声音】')), reason: '文字聊天没有声音');
     },
   );

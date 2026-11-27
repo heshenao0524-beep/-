@@ -72,68 +72,46 @@ void main() {
       RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep);
 
   group('counting', () {
-    test(
-      'every peak reaches the coach, but she is not asked to talk every time',
-      () {
-        for (var i = 1; i <= 3; i++) {
-          o.onPerception(peak(i));
-        }
-        expect(bridge.sent, hasLength(3), reason: '每一下的事实都给她');
-        expect(bridge.sent[0].respond, isTrue, reason: '第一下开个头');
-        expect(bridge.sent[1].respond, isFalse, reason: '没问题的中间几下留白');
-        expect(bridge.sent[2].respond, isFalse);
-        expect(bridge.sent[2].text, contains('第3/12次'));
-        expect(bridge.sent[2].text, isNot(contains('[需要回应]')));
-        expect(o.repCount, 3);
-      },
-    );
-
-    test(
-      'she gets a turn after a few quiet reps, so the set is not silent',
-      () {
-        for (var i = 1; i <= 6; i++) {
-          o.onPerception(peak(i));
-        }
-        // 第 1 下开口，然后安静 3 下，第 5 下再给她一次。
-        expect(bridge.sent.map((s) => s.respond).toList(), [
-          true,
-          false,
-          false,
-          false,
-          true,
-          false,
-        ]);
-      },
-    );
-
-    test('a rep with a problem always gets a turn', () {
-      o.onPerception(peak(1));
-      o.onPerception(peak(2));
-      o.onPerception(
-        FormErrorEvent(0, errorType: '塌腕', repIndex: 3, side: 'right'),
-      );
-      o.onPerception(peak(3));
-      expect(bridge.sent.last.respond, isTrue);
-      expect(bridge.sent.last.text, contains('塌腕'));
-    });
-
-    test('the last reps always get a turn', () {
+    test('every peak hands her the facts and a turn, no schedule in code', () {
       for (var i = 1; i <= 12; i++) {
         o.onPerception(peak(i));
       }
-      final last3 = bridge.sent.skip(9).map((s) => s.respond).toList();
-      expect(last3, [true, true, true]);
-      expect(bridge.sent.last.text, contains('这是最后一次'));
-      expect(bridge.sent[10].text, contains('还剩1次'));
+      expect(bridge.sent, hasLength(12));
+      expect(
+        bridge.sent.every((s) => s.respond),
+        isTrue,
+        reason: '她要有机会开口；说不说由她自己定',
+      );
+      expect(bridge.sent[2].text, contains('第3/12次'));
+      expect(o.repCount, 12);
     });
 
-    test('a turn is a signal, not a script', () {
+    test('the turn is permission, not an order, and has no script', () {
       o.onPerception(peak(1));
       final text = bridge.sent.single.text;
-      expect(text, endsWith('[需要回应] 第1次，该你开口了'));
-      for (final script in ['先报', '不超过', '说什么你判断']) {
+      expect(text, endsWith('这一下说不说由你定。不说就什么都不输出'));
+      expect(text, isNot(contains('[需要回应]')), reason: '那个标记留给“该你开口了”的时刻');
+      for (final script in ['先报', '不超过', '说什么你判断', '该你开口']) {
         expect(text, isNot(contains(script)), reason: script);
       }
+    });
+
+    test('she is told how many are left, and which is the last', () {
+      for (var i = 1; i <= 12; i++) {
+        o.onPerception(peak(i));
+      }
+      expect(bridge.sent[9].text, contains('还剩2次'));
+      expect(bridge.sent[10].text, contains('还剩1次'));
+      expect(bridge.sent.last.text, contains('这是最后一次'));
+    });
+
+    test('a form error rides along with its rep', () {
+      o.onPerception(peak(1));
+      o.onPerception(
+        FormErrorEvent(0, errorType: '塌腕', repIndex: 2, side: 'right'),
+      );
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.text, contains('塌腕'));
     });
 
     test(
@@ -178,7 +156,7 @@ void main() {
         const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'),
       );
       o.onPerception(peak(1));
-      expect(bridge.sent.single.text, contains('本次：塌腕（右手）'));
+      expect(bridge.sent.single.text, contains('本次：塌腕，右手'));
     });
 
     test('error after the peak is carried into the next observation', () {
@@ -352,7 +330,7 @@ void main() {
     bridge.sent.clear();
     o.endSet();
     final text = bridge.sent.single.text;
-    expect(text, contains('塌腕1次（第2次）'));
+    expect(text, contains('塌腕1次，第2次'));
     expect(text, contains('第1次1.1、第2次1.2、第3次1.3、第4次1.5'));
   });
 
@@ -406,32 +384,87 @@ void main() {
     expect(bridge.sent.single.text, contains('完成4次'));
   });
 
-  test(
-    'while she is correcting him, the next plain reps do not cut her off',
-    () {
-      // 目标 12：第 10、11、12 下本来都要开口。第 10 下有错误，她正在讲，
-      // 第 11 下的开口请求会把她切掉。
-      final times = <DateTime>[now];
-      final o2 = Orchestrator(
-        bridge: bridge,
-        machine: machine,
-        clock: () => times.last,
-      )..startSet(targetReps: 12);
-      for (var i = 1; i <= 9; i++) {
-        o2.onPerception(peak(i));
-      }
-      bridge.sent.clear();
-      o2.onPerception(
-        FormErrorEvent(0, errorType: '塌腕', repIndex: 10, side: 'right'),
+  group('the confirmed rep gives the time, numbers never repeat', () {
+    test('an end event corrects the time of an announced rep, no new turn', () {
+      // 第一次翻转被 SDK 拒绝（0.8 秒），后来认下的那次是 2.5 秒。
+      o.onPerception(
+        RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1, concentricMs: 800),
       );
-      o2.onPerception(peak(10));
-      expect(bridge.sent.last.respond, isTrue, reason: '有错误，开口');
-      times.add(now.add(const Duration(seconds: 2))); // 她还在讲
-      o2.onPerception(peak(11));
-      expect(bridge.sent.last.respond, isFalse, reason: '不打断她');
-      times.add(now.add(const Duration(seconds: 6))); // 讲完了
-      o2.onPerception(peak(12));
-      expect(bridge.sent.last.respond, isTrue, reason: '最后一下照常');
-    },
-  );
+      expect(o.stats.concentricMsByRep[1], 800);
+      o.onPerception(
+        RepPhaseEvent(0, phase: RepPhase.end, repIndex: 1, concentricMs: 2500),
+      );
+      expect(o.stats.concentricMsByRep[1], 2500);
+      expect(bridge.sent, hasLength(1), reason: '结束事件不再报一遍');
+    });
+
+    test('the real adapter: a rejected attempt does not leak its time', () {
+      final a = SdkPerceptionAdapter(
+        effortPhase: 'PUSHING',
+        returnPhase: 'RETURNING',
+      );
+      void f(String phase, int at, int completed) {
+        for (final e in a.onFrame({
+          'row': {'valid': true, 'phase': phase},
+          'completed_reps': completed,
+          'events': <Map<String, dynamic>>[],
+        }, at)) {
+          o.onPerception(e);
+        }
+      }
+
+      f('PUSHING', 0, 0);
+      f('RETURNING', 800, 0); // 被拒绝的尝试
+      f('PUSHING', 1000, 0);
+      f('RETURNING', 3500, 0); // 被认下的一次：2.5 秒
+      f('RETURNING', 3900, 1);
+      expect(bridge.sent, hasLength(1));
+      expect(o.stats.concentricMsByRep, {1: 2500});
+    });
+
+    test('a rep number already given is not given again', () {
+      o.onPerception(peak(1));
+      o.onPerception(peak(2));
+      o.onPerception(peak(2)); // 暂停恢复后迟到的同一次
+      o.onPerception(peak(1));
+      expect(bridge.sent, hasLength(2));
+      expect(o.repCount, 2);
+      o.onPerception(peak(3));
+      expect(bridge.sent, hasLength(3));
+    });
+
+    test('after his correction the numbers go on from his count', () {
+      for (var i = 1; i <= 5; i++) {
+        o.onPerception(peak(i));
+      }
+      o.correctCount(3);
+      o.onPerception(peak(4));
+      expect(bridge.sent, hasLength(6));
+    });
+
+    test('the set end drops an announced rep the screen never confirmed', () {
+      for (var i = 1; i <= 4; i++) {
+        o.onPerception(
+          RepPhaseEvent(
+            0,
+            phase: RepPhase.peak,
+            repIndex: i,
+            concentricMs: 1000 + i * 100,
+          ),
+        );
+      }
+      // 第 4 次报过数，SDK 没确认；它的错误也不属于这一组。
+      o.onPerception(
+        FormErrorEvent(0, errorType: '塌腕', repIndex: 4, side: 'left'),
+      );
+      bridge.sent.clear();
+      o.endSet(reps: 3);
+      expect(o.stats.concentricMsByRep.keys, [1, 2, 3]);
+      expect(o.stats.errors, isEmpty);
+      final text = bridge.sent.single.text;
+      expect(text, contains('完成3次'));
+      expect(text, isNot(contains('第4次')));
+      expect(text, isNot(contains('塌腕')));
+    });
+  });
 }

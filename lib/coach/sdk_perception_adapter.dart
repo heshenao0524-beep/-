@@ -51,6 +51,23 @@ class SdkPerceptionAdapter {
   int _completed = 0;
   int _peaks = 0;
 
+  /// 已经报过的最大顶点编号（SDK 口径，即 completed_reps 口径）。暂停恢复会把
+  /// [_peaks] 对齐回基线，但报过的编号不收回：同一个编号不会再报第二次。
+  int _maxPeak = 0;
+
+  /// 最近一次“用力相 -> 回位相”翻转的发力时长。SDK 最终认哪一次不一定是第一次翻转
+  /// （被拒绝或抖动的尝试也会翻），所以确认时用最近这一次，挂在 end 事件上。
+  int? _latestFlipMs;
+
+  /// SDK 的 rep_id 和 completed_reps 不是同一套编号：rep_id 每次发出非预览事件都加一，
+  /// 包括 left_censored，completed_reps 只在 complete_* 时加。这里记下最近一次
+  /// `rep_id - completed_reps`，用来把还在进行中的那一次换算成 completed_reps 口径。
+  int _idOffset = 0;
+
+  /// 已经发出的事件：rep_id -> 对外次数（completed_reps 口径）。
+  /// 值为 null 表示这个 rep_id 没被计数（left_censored 等），它的错误不算。
+  final _numberById = <int, int?>{};
+
   /// 续做时已经做完的次数。识别器每次重建都从 0 数起，对外的次数要加上它。
   int _offset = 0;
 
@@ -89,6 +106,10 @@ class SdkPerceptionAdapter {
     _resync = false;
     _completed = 0;
     _peaks = 0;
+    _maxPeak = 0;
+    _latestFlipMs = null;
+    _idOffset = 0;
+    _numberById.clear();
     _lastPhase = null;
     _effortStartMs = null;
     _invalidSinceMs = null;
@@ -130,37 +151,60 @@ class SdkPerceptionAdapter {
       // 每一次动作最多报一个顶点，编号跟着 SDK 确认的次数走：真机上动作中途的抖动、
       // SDK 不认的半次，也会让相位来回翻，按翻转次数数会越数越多（屏幕 12 次时
       // 教练已经报到 17）。上一次还没被 SDK 确认，就不再报新的顶点。
-      if (_lastPhase == effortPhase &&
-          phase == returnPhase &&
-          _peaks <= _completed) {
-        _peaks = _completed + 1;
+      if (_lastPhase == effortPhase && phase == returnPhase) {
         final started = _effortStartMs;
-        out.add(
-          RepPhaseEvent(
-            nowMs,
-            phase: RepPhase.peak,
-            repIndex: _offset + _peaks,
-            concentricMs: started == null ? null : nowMs - started,
-          ),
-        );
+        final ms = started == null ? null : nowMs - started;
+        // 每次翻转都记下发力时长：最后被 SDK 认下的未必是第一次翻转。
+        _latestFlipMs = ms;
+        if (_peaks <= _completed) {
+          _peaks = _completed + 1;
+          // 这个编号报过了（暂停前报的、恢复后又翻了一次）就不再报。
+          if (_peaks > _maxPeak) {
+            _maxPeak = _peaks;
+            out.add(
+              RepPhaseEvent(
+                nowMs,
+                phase: RepPhase.peak,
+                repIndex: _offset + _peaks,
+                concentricMs: ms,
+              ),
+            );
+          }
+        }
       }
       _lastPhase = phase;
     }
 
     // SDK 确认完成一次动作：补一个 end。顶点没收到（相位缺失）时先补顶点。
+    // 确认的那一次的发力时长挂在 end 上：顶点是第一次翻转时报的，被拒绝的尝试
+    // 也会占用它，真正被认下的是后来的一次。一批里确认多次时，只有最后一次
+    // 对得上最近的翻转，前面的保留各自顶点上的时长。
     final completed = result['completed_reps'];
     if (completed is int && completed > _completed) {
       for (var rep = _completed + 1; rep <= completed; rep++) {
         if (_peaks < rep) {
           _peaks = rep;
-          out.add(
-            RepPhaseEvent(nowMs, phase: RepPhase.peak, repIndex: _offset + rep),
-          );
+          if (rep > _maxPeak) {
+            _maxPeak = rep;
+            out.add(
+              RepPhaseEvent(
+                nowMs,
+                phase: RepPhase.peak,
+                repIndex: _offset + rep,
+              ),
+            );
+          }
         }
         out.add(
-          RepPhaseEvent(nowMs, phase: RepPhase.end, repIndex: _offset + rep),
+          RepPhaseEvent(
+            nowMs,
+            phase: RepPhase.end,
+            repIndex: _offset + rep,
+            concentricMs: rep == completed ? _latestFlipMs : null,
+          ),
         );
       }
+      _latestFlipMs = null;
       _completed = completed;
     }
 
@@ -189,24 +233,54 @@ class SdkPerceptionAdapter {
     }
   }
 
+  static const _completeStatuses = {
+    'complete_reversal_confirmed',
+    'complete_settled_return',
+  };
+
+  /// SDK 的 rep_id 换成和顶点同一套的次数（completed_reps 口径）。
+  /// 发出过的事件查表；还在进行中的那一次（rep_id 比已发出的大）按最近的差值换算。
+  /// 返回 null：这个 rep_id 没被计数，或者换算出来不是正数。
+  int? _numberFor(int repId) {
+    final n = _numberById.containsKey(repId)
+        ? _numberById[repId]
+        : repId - _idOffset;
+    return (n == null || n < 1) ? null : n;
+  }
+
   /// 只取已经发生的规则失败。同一次动作、同一类错误只发一次。
+  ///
+  /// 次数用事件自己的 completed_reps：SDK 的 rep_id 在 left_censored 之类不计数的
+  /// 事件上也会加一，之后 rep_id 一直比 completed_reps 大一，直接用会把错误记到下一次。
   void _collectErrors(Map<String, dynamic> result, int nowMs, List out) {
     final events = result['events'];
     if (events is! List) return;
     for (final e in events) {
       if (e is! Map || e['feedback_stage'] != 'final') continue;
       final repId = e['rep_id'];
+      if (repId is! int) continue;
+      final completed = e['completed_reps'];
+      // SDK 只给 complete_* 的事件带纠错；没写 status 的按计数处理。
+      final counted =
+          e['status'] == null || _completeStatuses.contains(e['status']);
+      if (completed is int) {
+        _idOffset = repId - completed;
+        _numberById[repId] = counted ? completed : null;
+      }
       final corrections = e['completed_rep_corrections'];
-      if (repId is! int || corrections is! Map) continue;
-      if (repId <= _ignoreRepsUpTo) continue;
+      if (corrections is! Map) continue;
+      final number = completed is int
+          ? (counted ? completed : null)
+          : _numberFor(repId);
+      if (number == null || number < 1 || number <= _ignoreRepsUpTo) continue;
       for (final id in corrections.keys) {
-        final key = '$repId:${errorLabel('$id')}';
+        final key = '$number:${errorLabel('$id')}';
         if (!_reported.add(key)) continue;
         out.add(
           FormErrorEvent(
             nowMs,
             errorType: errorLabel('$id'),
-            repIndex: _offset + repId,
+            repIndex: _offset + number,
             side: _sideFromMessage('${corrections[id]}'),
           ),
         );
@@ -228,15 +302,17 @@ class SdkPerceptionAdapter {
       // 开始前的坐姿提示不是动作错误，不进纠错。
       if (code.isEmpty || code == 'setup') continue;
       final repId = e['repId'];
-      if (repId is! int || repId <= _ignoreRepsUpTo) continue;
+      if (repId is! int) continue;
+      final number = _numberFor(repId);
+      if (number == null || number <= _ignoreRepsUpTo) continue;
       final label = errorLabel(code);
       // 和动作结束的汇总去重：同一次动作同一个说法不重复发。
-      if (!_reported.add('$repId:$label')) continue;
+      if (!_reported.add('$number:$label')) continue;
       out.add(
         FormErrorEvent(
           nowMs,
           errorType: label,
-          repIndex: _offset + repId,
+          repIndex: _offset + number,
           side: _sideOf(e['side'], '${e['message'] ?? ''}'),
         ),
       );
@@ -259,7 +335,7 @@ class SdkPerceptionAdapter {
 
   /// 塌腕来自腕部模型，不走 SDK 规则；动作结束时由页面传入。
   ///
-  /// [repId] 是 SDK 的动作编号，这里换算成对外的次数。
+  /// [repId] 是 SDK 的 rep_id，这里换成和顶点同一套的次数再加上续做偏移。
   /// 左右都塌时不分侧。同一次动作只发一次；两只手都没塌返回空。
   FormErrorEvent? wristError(
     int nowMs, {
@@ -268,15 +344,16 @@ class SdkPerceptionAdapter {
     bool? right,
   }) {
     if (left != true && right != true) return null;
-    if (repId <= _ignoreRepsUpTo) return null;
-    if (!_reported.add('$repId:塌腕')) return null;
+    final number = _numberFor(repId);
+    if (number == null || number <= _ignoreRepsUpTo) return null;
+    if (!_reported.add('$number:塌腕')) return null;
     final side = (left == true && right == true)
         ? null
         : (left == true ? 'left' : 'right');
     return FormErrorEvent(
       nowMs,
       errorType: '塌腕',
-      repIndex: _offset + repId,
+      repIndex: _offset + number,
       side: side,
     );
   }

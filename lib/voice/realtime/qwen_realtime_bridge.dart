@@ -227,6 +227,14 @@ class QwenRealtimeBridge implements RealtimeBridge {
       createdAt: DateTime.now(),
       expiresAt: expiresAt,
     );
+    // 服务端发音频比实时快几十倍，上一句生成完了，手机上可能还在播。平常的回合在这时
+    // 再 create，新的话会接在旧话后面，第 5 下的话到第 7 下才播出来。只进上下文。
+    if (priority == ObservationPriority.normal && _nowMs() < _playingUntilMs) {
+      latency.start(id, 'dropped', t0: t1)
+        ..t1 = t1
+        ..expired = true;
+      return;
+    }
     if (!_slot.canPreempt(request)) {
       // 安全语音正在说，报数不打断，直接作废。
       latency.start(id, 'dropped', t0: t1)
@@ -242,6 +250,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       ..t1 = t1
       ..t2 = _nowMs();
     _firstAudioSeen = false;
+    _responseCreatedForSlot = false;
     _transcript.clear();
     _leaked = false;
     _send({
@@ -452,6 +461,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 有一条回复正在服务端生成（收到 response.created、还没收到 response.done）。
   bool _responseInProgress = false;
 
+  /// 占着槽的这条请求，服务端有没有开始生成（收到过 response.created）。
+  /// 没有的话，收到 error 就说明它被拒绝了。
+  bool _responseCreatedForSlot = false;
+
   /// 工具结果已经交给了服务端，等当前回复结束后再让教练说一句。
   bool _toolReplyPending = false;
 
@@ -469,6 +482,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       ..t1 = _nowMs()
       ..t2 = _nowMs();
     _firstAudioSeen = false;
+    _responseCreatedForSlot = false;
     _transcript.clear();
     _leaked = false;
     _send({'type': 'response.create'});
@@ -493,6 +507,14 @@ class QwenRealtimeBridge implements RealtimeBridge {
           _area,
           '服务端报错：${err is Map ? '${err['code'] ?? ''} ${err['message'] ?? ''}' : err}',
         );
+        // 刚发出去的回复被服务端拒绝了（已有回复在进行、限流、参数错）：这一条永远不会有
+        // response.done。槽不放掉，后面每一下都会以为她还在说，只能干等 8 秒。
+        // 取消之后迟到的 error 不算：那时槽已经易主或已经空了。
+        final held = _slot.active;
+        if (held != null && !_responseCreatedForSlot) {
+          _slot.release(held.id);
+          _record?.expired = true;
+        }
         // 会话配置还没生效就报错，而且带了音色：多半是这个模型不认这个音色。
         // 去掉音色再配一次，教练用默认声音也要能说话。
         if (!_sessionConfirmed && _sendVoice) {
@@ -507,6 +529,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
         linaLog(_area, '用户说完了');
       case 'response.created':
         _responseInProgress = true;
+        _responseCreatedForSlot = true;
         linaLog(_area, '开始一条回复${_slot.active == null ? '（服务端自发）' : ''}');
         _adoptServerResponse();
       case 'response.audio.delta':
@@ -551,7 +574,8 @@ class QwenRealtimeBridge implements RealtimeBridge {
     if (!_firstAudioSeen && active.isExpired(DateTime.now())) {
       linaLog(_area, '回复来得太晚，作废不播');
       _record?.expired = true;
-      cancelCurrentResponse();
+      // 这条回复自己还没写过音频，没有什么要清的；播放器里是上一句，不能连它一起掐断。
+      _send({'type': 'response.cancel'});
       _slot.release(active.id);
       return;
     }

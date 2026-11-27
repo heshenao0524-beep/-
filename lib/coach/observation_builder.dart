@@ -20,7 +20,6 @@ class ObservationBuilder {
     String? currentErrorSide,
     String? pendingError,
     String? growth,
-    bool respond = true,
   }) {
     final b = StringBuffer()
       ..writeln('[观察] 第$setIndex组 第$repIndex/$targetReps次 到顶点');
@@ -28,8 +27,8 @@ class ObservationBuilder {
       final rec = stats.errors[currentError];
       final side = currentErrorSide == null
           ? ''
-          : '（${_side(currentErrorSide)}）';
-      final reps = rec == null ? '' : '（第${_sorted(rec.reps)}次）';
+          : '，${_side(currentErrorSide)}';
+      final reps = rec == null ? '' : '，第${_sorted(rec.reps)}次';
       b.writeln(
         '本次：$currentError$side。本组$currentError第${rec?.count ?? 1}次$reps',
       );
@@ -58,11 +57,8 @@ class ObservationBuilder {
     } else if (targetReps > 0 && repIndex >= targetReps) {
       b.writeln('这是最后一次');
     }
-    if (respond) {
-      b.write('[需要回应] 第$repIndex次，该你开口了');
-    } else {
-      b.write('这一下不用开口，屏幕上有数字');
-    }
+    // 这一下说不说由她定：这里不带“需要回应”，那个标记留给“该你开口了”的时刻。
+    b.write('这一下说不说由你定。不说就什么都不输出');
     return b.toString();
   }
 
@@ -89,14 +85,14 @@ class ObservationBuilder {
     final errors = [
       for (final e in stats.errors.entries)
         if (e.value.count > 0)
-          '${e.key}${e.value.count}次（第${_sorted(e.value.reps)}次）'
+          '${e.key}${e.value.count}次，第${_sorted(e.value.reps)}次'
               '${e.value.disputed ? '，他认为没有这个问题' : ''}',
     ];
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
     final timed = stats.timedReps;
     if (timed.isNotEmpty) {
       b.writeln(
-        '每次用力阶段的用时（秒）：'
+        '每次用力阶段的用时，单位秒：'
         '${timed.map((e) => '第${e.$1}次${_sec(e.$2)}').join('、')}',
       );
     }

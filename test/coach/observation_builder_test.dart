@@ -32,17 +32,17 @@ void main() {
       currentErrorSide: 'right',
     );
     expect(text, contains('[观察] 第2组 第7/12次 到顶点'));
-    expect(text, contains('塌腕（右手）'));
-    expect(text, contains('本组塌腕第3次（第4、6、7次）'));
+    expect(text, contains('塌腕，右手'));
+    expect(text, contains('本组塌腕第3次，第4、6、7次'));
     expect(text, contains('用力阶段的用时：最先记到的3次平均1.8秒，最近记到的3次平均2.2秒'));
     expect(text, isNot(contains('慢')), reason: '只给数字，不下结论');
     expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
     expect(text, contains('还剩5次'));
-    expect(text, endsWith('[需要回应] 第7次，该你开口了'));
+    expect(text, endsWith('这一下说不说由你定。不说就什么都不输出'));
   });
 
-  test('clean rep only asks for counting', () {
+  test('a clean rep is just the facts of that rep', () {
     final text = builder.peak(
       setIndex: 1,
       repIndex: 3,
@@ -53,7 +53,7 @@ void main() {
     expect(text, isNot(contains('本次')));
     expect(text, isNot(contains('用时')));
     expect(text, isNot(contains('你最近说过')));
-    expect(text, contains('[需要回应]'));
+    expect(text, isNot(contains('[需要回应]')), reason: '说不说由她定，没有命令');
   });
 
   test('pending error from the previous rep is carried over', () {
@@ -104,10 +104,10 @@ void main() {
       final text = build();
       expect(text, contains('第2组结束，完成12次，重量20公斤'));
       expect(text, contains('目标12次'));
-      expect(text, contains('塌腕2次（第4、6次）'), reason: '按第几次排好，不按到达先后');
+      expect(text, contains('塌腕2次，第4、6次'), reason: '按第几次排好，不按到达先后');
       expect(
         text,
-        contains('每次用力阶段的用时（秒）：第1次1.2、第2次1.3、第3次1.2、第4次1.6、第5次1.8、第6次2.1'),
+        contains('每次用力阶段的用时，单位秒：第1次1.2、第2次1.3、第3次1.2、第4次1.6、第5次1.8、第6次2.1'),
       );
     });
 
@@ -116,7 +116,7 @@ void main() {
         ..addError('塌腕', 4)
         ..dispute('塌腕');
       final text = builder.setEnd(setIndex: 1, reps: 10, stats: s);
-      expect(text, contains('塌腕1次（第4次），他认为没有这个问题'));
+      expect(text, contains('塌腕1次，第4次，他认为没有这个问题'));
     });
 
     test('where the page goes next is a fact, not praise or an order', () {
