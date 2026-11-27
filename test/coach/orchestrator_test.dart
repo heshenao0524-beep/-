@@ -72,15 +72,68 @@ void main() {
       RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep);
 
   group('counting', () {
-    test('every peak triggers a respond observation with the system count', () {
-      for (var i = 1; i <= 3; i++) {
+    test(
+      'every peak reaches the coach, but she is not asked to talk every time',
+      () {
+        for (var i = 1; i <= 3; i++) {
+          o.onPerception(peak(i));
+        }
+        expect(bridge.sent, hasLength(3), reason: '每一下的事实都给她');
+        expect(bridge.sent[0].respond, isTrue, reason: '第一下开个头');
+        expect(bridge.sent[1].respond, isFalse, reason: '没问题的中间几下留白');
+        expect(bridge.sent[2].respond, isFalse);
+        expect(bridge.sent[2].text, contains('第3/12次'));
+        expect(bridge.sent[2].text, isNot(contains('[需要回应]')));
+        expect(o.repCount, 3);
+      },
+    );
+
+    test(
+      'she gets a turn after a few quiet reps, so the set is not silent',
+      () {
+        for (var i = 1; i <= 6; i++) {
+          o.onPerception(peak(i));
+        }
+        // 第 1 下开口，然后安静 3 下，第 5 下再给她一次。
+        expect(bridge.sent.map((s) => s.respond).toList(), [
+          true,
+          false,
+          false,
+          false,
+          true,
+          false,
+        ]);
+      },
+    );
+
+    test('a rep with a problem always gets a turn', () {
+      o.onPerception(peak(1));
+      o.onPerception(peak(2));
+      o.onPerception(
+        FormErrorEvent(0, errorType: '塌腕', repIndex: 3, side: 'right'),
+      );
+      o.onPerception(peak(3));
+      expect(bridge.sent.last.respond, isTrue);
+      expect(bridge.sent.last.text, contains('塌腕'));
+    });
+
+    test('the last reps always get a turn', () {
+      for (var i = 1; i <= 12; i++) {
         o.onPerception(peak(i));
       }
-      expect(bridge.sent, hasLength(3));
-      expect(bridge.sent.every((s) => s.respond), isTrue);
-      expect(bridge.sent[2].text, contains('第3/12次'));
-      expect(bridge.sent[2].text, contains('先报“3”'));
-      expect(o.repCount, 3);
+      final last3 = bridge.sent.skip(9).map((s) => s.respond).toList();
+      expect(last3, [true, true, true]);
+      expect(bridge.sent.last.text, contains('这是最后一次'));
+      expect(bridge.sent[10].text, contains('还剩1次'));
+    });
+
+    test('a turn is a signal, not a script', () {
+      o.onPerception(peak(1));
+      final text = bridge.sent.single.text;
+      expect(text, endsWith('[需要回应] 第1次，该你开口了'));
+      for (final script in ['先报', '不超过', '说什么你判断']) {
+        expect(text, isNot(contains(script)), reason: script);
+      }
     });
 
     test(
@@ -89,7 +142,7 @@ void main() {
         o.onPerception(peak(1));
         final s = bridge.sent.single;
         expect(s.expiresAt, now.add(const Duration(milliseconds: 1500)));
-        expect(s.maxTokens, 24);
+        expect(s.maxTokens, 40, reason: '纠错加一句提醒要放得下，不再是 12 字的电报体');
       },
     );
 
@@ -99,7 +152,7 @@ void main() {
         machine: machine,
         config: const CoachConfig(
           peakObservationTtl: Duration(milliseconds: 800),
-          maxSetReplyChars: 8,
+          maxSetReplyTokens: 16,
         ),
         clock: () => now,
       )..startSet(targetReps: 10);

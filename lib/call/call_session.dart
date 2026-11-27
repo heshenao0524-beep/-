@@ -24,12 +24,9 @@ import 'reminder_brief.dart';
 /// 她只说了“幕清，是我，Lina。”就停了，部位、时长、几点开始都没说。
 String reminderOpening(ReminderBrief? brief) {
   final facts = brief == null ? '' : '\n${brief.facts()}';
-  return '[观察] 电话接通了，这是训练前的提醒来电$facts\n'
-      '[需要回应] 这一段要一次说完，不要只打个招呼就停：按现在的时段问好、叫他名字'
-      '（名字和问候连成一句一口气说，不要一字一顿，名字后面不要停）、'
-      '说是 Lina 打来提醒今天的训练；再说今天练什么部位、大约多久、几点开始、还有多久；'
-      '最后说一句别忘了。用口语说时间，不要念数字格式。说完再停下来等他。'
-      '这一轮只说话，不要调用任何工具：他还没开口，没有要改的东西。';
+  return '[观察] 电话接通了，这是训练前的提醒来电，他刚接起来还没开口$facts\n'
+      '[需要回应] 该你开口了。这一轮把提醒一次说完：上面的安排要让他知道，说完停下来等他；'
+      '这一轮只说话，不调用工具';
 }
 
 /// 创建桥接层的函数，测试可替换。
@@ -144,7 +141,7 @@ class CallSession {
     bridge.sendObservation(
       mode == CallMode.reminder
           ? reminderOpening(reminderBrief)
-          : '[观察] 电话接通了，是他主动打来的\n[需要回应] 简短问好，然后等他说想聊什么',
+          : '[观察] 电话接通了，是他主动打来的，还不知道他想聊什么\n[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       // 提醒来电要说部位、时长、几点、还有多久，80 个 token 会被截断。

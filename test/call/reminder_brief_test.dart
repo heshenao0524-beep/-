@@ -247,9 +247,45 @@ void main() {
       profile: const UserProfile(),
       memory: const MemorySnapshot(),
     );
-    expect(p, contains('工具返回成功才算改好'));
+    expect(p, contains('工具返回成功就是已经改好了'));
     expect(p, contains('不要说改好了'));
   });
+
+  test('on the phone, success means noted, applied after hanging up', () {
+    final p = buildCallPrompt(
+      profile: const UserProfile(),
+      memory: const MemorySnapshot(),
+      reminder: false,
+    );
+    expect(p, contains('挂断后才写入'));
+    expect(p, contains('不要说已经改好了'));
+    // 带引号的现成句子模型会照着念，不再给。
+    for (final line in ['我记下了，挂电话后就改好', '这个我现在改不了，你可以在计划页自己调']) {
+      expect(p, isNot(contains(line)), reason: line);
+    }
+  });
+
+  test(
+    'every entry speaks as the same Lina, and the call knows it is voice',
+    () {
+      final call = buildCallPrompt(
+        profile: const UserProfile(),
+        memory: const MemorySnapshot(),
+        reminder: false,
+      );
+      final chat = buildChatPrompt(
+        profile: const UserProfile(),
+        memory: const MemorySnapshot(),
+      );
+      for (final p in [call, chat]) {
+        expect(p, contains('【你是谁】'));
+        expect(p, contains('温和、沉稳、话不多'));
+      }
+      expect(call, contains('【你的声音】'));
+      expect(call, contains('绝不写括号里的动作或语气说明'));
+      expect(chat, isNot(contains('【你的声音】')), reason: '文字聊天没有声音');
+    },
+  );
 
   test('a call he makes himself has no reminder flow', () {
     final p = buildCallPrompt(

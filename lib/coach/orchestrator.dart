@@ -69,6 +69,7 @@ class Orchestrator {
     this.targetReps = targetReps;
     this.weightKg = weightKg ?? this.weightKg;
     repCount = 0;
+    _silentReps = 0;
     if (!continuing) stats = _newStats();
     _currentError = _currentErrorSide = _pendingError = null;
   }
@@ -125,8 +126,25 @@ class Orchestrator {
     }
   }
 
+  /// 上次给她开口机会之后，过了几次动作。
+  int _silentReps = 0;
+
+  /// 这一次要不要让她开口。真人教练不是每一下都说话：有问题、快做完、或者
+  /// 已经安静了好几下，才开口。其余时候只把事实给她，屏幕上有数字。
+  bool _peakNeedsVoice(RepPhaseEvent e) {
+    if (_currentError != null || _pendingError != null) return true;
+    if (e.repIndex == 1) return true;
+    if (targetReps > 0 && targetReps - e.repIndex < config.finalReps) {
+      return true;
+    }
+    return _silentReps >= config.maxSilentReps;
+  }
+
   void _announcePeak(RepPhaseEvent e) {
+    final speak = _peakNeedsVoice(e);
+    _silentReps = speak ? 0 : _silentReps + 1;
     final text = builder.peak(
+      respond: speak,
       setIndex: setIndex,
       repIndex: e.repIndex,
       targetReps: targetReps,
@@ -135,17 +153,15 @@ class Orchestrator {
       currentError: _currentError,
       currentErrorSide: _currentErrorSide,
       pendingError: _pendingError,
-      maxChars: config.maxSetReplyChars,
       growth: growth,
     );
     _currentError = _currentErrorSide = _pendingError = null;
     bridge.sendObservation(
       text,
-      respond: true,
+      respond: speak,
       priority: ObservationPriority.normal,
-      // 汉字约 1 到 2 个 token，留余量。
-      maxOutputTokens: config.maxSetReplyChars * 2,
-      expiresAt: _clock().add(config.peakObservationTtl),
+      maxOutputTokens: speak ? config.maxSetReplyTokens : null,
+      expiresAt: speak ? _clock().add(config.peakObservationTtl) : null,
     );
   }
 

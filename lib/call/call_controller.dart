@@ -237,7 +237,7 @@ class CallController {
     _setPhase(CallPhase.ending);
     _endAfterSpeech = true;
     bridge.sendObservation(
-      '[观察] ${_reasonText(reason)}\n[需要回应] 说一句简短的结束语，然后结束通话',
+      '[观察] ${_reasonText(reason)}，这通电话要结束了\n[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 60,

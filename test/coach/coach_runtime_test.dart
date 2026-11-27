@@ -206,7 +206,7 @@ void main() {
       final obs = bridge.observations.single;
       expect(obs.text, contains('网络断了一下'));
       expect(obs.text, contains('不要补说'));
-      expect(obs.text, contains('不要解释断线'));
+      expect(obs.text, contains('不用解释断线'));
       await rt.dispose();
     },
   );

@@ -33,6 +33,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     this.serverVad = false,
     this.halfDuplex = halfDuplexDefault,
     this.echoTail = const Duration(milliseconds: 400),
+    this.voice = coachVoiceDefault,
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
@@ -41,6 +42,15 @@ class QwenRealtimeBridge implements RealtimeBridge {
        _nowMs = nowMs ?? _defaultClock();
 
   final TransportFactory transportFactory;
+
+  /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色。
+  ///
+  /// 训练、电话共用同一个，保证是同一个人的声音。构建时用
+  /// `--dart-define=LINA_COACH_VOICE=<音色名>` 指定，方便真机对比；音色名要以
+  /// 千问实时模型文档里列出的为准，写错服务端会拒绝会话配置。
+  final String voice;
+
+  static const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
 
   /// 是否让服务端检测“用户说完了”并自动回复。
   /// - false（训练页）：开口时机由编排器显式触发，服务端不自动回复。
@@ -149,6 +159,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   Map<String, Object?> _sessionConfig() => {
     'modalities': ['audio', 'text'],
+    if (voice.isNotEmpty) 'voice': voice,
     'instructions': _prompt,
     // 训练页关闭服务端 VAD：开口时机由编排器显式触发。电话打开，自然对话。
     'turn_detection': serverVad

@@ -38,7 +38,8 @@ void main() {
     expect(text, isNot(contains('慢')), reason: '只给数字，不下结论');
     expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
-    expect(text, endsWith('[需要回应] 先报“7”，后面说不说、说什么你判断，不超过12个字'));
+    expect(text, contains('还剩5次'));
+    expect(text, endsWith('[需要回应] 第7次，该你开口了'));
   });
 
   test('clean rep only asks for counting', () {

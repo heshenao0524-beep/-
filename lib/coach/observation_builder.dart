@@ -19,8 +19,8 @@ class ObservationBuilder {
     String? currentError,
     String? currentErrorSide,
     String? pendingError,
-    int maxChars = 12,
     String? growth,
+    bool respond = true,
   }) {
     final b = StringBuffer()
       ..writeln('[观察] 第$setIndex组 第$repIndex/$targetReps次 到顶点');
@@ -53,7 +53,16 @@ class ObservationBuilder {
         (currentError != null || pendingError != null || repIndex == 1)) {
       b.writeln('他这个动作以前的经历：$growth');
     }
-    b.write('[需要回应] 先报“$repIndex”，后面说不说、说什么你判断，不超过$maxChars个字');
+    if (targetReps > 0 && repIndex < targetReps) {
+      b.writeln('还剩${targetReps - repIndex}次');
+    } else if (targetReps > 0 && repIndex >= targetReps) {
+      b.writeln('这是最后一次');
+    }
+    if (respond) {
+      b.write('[需要回应] 第$repIndex次，该你开口了');
+    } else {
+      b.write('这一下不用开口，屏幕上有数字');
+    }
     return b.toString();
   }
 

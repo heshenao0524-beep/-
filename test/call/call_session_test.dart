@@ -146,7 +146,7 @@ void main() {
     expect(s.controller.phase, CallPhase.active);
     expect(bridge.observations.single.respond, isTrue);
     expect(bridge.observations.single.text, contains('他主动打来的'));
-    expect(bridge.observations.single.text, contains('等他说想聊什么'));
+    expect(bridge.observations.single.text, contains('还不知道他想聊什么'));
     await s.dispose();
   });
 
@@ -183,8 +183,10 @@ void main() {
     final s = await start(CallMode.reminder, trainingTime: '19:00');
     expect(bridge.observations.single.text, contains('提醒来电'));
     expect(bridge.observations.single.text, contains('一次说完'));
-    expect(bridge.observations.single.text, contains('别忘了'));
+    expect(bridge.observations.single.text, contains('要让他知道'));
     expect(bridge.observations.single.text, contains('停下来等他'));
+    // 只给事实和要做到的事，不再规定一步步怎么说。
+    expect(bridge.observations.single.text, isNot(contains('叫他名字')));
     expect(bridge.prompt, contains('19:00'));
     expect(bridge.prompt, contains('提醒来电'));
     await s.dispose();

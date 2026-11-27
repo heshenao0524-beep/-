@@ -49,7 +49,7 @@ void main() {
     final counts = bridge.sent.where((s) => s.text.contains('到顶点')).toList();
     expect(counts, hasLength(3));
     for (var i = 0; i < 3; i++) {
-      expect(counts[i].text, contains('先报“${i + 1}”'));
+      expect(counts[i].text, contains('第${i + 1}/3次'));
     }
     expect(bridge.sent.last.text, contains('一句收尾'));
     expect(machine.state, TrainingState.setEnd);

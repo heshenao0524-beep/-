@@ -64,4 +64,51 @@ void main() {
       expect(p, contains('什么时候提、提哪件你自己判断'));
     },
   );
+
+  group('she is a coach who talks like one', () {
+    final p = buildTrainingPrompt(const TrainingPromptInput());
+
+    test('the prompt says who she is, how she sounds, and when she speaks', () {
+      expect(p, contains('【你是谁】'));
+      expect(p, contains('【你的声音】'));
+      expect(p, contains('【什么时候开口】'));
+    });
+
+    test('tone is made with the voice, never written out', () {
+      expect(p, contains('绝不写括号里的动作或语气说明'));
+      expect(p, contains('语速、音量、停顿、尾音'));
+    });
+
+    test('she may stay quiet, and does not fill in skipped counts', () {
+      expect(p, contains('组中只在收到[需要回应]时开口'));
+      expect(p, contains('不要把漏掉的数补报出来'));
+    });
+
+    test('no fixed praise words she would repeat', () {
+      expect(p, contains('不说“太棒了”“漂亮”“节奏很好”这类空话'));
+    });
+
+    test('speaking needs grounds: what was observed, said or recorded', () {
+      expect(p, contains('有依据才开口'));
+      expect(p, contains('记录里没有的进步，不要编'));
+    });
+
+    test('there is no hard twelve-character cap any more', () {
+      expect(p, isNot(contains('不超过 12 个字')));
+    });
+
+    test('every action that needs a tool is named with its tool', () {
+      for (final tool in [
+        'start_set',
+        'pause_training',
+        'resume_training',
+        'end_set',
+        'correct_rep_count',
+        'set_rest_time',
+        'finish_training',
+      ]) {
+        expect(p, contains(tool), reason: tool);
+      }
+    });
+  });
 }

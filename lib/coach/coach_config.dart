@@ -3,6 +3,9 @@ class CoachConfig {
   const CoachConfig({
     this.peakObservationTtl = const Duration(milliseconds: 1500),
     this.maxSetReplyChars = 12,
+    this.maxSetReplyTokens = 40,
+    this.maxSilentReps = 3,
+    this.finalReps = 3,
     this.personLostAfter = const Duration(seconds: 5),
     this.personLostReminderGap = const Duration(seconds: 10),
     this.idleInSetAfter = const Duration(seconds: 8),
@@ -15,8 +18,19 @@ class CoachConfig {
   /// 顶点观察超过这个时间还没开口就作废。
   final Duration peakObservationTtl;
 
-  /// 组中回应的汉字上限，换算成 max_output_tokens 时由桥接层处理。
+  /// 组中回应一般多长（汉字）。只是写进提示词的风格要求，不是硬上限。
   final int maxSetReplyChars;
+
+  /// 组中一次回应最多生成多少 token：只防止她在组中长篇大论，正常的纠错加一句提醒
+  /// 要放得下。原来按 12 字 × 2 = 24 算，句子只能写成电报体。
+  final int maxSetReplyTokens;
+
+  /// 留白：没有错误、不在最后几次时，最多连着这么多次不让她开口，
+  /// 之后给她一次开口的机会（报个数也行），免得整组一声不吭。
+  final int maxSilentReps;
+
+  /// 最后这么多次每次都给她开口的机会：真人教练在最后几次会跟上。
+  final int finalReps;
 
   final Duration personLostAfter;
   final Duration personLostReminderGap;

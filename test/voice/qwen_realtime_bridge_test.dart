@@ -64,6 +64,26 @@ void main() {
     );
   });
 
+  test(
+    'no voice is sent unless one is chosen, so the server default stays',
+    () {
+      final session = transport.sent.first['session'] as Map;
+      expect(session.containsKey('voice'), isFalse);
+    },
+  );
+
+  test('a chosen voice goes into the session config', () async {
+    final t = FakeTransport();
+    final b = QwenRealtimeBridge(
+      transportFactory: () async => t,
+      audioSink: FakeSink(),
+      voice: 'Cherry',
+    );
+    await b.connect(systemPrompt: 'p', tools: const []);
+    expect((t.sent.first['session'] as Map)['voice'], 'Cherry');
+    await b.close();
+  });
+
   test('connect sends session.update with tools and VAD off', () {
     final update = transport.sent.first;
     expect(update['type'], 'session.update');

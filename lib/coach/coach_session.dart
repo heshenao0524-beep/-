@@ -152,7 +152,7 @@ class CoachSession {
     if (machine.state != TrainingState.review) return;
     bridge.sendObservation(
       '[观察] 休息还剩约$secondsLeft秒，接下来是$next\n'
-      '[需要回应] 一句话提醒他准备好，口语，不要报倒计时数字，不要说“系统”',
+      '[需要回应] 休息快结束了，该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
@@ -167,8 +167,8 @@ class CoachSession {
     if (s == TrainingState.opening) _seenWhileOpening = true;
     if (s != TrainingState.ready) return;
     bridge.sendObservation(
-      '[观察] 镜头里看到他了，位置可以，还没开始\n'
-      '[需要回应] 一句话：看到他了，准备好就跟你说（或点开始），你喊开始',
+      '[观察] 镜头里看到他了，位置可以，这一组还没开始，等他说准备好或点开始\n'
+      '[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
@@ -181,9 +181,9 @@ class CoachSession {
     bridge.sendObservation(
       away
           ? '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
-                '[需要回应] 一句话招呼他回到镜头前，不着急'
+                '[需要回应] 该你开口了'
           : '[观察] 他回到镜头前了，从第${orchestrator.repCount + 1}次接着数\n'
-                '[需要回应] 简短接上，让他接着做',
+                '[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
@@ -197,7 +197,7 @@ class CoachSession {
     machine.tryGo(TrainingState.ready);
     bridge.sendObservation(
       '[观察] 这一组只做了$reps次就停了，不算一组，页面回到准备状态，不进复盘页\n'
-      '[需要回应] 一句话，让他准备好再开始',
+      '[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 50,
@@ -240,8 +240,8 @@ class CoachSession {
     };
     bridge.sendObservation(
       '[观察] $where，他对你说：“$t”\n'
-      '[需要回应] 像真人教练一样先回应他说的话。组中就一两句、简短；他要你做什么（暂停、换器械、'
-      '少说点、他数对了）就照做；要靠工具才办得到的（暂停、改次数、加休息、结束），先调用工具，再回他。',
+      '[需要回应] 他在跟你说话。要靠工具才办得到的事（开始、暂停、继续、结束这一组、改次数、'
+      '加休息、结束训练），先调用工具再回他',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: s == TrainingState.inSet ? 60 : 120,
