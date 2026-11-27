@@ -570,12 +570,35 @@ void main() {
       expect(await memory.entries(), isEmpty);
     });
 
-    test('saying it hurts is noted as a body status and reported', () async {
+    test('saying it hurts is reported, but the words are not stored as they are', () async {
       make(CallMode.userInitiated).markConnected();
       bridge.emit(const UserTranscript('我膝盖有点疼'));
       await flush();
       expect(safety, ['我膝盖有点疼']);
-      expect((await memory.snapshot()).bodyStatus, isNotEmpty);
+      expect(
+        (await memory.snapshot()).bodyStatus,
+        isEmpty,
+        reason: '关键词命中只提示，记什么由模型决定',
+      );
+    });
+
+    test('what is remembered is what the model chose to save', () async {
+      make(CallMode.userInitiated).markConnected();
+      bridge.emit(const UserTranscript('我膝盖有点疼，今天还练吗'));
+      bridge.emit(
+        ToolCallEvent(tool('save_body_status', {'text': '右膝下楼梯会疼'})),
+      );
+      await flush();
+      final status = (await memory.snapshot()).bodyStatus;
+      expect(status, hasLength(1));
+      expect(status.single, startsWith('右膝下楼梯会疼'));
+    });
+
+    test('a sentence that only mentions pain in passing is not stored', () async {
+      make(CallMode.userInitiated).markConnected();
+      bridge.emit(const UserTranscript('没有，疼的时候我会告诉你'));
+      await flush();
+      expect((await memory.snapshot()).bodyStatus, isEmpty);
     });
 
     test('"it does not hurt" is not noted', () async {

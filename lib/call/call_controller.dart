@@ -121,10 +121,9 @@ class CallController {
       case UserTranscript():
         _userSpoke = true;
         _armSilence();
-        if (SafetyKeywords.triggered(e.text)) {
-          onSafety?.call(e.text);
-          unawaited(memory.addBodyStatus(e.text, source: MemorySource.call));
-        }
+        // 只提示用户先停下休息。记什么由模型通过 save_body_status 决定：
+        // 关键词命中不能把整句原话直接写进记忆（误命中也会写，还会和模型的记录重复）。
+        if (SafetyKeywords.triggered(e.text)) onSafety?.call(e.text);
       case CoachAudioStart():
         _coachSpeaking = true;
         _silence?.cancel(); // 教练在说话：不计用户静默
