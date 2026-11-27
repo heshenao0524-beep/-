@@ -615,6 +615,210 @@ void main() {
     });
   });
 
+  group('a one-word complaint is still heard', () {
+    test('a word of about 300 ms is committed, not thrown away', () async {
+      var clock = 0;
+      final t = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: FakeSink(),
+        nowMs: () => clock,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      // 「疼」：三片 100ms 的响声，之后安静。
+      for (var i = 0; i < 3; i++) {
+        b.pushMicAudio(tone(3000));
+        clock += 100;
+      }
+      for (var i = 0; i < 8; i++) {
+        b.pushMicAudio(tone(0));
+        clock += 100;
+      }
+      expect(t.count('input_audio_buffer.commit'), 1);
+      expect(t.count('input_audio_buffer.clear'), 0);
+      await b.close();
+    });
+
+    test('the duration does not depend on how long each chunk is', () async {
+      // 真机上每片可能不是 100ms。20ms 一片，十五片响声（300ms）也要算一句。
+      var clock = 0;
+      final t = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: FakeSink(),
+        nowMs: () => clock,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      Uint8List small(int level) {
+        final d = ByteData(640); // 20ms
+        for (var i = 0; i < 320; i++) {
+          d.setInt16(i * 2, i.isEven ? level : -level, Endian.little);
+        }
+        return d.buffer.asUint8List();
+      }
+
+      for (var i = 0; i < 15; i++) {
+        b.pushMicAudio(small(3000));
+        clock += 20;
+      }
+      for (var i = 0; i < 40; i++) {
+        b.pushMicAudio(small(0));
+        clock += 20;
+      }
+      expect(t.count('input_audio_buffer.commit'), 1);
+      await b.close();
+    });
+  });
+
+  group('reconnecting', () {
+    test('a reply left hanging by the old connection no longer blocks new ones', () async {
+      final transports = [FakeTransport(), FakeTransport()];
+      var n = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => transports[n++],
+        audioSink: FakeSink(),
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      // 安全回复说到一半断线，永远等不到 response.done。
+      b.sendObservation(
+        '疼',
+        respond: true,
+        priority: ObservationPriority.safety,
+      );
+      expect(transports[0].count('response.create'), 1);
+
+      await b.rollover('p2');
+      // 重连后的衔接和报数都要能开口。
+      b.sendObservation(
+        '刚才网络断了一下',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transports[1].count('response.create'), 1);
+      // 衔接说完以后，报数也能开口。
+      transports[1].push({
+        'type': 'response.done',
+        'response': {'status': 'completed'},
+      });
+      await pump();
+      b.sendObservation('七', respond: true);
+      expect(transports[1].count('response.create'), 2);
+      await b.close();
+    });
+
+    test('a late end-of-response from the old connection is ignored', () async {
+      final transports = [FakeTransport(), FakeTransport()];
+      var n = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => transports[n++],
+        audioSink: FakeSink(),
+      );
+      final ev = <BridgeEvent>[];
+      b.events.listen(ev.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.sendObservation('七', respond: true);
+      await b.rollover('p2');
+      b.sendObservation('八', respond: true, priority: ObservationPriority.high);
+
+      // 旧连接迟到的结束事件不能释放新请求的发声槽。
+      transports[0].push({
+        'type': 'response.done',
+        'response': {'status': 'completed'},
+      });
+      await pump();
+      b.sendObservation('九', respond: true, priority: ObservationPriority.high);
+      expect(
+        transports[1].count('response.cancel'),
+        1,
+        reason: '新请求还在说，同级的新请求要先取消它，而不是以为槽是空的',
+      );
+      await b.close();
+    });
+
+    test('mute survives a reconnect', () async {
+      final transports = [FakeTransport(), FakeTransport()];
+      var n = 0;
+      final sink3 = FakeSink();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => transports[n++],
+        audioSink: sink3,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.outputMuted = true;
+      await b.rollover('p2');
+      expect(b.outputMuted, isTrue);
+      await b.close();
+    });
+  });
+
+  group('coach mute silences the voice, not the count', () {
+    test('a normal reply is not played but still ends normally', () async {
+      final t = FakeTransport();
+      final sink4 = FakeSink();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: sink4,
+      );
+      final ev = <BridgeEvent>[];
+      b.events.listen(ev.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.outputMuted = true;
+
+      b.sendObservation('七', respond: true);
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      t.push({
+        'type': 'response.done',
+        'response': {'status': 'completed'},
+      });
+      await pump();
+      expect(sink4.written, 0, reason: '静音时不播');
+      expect(
+        ev.whereType<CoachAudioEnd>(),
+        hasLength(1),
+        reason: '流程靠「说完」事件往下走，不能因为静音卡住',
+      );
+      await b.close();
+    });
+
+    test('a safety reply is still played while muted', () async {
+      final t = FakeTransport();
+      final sink4 = FakeSink();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: sink4,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.outputMuted = true;
+
+      b.sendObservation(
+        '疼',
+        respond: true,
+        priority: ObservationPriority.safety,
+      );
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink4.written, 1);
+      await b.close();
+    });
+
+    test('unmuting plays again', () async {
+      final t = FakeTransport();
+      final sink4 = FakeSink();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: sink4,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.outputMuted = true;
+      b.outputMuted = false;
+      b.sendObservation('七', respond: true);
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink4.written, 1);
+      await b.close();
+    });
+  });
+
   group('the server buffer never reaches its 30 second limit', () {
     Future<(QwenRealtimeBridge, FakeTransport, void Function(int))> quiet({
       bool serverVad = false,

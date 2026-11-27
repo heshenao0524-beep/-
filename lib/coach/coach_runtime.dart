@@ -289,6 +289,17 @@ class CoachRuntime {
     session.endSet(clean: clean);
   }
 
+  /// 教练静音：模型照常运行，只是不出声（计数和纠错不受影响）。
+  /// 不用改收音模式：训练页本来就不会自动回复，教练每句话都是显式请求的，
+  /// 而且状态机每次切换都会重设收音模式，会把静音覆盖掉。
+  void setCoachMuted(bool muted) {
+    final b = bridge;
+    if (b is! QwenRealtimeBridge) return;
+    b.outputMuted = muted;
+    // 静音时把还在播的那一句也停掉。
+    if (muted) unawaited(b.audioSink.flush().catchError((Object _) {}));
+  }
+
   /// 同步停掉计时器和监听，页面销毁时不用等异步清理，避免销毁后还有回调。
   void stopTimers() {
     session.stopTimers();

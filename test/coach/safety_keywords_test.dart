@@ -32,9 +32,19 @@ void main() {
     }
   });
 
-  test('punctuation and spaces are ignored', () {
+  test('spaces inside a clause are ignored', () {
     expect(SafetyKeywords.triggered('我 疼！'), isTrue);
-    expect(SafetyKeywords.triggered('不，疼'), isFalse);
+  });
+
+  test('a negation only counts inside its own clause', () {
+    // 前一句的否定不能把后一句的真实不适盖掉。
+    for (final t in ['不，疼', '别停，疼', '不行了，疼', '没事，肩膀疼', '没有，膝盖疼']) {
+      expect(SafetyKeywords.triggered(t), isTrue, reason: t);
+    }
+    // 同一句里的否定照旧有效，后一句没有不适也不触发。
+    for (final t in ['不疼，继续', '没有不舒服，再来一组', '一点都不痛。准备好了']) {
+      expect(SafetyKeywords.triggered(t), isFalse, reason: t);
+    }
   });
 
   test('a negation elsewhere does not hide a real complaint', () {

@@ -60,6 +60,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 半双工时，Lina 播完以后再等这么久才重新收音（扬声器余音、房间混响）。
   final Duration echoTail;
 
+  /// 用户按了「教练静音」：模型照常运行，只是不出声（计数和纠错不受影响）。
+  /// 安全提醒除外，仍然播放。
+  bool outputMuted = false;
+
   final AudioSink audioSink;
   final LatencyLog latency;
   final LeakDetector _leak;
@@ -101,6 +105,21 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   Future<void> _open() async {
     final transport = await transportFactory();
+    // 新连接从干净状态开始。断线时正在说的那句永远等不到 response.done，
+    // 不清掉的话发声槽一直被占着：如果那是一句安全回复，之后重连衔接、
+    // 回答用户、报数全会被当成低优先级丢掉。静音状态属于用户的选择，不在这里重置。
+    _slot.clear();
+    _transcript.clear();
+    _leaked = false;
+    _record = null;
+    _firstAudioSeen = false;
+    _speechStartMs = null;
+    _lastLoudMs = null;
+    _bufferSinceMs = null;
+    _peakLevel = 0;
+    _loudFrames = 0;
+    _heldWhileLoud.clear();
+    _audioEndTimer?.cancel();
     _transport = transport;
     linaLog(_area, '已建立连接');
     _sub = transport.messages.listen(
@@ -271,13 +290,17 @@ class QwenRealtimeBridge implements RealtimeBridge {
   static const speechLevel = 1200;
 
   /// 说话至少这么长才算一句（过滤器械碰撞这类短促的响声）。
-  static const minUtteranceMs = 400;
+  /// 一个字（比如「疼」）常常只有 300 毫秒左右，所以不能设得太高。
+  static const minUtteranceMs = 250;
 
   /// 安静这么久算说完。
   static const endSilenceMs = 600;
 
   int? _speechStartMs;
   int? _lastLoudMs;
+
+  /// 这一段说话里最大的音量，只用于校准日志。
+  int _peakLevel = 0;
 
   /// 服务端的收音缓冲超过 30 秒不提交就会报错。安静时没人说话、不会提交，
   /// 缓冲一直涨：真机上连续报错几十次。安静超过这么久就清空一次。
@@ -287,10 +310,15 @@ class QwenRealtimeBridge implements RealtimeBridge {
   void _trackUtterance(Uint8List pcm16) {
     if (serverVad) return; // 通话：服务端自己判断
     final now = _nowMs();
-    final loud = levelOf(pcm16) >= speechLevel;
+    final level = levelOf(pcm16);
+    final loud = level >= speechLevel;
     if (loud) {
-      _speechStartMs ??= now;
+      // 时间戳是这一片音频到达的时刻，也就是它的结尾。开头要往前推一片的长度，
+      // 否则说话时长会少算一片：100 毫秒一片时，300 毫秒的一个字只算 200。
+      // 16 kHz、16 位、单声道，每毫秒 32 字节。
+      _speechStartMs ??= now - pcm16.length ~/ 32;
       _lastLoudMs = now;
+      if (level > _peakLevel) _peakLevel = level;
       return;
     }
     final start = _speechStartMs;
@@ -300,11 +328,16 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _speechStartMs = null;
     _lastLoudMs = null;
     _bufferSinceMs = null; // 提交或清空后缓冲从头算
+    final peak = _peakLevel;
+    _peakLevel = 0;
+    // 只记数字用来在真机上校准阈值：时长、峰值音量、每片长度。不记音频和文字。
+    final chunkMs = pcm16.length ~/ 32;
     if (last - start < minUtteranceMs) {
+      linaLog(_area, '一声响动，不算说话（${last - start}ms，峰值 $peak，每片 ${chunkMs}ms）');
       _send({'type': 'input_audio_buffer.clear'}); // 一声响动，不是说话
       return;
     }
-    linaLog(_area, '他说了一句话（${last - start}ms），提交转写');
+    linaLog(_area, '他说了一句话（${last - start}ms，峰值 $peak，每片 ${chunkMs}ms），提交转写');
     _send({'type': 'input_audio_buffer.commit'});
   }
 
@@ -462,6 +495,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       _record?.t4 = now; // 写入播放缓冲即视为开始播放；蓝牙延迟另计。
       _events.add(CoachAudioStart(rid));
     }
+    if (outputMuted && active.priority != ObservationPriority.safety) return;
     final pcm = base64Decode(delta);
     _notePlayed(pcm.length);
     audioSink.write(pcm);
@@ -588,8 +622,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
     final old = _transport;
     final oldSub = _sub;
     _prompt = systemPrompt;
-    await _open();
+    // 先停掉旧连接的监听：旧连接迟到的 response.done 不能去释放新连接的发声槽。
     await oldSub?.cancel();
+    await _open();
     try {
       // 旧通道可能已经断了，关闭失败不能让重连被判为失败。
       await old?.close();

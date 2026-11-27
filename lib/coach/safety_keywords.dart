@@ -23,8 +23,19 @@ class SafetyKeywords {
   /// 否定词后面紧跟这些时，整体是正常表述，不是不适。
   static const _harmless = ['痛不痒', '痛快', '疼爱'];
 
+  /// 分句的断点。否定词只在自己这一句里管用：「不，疼」「别停，疼」「没事，肩膀疼」
+  /// 说的都是疼，前一句的否定不能把后一句的真实不适盖掉。
+  static final _clauseBreak = RegExp(r'[，。！？；：、,.!?;:…\n]+');
+
   static bool triggered(String text) {
-    final t = text.replaceAll(RegExp(r'\s|[，。！？,.!?]'), '');
+    for (final clause in text.split(_clauseBreak)) {
+      if (_clause(clause)) return true;
+    }
+    return false;
+  }
+
+  static bool _clause(String clause) {
+    final t = clause.replaceAll(RegExp(r'\s'), '');
     if (t.isEmpty) return false;
     for (final h in _harmless) {
       if (t.contains(h)) {

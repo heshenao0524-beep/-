@@ -21,7 +21,6 @@ import '../../memory/profile_loader.dart';
 import '../../memory/session_summary.dart';
 import '../../models/exercise.dart';
 import '../../utils/media_url.dart';
-import '../../voice/realtime/realtime_bridge.dart' show ListenMode;
 import '../counter/exercise_counter_screen.dart';
 import 'demo_page.dart';
 import 'forced_review_page.dart';
@@ -592,6 +591,8 @@ class _SessionPageState extends State<SessionPage> {
   void _attachCoach(CoachRuntime? c) {
     if (c == null) return;
     final session = c.session;
+    // 开口之前就按了静音的，连上以后也要生效。
+    c.setCoachMuted(_coachMuted);
     // 训练页真正开始一组时（他说准备好 / 点开始之后），按钮变回暂停。
     c.machine.addListener((from, to) {
       if (to == TrainingState.inSet && !_setStarted && mounted) {
@@ -843,9 +844,7 @@ class _SessionPageState extends State<SessionPage> {
   void _toggleMute() {
     setState(() => _coachMuted = !_coachMuted);
     // 静音只影响教练的声音，计数和纠错继续。
-    _coach?.bridge.setListenMode(
-      _coachMuted ? ListenMode.intentOnly : ListenMode.full,
-    );
+    _coach?.setCoachMuted(_coachMuted);
   }
 
   void _endSetByUser() {
