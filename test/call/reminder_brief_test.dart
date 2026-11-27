@@ -251,6 +251,24 @@ void main() {
     expect(p, contains('不要说改好了'));
   });
 
+  test('the chat and the call know what time it is now', () {
+    final now = DateTime(2026, 11, 27, 19, 5);
+    final chat = buildChatPrompt(
+      profile: const UserProfile(),
+      memory: const MemorySnapshot(),
+      now: now,
+    );
+    final call = buildCallPrompt(
+      profile: const UserProfile(),
+      memory: const MemorySnapshot(),
+      reminder: false,
+      now: now,
+    );
+    for (final p in [chat, call]) {
+      expect(p, contains('2026-11-27（星期五）19:05'));
+    }
+  });
+
   test('on the phone, success means noted, applied after hanging up', () {
     final p = buildCallPrompt(
       profile: const UserProfile(),

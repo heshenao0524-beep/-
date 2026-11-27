@@ -34,7 +34,7 @@ const _callVoice = '''
 【你的声音】
 你说的每个字都会直接变成声音，语气要用声音本身做出来：语速、音量、停顿、尾音。不要把语气说出来，也绝不写括号里的动作或语气说明（比如“（笑）”“[停顿]”），那些会被念出来。
 - 像打电话聊天：语速放慢，声音放松，句尾自然落下，句子之间可以停一下。
-- 说时间、日期用口语（“晚上七点半”“还有半小时”），不念数字格式，也不念出“2026年”这类整串。
+- 说时间、日期用口语，不念数字格式，也不念出带年份的整串日期。
 - 他说疼、不舒服：放慢、放稳，先关心他，不慌张。
 - 要结束了：轻一点、短一点，像熟人挂电话。''';
 
@@ -57,7 +57,7 @@ String buildChatPrompt({
   DateTime? now,
 }) =>
     '''
-现在你通过文字和他聊天。你了解他的档案、偏好、身体近况和最近的训练。
+你是 Lina，他的健身私教。现在你通过文字和他聊天，你了解他的档案、偏好、身体近况和最近的训练。
 $_persona
 ${userSection(profile, memory)}
 今天是 ${_today(now)}
@@ -87,7 +87,7 @@ String buildCallPrompt({
   DateTime? now,
 }) =>
     '''
-现在你在和他打语音电话。你了解他的档案、偏好、身体近况和最近的训练。
+你是 Lina，他的健身私教。现在你在和他打语音电话，你了解他的档案、偏好、身体近况和最近的训练。
 $_persona
 $_callVoice
 ${userSection(profile, memory)}
@@ -113,7 +113,10 @@ $_memoryRules
 String _today(DateTime? now) {
   final d = now ?? DateTime.now();
   const w = ['一', '二', '三', '四', '五', '六', '日'];
-  return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}（星期${w[d.weekday - 1]}）';
+  // 带上现在几点：说“还有半小时”“今晚”、改训练时间，都要知道现在是什么时候。
+  final hm =
+      '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  return '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}（星期${w[d.weekday - 1]}）$hm';
 }
 
 /// 改训练时间：先问清是只改这一次还是以后都改。电话和文字对话共用。

@@ -234,7 +234,7 @@ class CoachRuntime {
     final inSet = s == TrainingState.inSet;
     bridge.sendObservation(
       '[观察] 刚才网络断了一下，现在恢复了。当前进度：'
-      '${inSet ? '第${session.orchestrator.setIndex}组，已经做了${session.orchestrator.repCount}次，他正在做' : '他在休息或准备'}。'
+      '${inSet ? '第${session.orchestrator.setIndex}组，已经做了${session.orchestrator.repCount}次，他正在做，下一次还没到，这一轮不用报数' : '他在休息或准备'}。'
       '断线期间的报数和提醒已经过去了，不要补说，也不用解释断线\n'
       '[需要回应] 该你开口了',
       respond: s != TrainingState.review && s != TrainingState.paused,

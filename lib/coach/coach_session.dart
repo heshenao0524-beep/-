@@ -151,7 +151,7 @@ class CoachSession {
   void restEnding({required int secondsLeft, required String next}) {
     if (machine.state != TrainingState.review) return;
     bridge.sendObservation(
-      '[观察] 休息还剩约$secondsLeft秒，接下来是$next\n'
+      '[观察] 休息还剩不多，接下来是$next\n'
       '[需要回应] 休息快结束了，该你开口了',
       respond: true,
       priority: ObservationPriority.high,
@@ -182,7 +182,7 @@ class CoachSession {
       away
           ? '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
                 '[需要回应] 该你开口了'
-          : '[观察] 他回到镜头前了，从第${orchestrator.repCount + 1}次接着数\n'
+          : '[观察] 他回到镜头前了，这一组已经做了${orchestrator.repCount}次，下一次还没开始，这一轮不用报数\n'
                 '[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
@@ -241,7 +241,7 @@ class CoachSession {
     bridge.sendObservation(
       '[观察] $where，他对你说：“$t”\n'
       '[需要回应] 他在跟你说话。要靠工具才办得到的事（开始、暂停、继续、结束这一组、改次数、'
-      '加休息、结束训练），先调用工具再回他',
+      '加休息、想结束训练），先调用工具再回他；结束训练的第一次调用会让你先问他',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: s == TrainingState.inSet ? 60 : 120,

@@ -85,7 +85,9 @@ const trainingTools = <ToolDef>[
   ),
   ToolDef(
     name: 'finish_training',
-    description: '他明确说要结束今天的训练时调用。调用前先问他确认。',
+    description:
+        '他说想结束今天的训练（不练了、今天到这）时调用。第一次调用一定会被拒绝，让你先问他一句要不要结束；'
+        '他明确说要，再调用一次才会真的结束。',
     parameters: {
       'type': 'object',
       'properties': {

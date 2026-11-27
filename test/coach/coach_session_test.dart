@@ -569,7 +569,11 @@ void main() {
       session.personAway(true);
       expect(bridge.observations.last.text, contains('第4次之后'));
       session.personAway(false);
-      expect(bridge.observations.last.text, contains('从第5次接着数'));
+      final back = bridge.observations.last.text;
+      expect(back, contains('已经做了4次'));
+      // 不给还没做的那一次的数：她会在他还没动时就报“5”。
+      expect(back, isNot(contains('第5次')));
+      expect(back, contains('这一轮不用报数'));
     });
 
     test('away does nothing outside a set', () {
@@ -601,6 +605,8 @@ void main() {
       session.restEnding(secondsLeft: 10, next: '第2组');
       expect(told('休息还剩'), 1);
       expect(bridge.observations.last.text, contains('第2组'));
+      // 屏幕上有倒计时，她回话要一两秒，念出来的数字已经不对了。
+      expect(bridge.observations.last.text, isNot(contains('10')));
     });
 
     test(

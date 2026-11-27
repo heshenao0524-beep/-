@@ -2,8 +2,8 @@
 class CoachConfig {
   const CoachConfig({
     this.peakObservationTtl = const Duration(milliseconds: 1500),
-    this.maxSetReplyChars = 12,
     this.maxSetReplyTokens = 40,
+    this.errorReplyProtect = const Duration(seconds: 4),
     this.maxSilentReps = 3,
     this.finalReps = 3,
     this.personLostAfter = const Duration(seconds: 5),
@@ -18,8 +18,9 @@ class CoachConfig {
   /// 顶点观察超过这个时间还没开口就作废。
   final Duration peakObservationTtl;
 
-  /// 组中回应一般多长（汉字）。只是写进提示词的风格要求，不是硬上限。
-  final int maxSetReplyChars;
+  /// 她正在讲一个动作问题时，接下来这么长时间里没有问题的几下不再要求开口：
+  /// 新的开口请求会把正在说的话切掉，纠错说到一半被下一次报数打断。
+  final Duration errorReplyProtect;
 
   /// 组中一次回应最多生成多少 token：只防止她在组中长篇大论，正常的纠错加一句提醒
   /// 要放得下。原来按 12 字 × 2 = 24 算，句子只能写成电报体。

@@ -80,7 +80,7 @@ void main() {
     });
 
     test('she may stay quiet, and does not fill in skipped counts', () {
-      expect(p, contains('组中只在收到[需要回应]时开口'));
+      expect(p, contains('没收到[需要回应]就安静'));
       expect(p, contains('不要把漏掉的数补报出来'));
     });
 
@@ -109,6 +109,41 @@ void main() {
       ]) {
         expect(p, contains(tool), reason: tool);
       }
+    });
+
+    test(
+      'finish_training is described one way: call, get asked, ask, call again',
+      () {
+        expect(p, contains('第一次调用一定会被拒绝'));
+        expect(p, contains('他说要，再调用一次才真的结束'));
+        expect(p, isNot(contains('先问他，他明确说结束，再调用')));
+      },
+    );
+
+    test('what she cannot do is said plainly, no pretending', () {
+      expect(p, contains('换动作、改计划这里做不到'));
+      expect(p, contains('器械有人'));
+    });
+
+    test('his count wins over hers when he says so', () {
+      expect(p, contains('先认，以他为准，调用 correct_rep_count'));
+    });
+
+    test('pain: stop first, then care', () {
+      expect(p, contains('先让他停下，再放慢放稳地关心他'));
+    });
+
+    test('no ready-made coaching line in quotes she would copy', () {
+      expect(p, isNot(contains('手肘放低一点')));
+    });
+
+    test('the familiarity matches the records she really has', () {
+      final blank = buildTrainingPrompt(const TrainingPromptInput());
+      expect(blank, contains('你们刚开始练，还没有多少记录'));
+      final known = buildTrainingPrompt(
+        const TrainingPromptInput(growth: ['夹胸：塌腕已经改好了']),
+      );
+      expect(known, contains('你带他练过，了解他'));
     });
   });
 }

@@ -405,4 +405,33 @@ void main() {
     o.endSet(reps: 4); // 屏幕只确认了 4 次
     expect(bridge.sent.single.text, contains('完成4次'));
   });
+
+  test(
+    'while she is correcting him, the next plain reps do not cut her off',
+    () {
+      // 目标 12：第 10、11、12 下本来都要开口。第 10 下有错误，她正在讲，
+      // 第 11 下的开口请求会把她切掉。
+      final times = <DateTime>[now];
+      final o2 = Orchestrator(
+        bridge: bridge,
+        machine: machine,
+        clock: () => times.last,
+      )..startSet(targetReps: 12);
+      for (var i = 1; i <= 9; i++) {
+        o2.onPerception(peak(i));
+      }
+      bridge.sent.clear();
+      o2.onPerception(
+        FormErrorEvent(0, errorType: '塌腕', repIndex: 10, side: 'right'),
+      );
+      o2.onPerception(peak(10));
+      expect(bridge.sent.last.respond, isTrue, reason: '有错误，开口');
+      times.add(now.add(const Duration(seconds: 2))); // 她还在讲
+      o2.onPerception(peak(11));
+      expect(bridge.sent.last.respond, isFalse, reason: '不打断她');
+      times.add(now.add(const Duration(seconds: 6))); // 讲完了
+      o2.onPerception(peak(12));
+      expect(bridge.sent.last.respond, isTrue, reason: '最后一下照常');
+    },
+  );
 }

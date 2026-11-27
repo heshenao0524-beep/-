@@ -70,6 +70,7 @@ class Orchestrator {
     this.weightKg = weightKg ?? this.weightKg;
     repCount = 0;
     _silentReps = 0;
+    _correctionUntil = null;
     if (!continuing) stats = _newStats();
     _currentError = _currentErrorSide = _pendingError = null;
   }
@@ -133,6 +134,9 @@ class Orchestrator {
   /// 已经安静了好几下，才开口。其余时候只把事实给她，屏幕上有数字。
   bool _peakNeedsVoice(RepPhaseEvent e) {
     if (_currentError != null || _pendingError != null) return true;
+    // 她刚在讲一个动作问题：这几下先不要求开口，别把纠错说到一半切掉。
+    final protectUntil = _correctionUntil;
+    if (protectUntil != null && _clock().isBefore(protectUntil)) return false;
     if (e.repIndex == 1) return true;
     if (targetReps > 0 && targetReps - e.repIndex < config.finalReps) {
       return true;
@@ -140,8 +144,14 @@ class Orchestrator {
     return _silentReps >= config.maxSilentReps;
   }
 
+  /// 讲纠错期间不再打断她的截止时间。
+  DateTime? _correctionUntil;
+
   void _announcePeak(RepPhaseEvent e) {
     final speak = _peakNeedsVoice(e);
+    if (speak && (_currentError != null || _pendingError != null)) {
+      _correctionUntil = _clock().add(config.errorReplyProtect);
+    }
     _silentReps = speak ? 0 : _silentReps + 1;
     final text = builder.peak(
       respond: speak,
