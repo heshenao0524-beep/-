@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
+import 'package:flutter_lina/coach/rep_counter_offset.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/voice/realtime/audio_sink.dart';
 import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
@@ -236,6 +237,69 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 1200));
 
       expect(bridge.observations.single.respond, isFalse);
+      await rt.dispose();
+    },
+  );
+
+  test(
+    'a corrected count: the screen and the coach keep saying the same number',
+    () async {
+      final bridge = FakeBridge();
+      final rt = (await CoachRuntime.start(
+        action: _action,
+        prompt: const TrainingPromptInput(exerciseName: '推胸'),
+        facts: _facts,
+        link: ValueNotifier(CoachLink.idle),
+        bridgeOverride: bridge,
+        mic: NoMic(),
+      ))!;
+      rt.onSetStarted(12);
+      bridge.observations.clear();
+
+      // 屏幕数的是 SDK 确认的次数（completed_reps）；教练数顶点。
+      final screen = RepCounterOffset();
+      Map<String, dynamic> frame(String phase, int completed) => {
+        'row': {'valid': true, 'phase': phase},
+        'completed_reps': completed,
+        'events': <Map<String, dynamic>>[],
+      };
+      var completed = 0;
+      int lastSpoken() {
+        final text = bridge.observations.last.text;
+        return int.parse(RegExp(r'第(\d+)/12次').firstMatch(text)!.group(1)!);
+      }
+
+      void toPeak() {
+        rt.onFrame(frame('PUSHING', completed));
+        rt.onFrame(frame('RETURNING', completed));
+      }
+
+      void confirm() {
+        completed++;
+        rt.onFrame(frame('RETURNING', completed));
+        screen.onSdkReps(completed);
+      }
+
+      for (var i = 0; i < 3; i++) {
+        toPeak();
+        confirm();
+      }
+      toPeak(); // 第 4 次到顶点，还没确认
+      expect(lastSpoken(), 4);
+
+      // 他说“只做了 2 次”：屏幕和教练一起改。
+      screen.correctTo(2);
+      rt.correctRepCount(2);
+      expect(rt.session.orchestrator.repCount, 2);
+
+      confirm(); // 第 4 次确认，屏幕数到 3
+      expect(screen.shown, 3);
+      toPeak();
+      expect(lastSpoken(), screen.shown + 1, reason: '教练报的是屏幕的下一个数');
+      confirm();
+      expect(screen.shown, 4);
+      toPeak();
+      expect(lastSpoken(), 5);
       await rt.dispose();
     },
   );

@@ -646,31 +646,52 @@ class _SessionPageState extends State<SessionPage> {
     };
     session.onRestExtended = _flow.setRestSeconds;
     session.onRestExtraRequested = _flow.extendRestBy;
+    // 训练页的识别被系统停了（比如切到后台）：状态机看不到，问页面。
+    session.isRecognitionPaused = () => _setController.isPaused;
     // 他说数错了，以他说的为准：屏幕、记录、教练的报数三处一起改。
+    // 先改屏幕：训练页已经在停止中就改不了，教练这边也不能动。
     session.onRepCountCorrected = (n) {
+      if (!mounted || !_setController.setCount(n)) return false;
       c.correctRepCount(n);
-      _setController.setCount(n);
+      _trimSetErrors(n);
+      return true;
     };
     // 教练要结束这一组：让训练页停下，之后走“一组结束”，页面决定去哪、教练收尾。
-    session.onEndSetRequested = () => _setController.stop('coach_end');
+    session.onEndSetRequested = () {
+      if (mounted) _setController.stop('coach_end');
+    };
     // 暂停和继续要真的停掉 / 恢复识别，不然语音说了暂停计数还在涨。
+    // 只在做组中有效；休息页、复盘页没有可暂停的识别，不假装做了。
     session.onPauseRequested = () {
-      if (_flow.stage == SessionStage.inSet) {
-        if (!_paused) _togglePause();
-      } else {
-        c.session.pause();
+      if (!mounted || _flow.stage != SessionStage.inSet || !_setStarted) {
+        return false;
       }
+      if (!_paused) _togglePause();
+      return true;
     };
     session.onResumeRequested = () {
-      if (_flow.stage == SessionStage.inSet && _paused) {
+      if (!mounted || _flow.stage != SessionStage.inSet) return false;
+      if (_paused) {
         _togglePause();
       } else {
+        // 被系统停了识别（页面没有按过暂停）：直接恢复。
+        _setController.resume();
         c.session.resume();
       }
+      return true;
     };
-    session.onFinishRequested = (early) => _flow.finishEarly();
+    session.onFinishRequested = (early) {
+      if (!mounted) return;
+      if (_flow.stage == SessionStage.inSet) {
+        // 做到一半的这一组也算：记进成绩和历史，再停掉摄像头、结束。
+        _setController.stop('finish');
+        if (_reps >= minRepsForSet) _commitSet(_reps, stoppedEarly: true);
+      }
+      _flow.finishEarly();
+    };
     session.onErrorRecorded = (type, rep) {
-      _setErrors.putIfAbsent(type, () => []).add(rep);
+      final reps = _setErrors.putIfAbsent(type, () => []);
+      if (!reps.contains(rep)) reps.add(rep);
       if (mounted) setState(() {});
     };
     _coachSub = c.bridge.events.listen((e) {
@@ -682,6 +703,15 @@ class _SessionPageState extends State<SessionPage> {
         _reviewGate.onSpeechEnd();
       }
     });
+  }
+
+  /// 他说数错了、实际只做了 [n] 次：第 n 次以后的错误不属于这一组。
+  void _trimSetErrors(int n) {
+    for (final reps in _setErrors.values) {
+      reps.removeWhere((r) => r > n);
+    }
+    _setErrors.removeWhere((_, reps) => reps.isEmpty);
+    if (mounted) setState(() {});
   }
 
   /// 做组：嵌入的训练页负责摄像头、识别、计数；覆盖层负责信息和按钮。
@@ -881,18 +911,20 @@ class _SessionPageState extends State<SessionPage> {
   }
 
   /// 当前连续同类错误的次数，只用来显示。强制复盘由教练判断，不是数到几次就触发。
+  /// 只算“现在还连着”的那一段：最近一次错误离现在超过一次动作，就说明他改过来了，
+  /// 不再显示。错误是下一次顶点才报的，所以差一次以内还算连着。
   int _consecutiveErrors() {
     var best = 0;
     for (final reps in _setErrors.values) {
       if (reps.isEmpty) continue;
       final sorted = List<int>.of(reps)..sort();
+      if (_reps - sorted.last > 1) continue;
       var run = 1;
-      var top = 1;
-      for (var i = 1; i < sorted.length; i++) {
-        run = sorted[i] == sorted[i - 1] + 1 ? run + 1 : 1;
-        if (run > top) top = run;
+      for (var i = sorted.length - 1; i > 0; i--) {
+        if (sorted[i] != sorted[i - 1] + 1) break;
+        run++;
       }
-      if (top > best) best = top;
+      if (run > best) best = run;
     }
     return best;
   }

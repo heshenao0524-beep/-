@@ -326,10 +326,13 @@ class LiveOverlay extends StatelessWidget {
                       fontWeight: FontWeight.w800,
                     ),
                   ),
-                  const Text(
-                    '语音与画面同步',
-                    style: TextStyle(color: Colors.white54, fontSize: 11),
-                  ),
+                  // 教练没连上或静音时，不能说“语音与画面同步”。
+                  if (link == CoachLink.ready && !muted)
+                    const Text(
+                      '语音与画面同步',
+                      key: ValueKey('live-coach-subtitle'),
+                      style: TextStyle(color: Colors.white54, fontSize: 11),
+                    ),
                 ],
               ),
             ),

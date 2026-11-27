@@ -165,12 +165,22 @@ class SessionFlow extends ChangeNotifier {
 
   static const _maxRest = Duration(seconds: 600);
 
+  /// 休息已经过去多久（暂停的不算）。
+  Duration get _restElapsed => _clock() - _restStartedAt - _restPaused;
+
+  /// 休息现在算到哪：总时长和已经过去的时间取大的。倒计时已经走完以后再加，
+  /// 要从“现在”往后加，不能从早就过去的总时长上加，不然加了也还是 0。
+  Duration get _restBase {
+    final e = _restElapsed;
+    return _restTotal > e ? _restTotal : e;
+  }
+
   /// 教练建议多休息：把休息总时间设为 [seconds]（只加不减）。
   /// 返回实际生效的休息总秒数；没生效（比现在的短或一样）返回 null，让教练知道。
   int? setRestSeconds(int seconds) {
     final d = Duration(seconds: seconds.clamp(10, 600));
     if (_stage == SessionStage.rest) {
-      if (d <= _restTotal) return null;
+      if (d <= _restBase) return null;
       _restTotal = d;
       notifyListeners();
       return d.inSeconds;
@@ -178,11 +188,12 @@ class SessionFlow extends ChangeNotifier {
     // 还没到休息（教练在做组时就建议了）：记下，休息开始时生效。
     if (_stage == SessionStage.inSet || _stage == SessionStage.forcedReview) {
       final planned = Duration(seconds: exercise.restSeconds);
-      final current = _coachRest != null && _coachRest! > planned
+      final base = _coachRest != null && _coachRest! > planned
           ? _coachRest!
           : planned;
-      if (d <= current) return null;
+      if (d <= base + _coachRestExtra) return null;
       _coachRest = d;
+      _coachRestExtra = Duration.zero; // 总时长直接定了，之前说的“再加”不再叠上去
       return d.inSeconds;
     }
     return null;
@@ -193,7 +204,7 @@ class SessionFlow extends ChangeNotifier {
   int? extendRestBy(int seconds) {
     final add = Duration(seconds: seconds.clamp(5, 300));
     if (_stage == SessionStage.rest) {
-      final next = _restTotal + add;
+      final next = _restBase + add;
       _restTotal = next > _maxRest ? _maxRest : next;
       notifyListeners();
       return _restTotal.inSeconds;

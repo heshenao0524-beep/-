@@ -337,6 +337,10 @@ class _RestReviewPageState extends State<RestReviewPage> {
     } else if (result.stoppedEarly) {
       title = '这一组提前结束了';
       detail = '完成了 ${result.reps} 次，已经记录。';
+    } else if (result.forcedReview) {
+      // 中途被教练叫停过，但没有记到具体错误：不能再说“没有检测到错误”。
+      title = '这一组中途暂停过一次';
+      detail = '';
     } else {
       title = '这一组没有检测到动作错误';
       detail = '';

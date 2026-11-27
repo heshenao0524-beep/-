@@ -143,7 +143,16 @@ void main() {
     SetResult result({
       Map<String, List<int>> errors = const {},
       int reps = 12,
-    }) => SetResult(setIndex: 1, reps: reps, targetReps: 12, errors: errors);
+      bool stoppedEarly = false,
+      bool forced = false,
+    }) => SetResult(
+      setIndex: 1,
+      reps: reps,
+      targetReps: 12,
+      errors: errors,
+      stoppedEarly: stoppedEarly,
+      forcedReview: forced,
+    );
 
     setUp(() {
       now = Duration.zero;
@@ -181,6 +190,11 @@ void main() {
       expect(find.text('1 项'), findsOneWidget);
       expect(find.text('右膝内扣出现 3 次'), findsOneWidget);
       expect(find.textContaining('第 9、10、11 次'), findsOneWidget);
+      expect(
+        t.widget<Text>(find.byKey(const ValueKey('review-detail'))).data,
+        '在第 9、10、11 次。',
+        reason: '只写事实，一个字的建议也不加',
+      );
     });
 
     testWidgets('a clean set says so instead of inventing a problem', (
@@ -217,6 +231,27 @@ void main() {
       await open(t);
       expect(find.byKey(const ValueKey('review-detail')), findsNothing);
       expect(find.byType(CoachOrb), findsNothing);
+    });
+
+    testWidgets('a set stopped early states only what happened', (t) async {
+      phone(t);
+      flow.finishSet(result(reps: 7, stoppedEarly: true));
+      await open(t);
+      expect(find.text('这一组提前结束了'), findsOneWidget);
+      expect(
+        t.widget<Text>(find.byKey(const ValueKey('review-detail'))).data,
+        '完成了 7 次，已经记录。',
+      );
+    });
+
+    testWidgets('a set the coach paused, with no error recorded, says so', (
+      t,
+    ) async {
+      phone(t);
+      flow.finishSet(result(forced: true));
+      await open(t);
+      expect(find.text('这一组中途暂停过一次'), findsOneWidget);
+      expect(find.text('这一组没有检测到动作错误'), findsNothing);
     });
 
     testWidgets('the extend and skip buttons change the clock', (t) async {
@@ -310,7 +345,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('先停一下，调整动作。'), findsOneWidget);
+      expect(find.text('训练已暂停'), findsOneWidget);
       expect(find.text('徒手深蹲 · 第 1 组 · 已完成 9 / 12 次'), findsOneWidget);
       expect(find.text('本组右膝内扣出现 3 次，训练已暂停。'), findsOneWidget);
       expect(find.textContaining('连续'), findsNothing, reason: '次数不一定连续');
@@ -524,6 +559,22 @@ void main() {
         expect(find.text('AI 私教 · 正在指导'), findsNothing, reason: '$link');
         expect(find.text('AI 私教'), findsOneWidget, reason: '$link');
       }
+    });
+
+    testWidgets('the sync line is only there while the coach is', (t) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.byKey(const ValueKey('live-coach-subtitle')), findsOneWidget);
+      for (final link in [CoachLink.unavailable, CoachLink.reconnecting]) {
+        await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
+        expect(
+          find.byKey(const ValueKey('live-coach-subtitle')),
+          findsNothing,
+          reason: '$link',
+        );
+      }
+      await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
+      expect(find.byKey(const ValueKey('live-coach-subtitle')), findsNothing);
     });
 
     testWidgets('muted coach says so', (t) async {

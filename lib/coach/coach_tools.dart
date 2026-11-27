@@ -5,10 +5,15 @@ import '../voice/realtime/realtime_bridge.dart';
 const trainingTools = <ToolDef>[
   ToolDef(
     name: 'start_set',
-    description: '用户说准备好了、开始、继续、来吧时必须调用：系统倒数 3、2、1 后开始这一组。不调用，这一组不会开始。',
+    description:
+        '用户说准备好了、开始、来吧，或者在休息、复盘页说继续时必须调用：系统倒数 3、2、1 后开始下一组。不调用，这一组不会开始。'
+        '做组中暂停着、或者识别被系统停了，他说继续，也可以调用，会直接接着做。',
   ),
-  ToolDef(name: 'pause_training', description: '用户要暂停时调用。'),
-  ToolDef(name: 'resume_training', description: '用户说继续、恢复时调用。'),
+  ToolDef(
+    name: 'pause_training',
+    description: '他在做组时要暂停，调用后计数真的停下。休息和复盘页没有可暂停的，不用调用。',
+  ),
+  ToolDef(name: 'resume_training', description: '做组中暂停着，他说继续、恢复时调用，计数接着数。'),
   ToolDef(
     name: 'end_set',
     description: '用户做不动了，或你判断应该结束这一组时调用。',

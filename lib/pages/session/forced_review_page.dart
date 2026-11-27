@@ -165,7 +165,7 @@ class ForcedReviewPage extends StatelessWidget {
             ),
             const SizedBox(height: 4),
             const Text(
-              '先停一下，调整动作。',
+              '训练已暂停',
               style: TextStyle(
                 fontSize: 26,
                 fontWeight: FontWeight.w900,

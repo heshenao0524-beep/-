@@ -69,11 +69,23 @@ class SdkPerceptionAdapter {
     _effortStartMs = null;
   }
 
-  /// 他说数错了：对外的次数改成 [n]，下一次顶点从 n+1 报起。
-  void correctCountTo(int n) => _offset = n - _peaks;
+  /// 他说数错了：对外的次数改成 [n]，之后接着往上。
+  ///
+  /// 以“SDK 已确认完成的次数”为基准，和训练页屏幕上的计数同一个口径
+  /// （屏幕按 completed_reps 数）。用顶点数当基准的话，改的那一刻有一次动作做到一半，
+  /// 屏幕和教练就会差一次。
+  void correctCountTo(int n) {
+    _offset = n - _completed;
+    // 改之前的几次动作，迟到的纠错不能再记到新的编号上。
+    _ignoreRepsUpTo = _completed;
+  }
+
+  /// 小于等于它的 SDK 次数编号是改次数之前的，不再处理。
+  int _ignoreRepsUpTo = 0;
 
   void reset({int startFrom = 0}) {
     _offset = startFrom;
+    _ignoreRepsUpTo = 0;
     _resync = false;
     _completed = 0;
     _peaks = 0;
@@ -181,6 +193,7 @@ class SdkPerceptionAdapter {
       final repId = e['rep_id'];
       final corrections = e['completed_rep_corrections'];
       if (repId is! int || corrections is! Map) continue;
+      if (repId <= _ignoreRepsUpTo) continue;
       for (final id in corrections.keys) {
         final key = '$repId:${errorLabel('$id')}';
         if (!_reported.add(key)) continue;
@@ -210,7 +223,7 @@ class SdkPerceptionAdapter {
       // 开始前的坐姿提示不是动作错误，不进纠错。
       if (code.isEmpty || code == 'setup') continue;
       final repId = e['repId'];
-      if (repId is! int) continue;
+      if (repId is! int || repId <= _ignoreRepsUpTo) continue;
       final label = errorLabel(code);
       // 和动作结束的汇总去重：同一次动作同一个说法不重复发。
       if (!_reported.add('$repId:$label')) continue;
@@ -250,6 +263,7 @@ class SdkPerceptionAdapter {
     bool? right,
   }) {
     if (left != true && right != true) return null;
+    if (repId <= _ignoreRepsUpTo) return null;
     if (!_reported.add('$repId:塌腕')) return null;
     final side = (left == true && right == true)
         ? null
