@@ -855,7 +855,7 @@ class _SessionPageState extends State<SessionPage> {
     _onSetStopped('user_stop', _reps);
   }
 
-  /// 当前连续同类错误的次数，用于提示离强制复盘有多远。
+  /// 当前连续同类错误的次数，只用来显示。强制复盘由教练判断，不是数到几次就触发。
   int _consecutiveErrors() {
     var best = 0;
     for (final reps in _setErrors.values) {
@@ -925,10 +925,8 @@ class _SessionPageState extends State<SessionPage> {
 
   /// 组间复盘页。休息倒计时到点只更新屏幕，教练不说话。
   Widget _rest() {
-    final result = _flow.lastResult;
     return RestReviewPage(
       flow: _flow,
-      nextFocus: result == null ? null : _nextFocus(result),
       onNext: _goNext,
       onBack: null,
       onClose: _confirmExit,
@@ -941,17 +939,12 @@ class _SessionPageState extends State<SessionPage> {
     final r = _flow.lastResult;
     return RestInPlace(
       flow: _flow,
-      summary: r == null ? '' : '${r.reps} / ${r.targetReps} · 全程很稳',
+      // 只写成绩。好不好由教练在旁边的那句话里说，这里不写评语。
+      summary: r == null ? '' : '${r.reps} / ${r.targetReps}',
       coachBubble: _bubble,
       onNext: _goNext,
       onClose: _confirmExit,
     );
-  }
-
-  /// 下一组只关注的一点：本组出现最多的错误；没有错误就不显示这块。
-  String? _nextFocus(SetResult r) {
-    final s = ReviewSummary.from(r);
-    return s.hasError ? '把“${s.mainError}”做稳' : null;
   }
 
   void _goNext() {

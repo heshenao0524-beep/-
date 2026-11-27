@@ -38,7 +38,6 @@ class LiveOverlay extends StatelessWidget {
     this.status,
     this.statusOk = true,
     this.consecutiveErrors = 0,
-    this.consecutiveLimit = 3,
     this.onEndSet,
     this.onStart,
     this.onReconnect,
@@ -69,9 +68,9 @@ class LiveOverlay extends StatelessWidget {
   final String? status;
   final bool statusOk;
 
-  /// 连续同类错误次数，用来在页面上提示离强制复盘还有多远。
+  /// 连续同类错误次数，只是显示事实。什么时候强制复盘由教练判断（start_review），
+  /// 不是数到某个数就触发。
   final int consecutiveErrors;
-  final int consecutiveLimit;
 
   /// 做不动时的结束本组入口。
   final VoidCallback? onEndSet;
@@ -316,7 +315,10 @@ class LiveOverlay extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    muted ? 'AI 私教 · 已静音' : 'AI 私教 · 正在指导',
+                    // 没连上时不能说「正在指导」，连接状态由旁边的标签说。
+                    muted
+                        ? 'AI 私教 · 已静音'
+                        : (link == CoachLink.ready ? 'AI 私教 · 正在指导' : 'AI 私教'),
                     key: const ValueKey('live-coach-title'),
                     style: const TextStyle(
                       color: Colors.white,
@@ -333,7 +335,7 @@ class LiveOverlay extends StatelessWidget {
             ),
             if (consecutiveErrors > 0)
               Text(
-                '同类错误 $consecutiveErrors / $consecutiveLimit',
+                '同类错误连续 $consecutiveErrors 次',
                 key: const ValueKey('live-consecutive'),
                 style: const TextStyle(
                   color: Colors.orangeAccent,

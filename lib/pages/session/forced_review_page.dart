@@ -129,14 +129,6 @@ class ForcedReviewPage extends StatelessWidget {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    '继续后教练会盯紧这个动作',
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: SessionColors.inkSoft,
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -183,7 +175,8 @@ class ForcedReviewPage extends StatelessWidget {
             if (error != null) ...[
               const SizedBox(height: 4),
               Text(
-                '连续 ${errorReps.length} 次出现$error，已为你暂停训练。',
+                // errorReps 是这个错误在本组出现过的所有次数，不一定连续。
+                '本组$error出现 ${errorReps.length} 次，训练已暂停。',
                 key: const ValueKey('forced-reason'),
                 style: const TextStyle(fontSize: 13, color: SessionColors.warn),
               ),

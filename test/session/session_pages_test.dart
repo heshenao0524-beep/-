@@ -7,6 +7,7 @@ import 'package:flutter_lina/pages/session/forced_review_page.dart';
 import 'package:flutter_lina/pages/session/live_overlay.dart';
 import 'package:flutter_lina/pages/session/rest_review_page.dart';
 import 'package:flutter_lina/pages/session/review_summary.dart';
+import 'package:flutter_lina/pages/session/session_theme.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 const squat = PlannedExercise(
@@ -58,6 +59,26 @@ void main() {
       expect(find.text('保持腰背稳定'), findsOneWidget);
       await t.tap(find.text('看完了，摆放手机'));
       expect(ready, 1);
+    });
+
+    testWidgets('the coach is muted here, so no line is put in her mouth', (
+      t,
+    ) async {
+      phone(t);
+      await t.pumpWidget(
+        wrap(
+          DemoPage(
+            exercise: squat,
+            exerciseIndex: 0,
+            exerciseCount: 6,
+            onReady: () {},
+            onClose: () {},
+          ),
+        ),
+      );
+      // 演示页教练是静音的、没有连接，页面不能写一句像她说的话。
+      expect(find.textContaining('我会'), findsNothing);
+      expect(find.textContaining('带你'), findsNothing);
     });
 
     testWidgets('does not pretend there is a video when there is none', (
@@ -170,7 +191,32 @@ void main() {
       await open(t);
       expect(find.text('100%'), findsOneWidget);
       expect(find.text('0 项'), findsOneWidget);
-      expect(find.text('这一组没有发现需要纠正的动作'), findsOneWidget);
+      expect(find.text('这一组没有检测到动作错误'), findsOneWidget);
+    });
+
+    testWidgets('the notice states facts: no advice, no coach face', (t) async {
+      phone(t);
+      flow.finishSet(
+        result(
+          errors: {
+            '右膝内扣': [9, 10, 11],
+          },
+        ),
+      );
+      await open(t);
+      // 好不好、下一组怎么做由教练自己说；这里不替他说，也不放教练头像。
+      for (final advice in ['下一组先把', '做稳', '不用加快速度', '保持这个状态', '休息好再继续']) {
+        expect(find.textContaining(advice), findsNothing, reason: advice);
+      }
+      expect(find.byType(CoachOrb), findsNothing);
+    });
+
+    testWidgets('a clean set has no advice line at all', (t) async {
+      phone(t);
+      flow.finishSet(result());
+      await open(t);
+      expect(find.byKey(const ValueKey('review-detail')), findsNothing);
+      expect(find.byType(CoachOrb), findsNothing);
     });
 
     testWidgets('the extend and skip buttons change the clock', (t) async {
@@ -266,7 +312,9 @@ void main() {
       );
       expect(find.text('先停一下，调整动作。'), findsOneWidget);
       expect(find.text('徒手深蹲 · 第 1 组 · 已完成 9 / 12 次'), findsOneWidget);
-      expect(find.text('连续 3 次出现右膝内扣，已为你暂停训练。'), findsOneWidget);
+      expect(find.text('本组右膝内扣出现 3 次，训练已暂停。'), findsOneWidget);
+      expect(find.textContaining('连续'), findsNothing, reason: '次数不一定连续');
+      expect(find.textContaining('教练会盯紧'), findsNothing);
       expect(find.text('第 6、8、9 次'), findsOneWidget);
       expect(find.text('09 / 12 次'), findsOneWidget);
       expect(find.text('从第 9 次继续，还有 3 次'), findsOneWidget);
@@ -425,12 +473,17 @@ void main() {
       expect(find.text('教练不可用'), findsOneWidget);
     });
 
-    testWidgets('consecutive errors show how close a forced review is', (
+    testWidgets('consecutive errors are shown as a fact, not a countdown', (
       t,
     ) async {
       phone(t);
-      await t.pumpWidget(wrap(Scaffold(body: overlay(consecutive: 2))));
-      expect(find.text('同类错误 2 / 3'), findsOneWidget);
+      await t.pumpWidget(wrap(Scaffold(body: overlay(consecutive: 4))));
+      expect(find.text('同类错误连续 4 次'), findsOneWidget);
+      expect(
+        find.textContaining('4 / 3'),
+        findsNothing,
+        reason: '强制复盘由教练判断，没有固定次数',
+      );
       await t.pumpWidget(wrap(Scaffold(body: overlay())));
       expect(find.byKey(const ValueKey('live-consecutive')), findsNothing);
     });
@@ -453,6 +506,24 @@ void main() {
       await t.tap(find.byKey(const ValueKey('live-pause')));
       await t.tap(find.byKey(const ValueKey('live-endset')));
       expect([mute, pause, end], [1, 1, 1]);
+    });
+
+    testWidgets('it only says the coach is guiding while the coach is there', (
+      t,
+    ) async {
+      phone(t);
+      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.text('AI 私教 · 正在指导'), findsOneWidget);
+      for (final link in [
+        CoachLink.connecting,
+        CoachLink.reconnecting,
+        CoachLink.unavailable,
+        CoachLink.idle,
+      ]) {
+        await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
+        expect(find.text('AI 私教 · 正在指导'), findsNothing, reason: '$link');
+        expect(find.text('AI 私教'), findsOneWidget, reason: '$link');
+      }
     });
 
     testWidgets('muted coach says so', (t) async {

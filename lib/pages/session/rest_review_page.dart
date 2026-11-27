@@ -326,19 +326,20 @@ class _RestReviewPageState extends State<RestReviewPage> {
     ),
   );
 
-  /// 复盘提示：只用本组的真实数据拼，不是 AI 生成的话，也不冒充教练的话。
+  /// 复盘提示：只陈述本组的真实数据，不给建议、不下评语，也不放教练头像：
+  /// 好不好、下一组怎么做，由教练自己说，这里不替他说。
   Widget _notice(SetResult result, ReviewSummary s) {
     final String title;
     final String detail;
     if (s.hasError) {
       title = '${s.mainError}出现 ${s.mainErrorReps.length} 次';
-      detail = '在第 ${s.mainErrorReps.join('、')} 次。下一组先把这一点做稳，不用加快速度。';
+      detail = '在第 ${s.mainErrorReps.join('、')} 次。';
     } else if (result.stoppedEarly) {
       title = '这一组提前结束了';
-      detail = '完成了 ${result.reps} 次，已经记录。休息好再继续。';
+      detail = '完成了 ${result.reps} 次，已经记录。';
     } else {
-      title = '这一组没有发现需要纠正的动作';
-      detail = '保持这个状态，下一组继续。';
+      title = '这一组没有检测到动作错误';
+      detail = '';
     }
     return Container(
       padding: const EdgeInsets.all(14),
@@ -349,7 +350,11 @@ class _RestReviewPageState extends State<RestReviewPage> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const CoachOrb(size: 40),
+          const Icon(
+            Icons.insights_rounded,
+            size: 28,
+            color: SessionColors.forestSoft,
+          ),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
@@ -364,16 +369,18 @@ class _RestReviewPageState extends State<RestReviewPage> {
                     color: SessionColors.ink,
                   ),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  detail,
-                  key: const ValueKey('review-detail'),
-                  style: const TextStyle(
-                    fontSize: 13,
-                    color: SessionColors.inkSoft,
-                    height: 1.4,
+                if (detail.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    detail,
+                    key: const ValueKey('review-detail'),
+                    style: const TextStyle(
+                      fontSize: 13,
+                      color: SessionColors.inkSoft,
+                      height: 1.4,
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),

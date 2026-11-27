@@ -181,11 +181,6 @@ class _DemoPageState extends State<DemoPage> {
                   color: SessionColors.ink,
                 ),
               ),
-              const SizedBox(height: 2),
-              const Text(
-                '先看动作，我会一步一步带你完成。',
-                style: TextStyle(fontSize: 13, color: SessionColors.inkSoft),
-              ),
             ],
           ),
         ),

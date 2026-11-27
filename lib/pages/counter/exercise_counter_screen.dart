@@ -438,7 +438,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             if (widget.embedded?.autoStart == true) {
               // 看到人了：告诉流程页（教练说“看到你了，准备好跟我说”），
               // 等他说准备好或点开始再开始。他已经说过了就直接开始。
-              widget.embedded?.onStatus('看到你了，准备好就说“开始”', true);
+              widget.embedded?.onStatus('已识别到你 · 说“开始”或点开始', true);
               widget.embedded?.onSeen?.call();
               if (_goRequested) {
                 WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -618,7 +618,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       // 中间断了一段：识别器从下一次动作重新对齐，不把半截动作算进来。
       widget.embedded?.onAway?.call(false);
       if (wasPaused) {
-        widget.embedded?.onStatus('你回来了，说“继续”或点继续就接着做', true);
+        widget.embedded?.onStatus('已回到画面 · 说“继续”或点继续', true);
       } else {
         _coach?.onRecognitionResumed();
         widget.embedded?.onStatus('', true);

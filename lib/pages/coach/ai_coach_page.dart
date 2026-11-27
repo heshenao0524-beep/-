@@ -276,7 +276,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   /// 失败后是否要重建会话：超时，或连接已经断了。
   bool _shouldDropClient(Object error) {
-    return error is TimeoutException || !(_clientInstance?.isConnected ?? false);
+    return error is TimeoutException ||
+        !(_clientInstance?.isConnected ?? false);
   }
 
   /// 教练要求记住偏好或身体状况。写本地记忆；记忆关闭时会被忽略。

@@ -22,7 +22,7 @@ class RestInPlace extends StatefulWidget {
 
   final SessionFlow flow;
 
-  /// 这一组的成绩，如“12 / 12 · 全程很稳”。
+  /// 这一组的成绩，如“12 / 12”，只写成绩，不写评语。
   final String summary;
   final CoachBubble coachBubble;
   final VoidCallback onNext;

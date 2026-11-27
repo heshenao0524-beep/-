@@ -495,7 +495,8 @@ void main() {
       await endSetAndWrapUp(t, 12);
       expect(find.byKey(const ValueKey('rest-in-place')), findsOneWidget);
       expect(find.text('本组复盘'), findsNothing);
-      expect(find.text('12 / 12 · 全程很稳'), findsOneWidget);
+      expect(find.text('12 / 12'), findsOneWidget);
+      expect(find.textContaining('全程很稳'), findsNothing, reason: '只写成绩，不写评语');
       expect(find.text('00:45'), findsOneWidget);
     });
 
