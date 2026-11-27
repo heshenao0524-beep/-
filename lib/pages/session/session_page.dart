@@ -646,6 +646,11 @@ class _SessionPageState extends State<SessionPage> {
     };
     session.onRestExtended = _flow.setRestSeconds;
     session.onRestExtraRequested = _flow.extendRestBy;
+    // 他说数错了，以他说的为准：屏幕、记录、教练的报数三处一起改。
+    session.onRepCountCorrected = (n) {
+      c.correctRepCount(n);
+      _setController.setCount(n);
+    };
     // 教练要结束这一组：让训练页停下，之后走“一组结束”，页面决定去哪、教练收尾。
     session.onEndSetRequested = () => _setController.stop('coach_end');
     // 暂停和继续要真的停掉 / 恢复识别，不然语音说了暂停计数还在涨。

@@ -21,7 +21,7 @@ const trainingTools = <ToolDef>[
   ),
   ToolDef(
     name: 'correct_rep_count',
-    description: '用户说你数错了、告诉你实际做了几个时调用。',
+    description: '用户说你数错了、告诉你实际做了几个时调用。只能改正在做的这一组；这一组结束以后改不了，会告诉你原因。',
     parameters: {
       'type': 'object',
       'properties': {

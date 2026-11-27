@@ -46,6 +46,17 @@ class RepCounterOffset {
     _base = _start + _sdk - frozen;
   }
 
+  /// 他说数错了：把显示的次数改成 [n]，之后接着往上数。
+  /// 运行中改起点，识别器后面新数的次数照样累加；暂停中直接改冻结的数，
+  /// 恢复时会按它重新对齐。
+  void correctTo(int n) {
+    if (_frozen != null) {
+      _frozen = n;
+      return;
+    }
+    _start += n - shown;
+  }
+
   /// 新的一组（识别器重建，从 0 数起）。
   void reset({int startFrom = 0}) {
     _frozen = null;

@@ -55,6 +55,16 @@ class SetStats {
     return (first: avg(t.take(3)), last: avg(t.skip(t.length - 3)));
   }
 
+  /// 他说数错了，实际只做了 [n] 次：第 n 次以后的用时和错误不属于这一组。
+  /// 被他否认过的错误记录留着，否认本身还要作数。
+  void trimAfter(int n) {
+    concentricMsByRep.removeWhere((rep, _) => rep > n);
+    for (final r in errors.values) {
+      r.reps.removeWhere((rep) => rep > n);
+    }
+    errors.removeWhere((_, r) => r.reps.isEmpty && !r.disputed);
+  }
+
   /// 出现过错误的次数合计（同一次动作的多个错误只算一次）。
   int get repsWithErrors => {for (final r in errors.values) ...r.reps}.length;
 }

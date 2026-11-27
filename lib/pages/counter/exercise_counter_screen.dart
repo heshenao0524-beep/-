@@ -73,6 +73,14 @@ class EmbeddedSetController {
 
   /// 主动停止这一组（教练要求强制复盘等），原因会回报给流程页。
   void stop(String reason) => _stop?.call(reason);
+
+  void Function(int count)? _setCount;
+
+  /// 训练页挂上“改次数”。
+  void attachSetCount(void Function(int count) fn) => _setCount = fn;
+
+  /// 他说数错了：把这一组的次数改成 [count]（屏幕、记录、之后的计数都跟着变）。
+  void setCount(int count) => _setCount?.call(count);
 }
 
 /// 流程页传给训练页的嵌入参数。
@@ -248,6 +256,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     if (emb != null) {
       _counter = RepCounterOffset(startFrom: emb.startFromRep);
       emb.controller?.attachGo(_go);
+      emb.controller?.attachSetCount(_correctCount);
       emb.controller?.attach(
         pause: _pauseRecognition,
         resume: _resumeRecognition,
@@ -800,6 +809,15 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     scheduleMicrotask(() {
       if (mounted && _running) unawaited(_stop('target_reached'));
     });
+  }
+
+  /// 他说数错了：次数改成 [n]，屏幕和回报给流程页的数都跟着变。
+  void _correctCount(int n) {
+    if (!_running) return;
+    _counter.correctTo(n);
+    final shown = _counter.shown;
+    _countVN.value = shown;
+    widget.embedded?.onCount(shown);
   }
 
   /// 暂停识别。只在做组中有效。

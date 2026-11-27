@@ -69,6 +69,9 @@ class SdkPerceptionAdapter {
     _effortStartMs = null;
   }
 
+  /// 他说数错了：对外的次数改成 [n]，下一次顶点从 n+1 报起。
+  void correctCountTo(int n) => _offset = n - _peaks;
+
   void reset({int startFrom = 0}) {
     _offset = startFrom;
     _resync = false;

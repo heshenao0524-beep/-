@@ -528,4 +528,28 @@ void main() {
       expect(a.wristError(0, repId: 1, left: true)!.repIndex, 10);
     });
   });
+
+  test(
+    'after he corrects the count, the next peak continues from his number',
+    () {
+      final a = newAdapter();
+      var t = 0;
+      List<RepPhaseEvent> oneRep() {
+        final out = <PerceptionEvent>[];
+        for (final p in ['PUSHING', 'RETURNING']) {
+          t += 800;
+          out.addAll(a.onFrame(frame(phase: p), t));
+        }
+        return reps(out).where((e) => e.phase == RepPhase.peak).toList();
+      }
+
+      expect(oneRep().single.repIndex, 1);
+      expect(oneRep().single.repIndex, 2);
+      expect(oneRep().single.repIndex, 3);
+      a.correctCountTo(2); // 他说只做了 2 次
+      expect(oneRep().single.repIndex, 3, reason: '下一次就是他的第 3 次');
+      a.correctCountTo(7); // 或者他说其实已经 7 次了
+      expect(oneRep().single.repIndex, 8);
+    },
+  );
 }

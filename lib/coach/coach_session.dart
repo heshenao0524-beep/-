@@ -285,6 +285,9 @@ class CoachSession {
   ///（页面决定去哪、教练再收尾）。没挂时退回到只改教练这边的状态。
   void Function()? onEndSetRequested;
 
+  /// 他说数错了，以他说的为准。页面把屏幕上的次数、记录和教练这边的次数一起改掉。
+  void Function(int count)? onRepCountCorrected;
+
   /// 教练要暂停 / 恢复。页面真的停掉或恢复识别，计数才不会照涨。
   void Function()? onPauseRequested;
   void Function()? onResumeRequested;
@@ -349,8 +352,15 @@ class CoachSession {
           result = deny('现在不能改次数');
         } else if (n is! num || n < 0 || n > 200) {
           result = deny('次数不合理');
+        } else if (onRepCountCorrected != null && s != TrainingState.inSet) {
+          // 这一组已经停下，次数已经记进成绩里，现在改不了。
+          result = deny('这一组已经结束，次数已经记下了，改不了');
         } else {
-          orchestrator.repCount = n.toInt();
+          if (onRepCountCorrected != null) {
+            onRepCountCorrected!(n.toInt());
+          } else {
+            orchestrator.correctCount(n.toInt());
+          }
           result = {'ok': true, 'count': n.toInt()};
         }
       case 'dispute_error':

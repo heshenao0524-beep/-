@@ -147,6 +147,13 @@ class Orchestrator {
     );
   }
 
+  /// 他说数错了：以他说的为准。之后的报数从 [n]+1 接着，多出来的用时和错误也去掉。
+  void correctCount(int n) {
+    repCount = n;
+    stats.trimAfter(n);
+    _currentError = _currentErrorSide = _pendingError = null;
+  }
+
   /// 一组结束：通知教练一句收尾，并进入 setEnd。
   void endSet({bool clean = false}) {
     if (!machine.tryGo(TrainingState.setEnd)) return;

@@ -306,4 +306,29 @@ void main() {
     o.startSet(targetReps: 12);
     expect(o.stats.timedReps, isEmpty);
   });
+
+  test('his corrected count wins, and the rest of the set follows from it', () {
+    for (var i = 1; i <= 8; i++) {
+      o.onPerception(
+        RepPhaseEvent(
+          0,
+          phase: RepPhase.peak,
+          repIndex: i,
+          concentricMs: 1000 + i * 10,
+        ),
+      );
+    }
+    o.onPerception(
+      FormErrorEvent(0, errorType: '塌腕', repIndex: 8, side: 'right'),
+    );
+    o.correctCount(7);
+    expect(o.repCount, 7);
+    expect(o.stats.timedReps.map((e) => e.$1).last, 7);
+    expect(o.stats.errors.containsKey('塌腕'), isFalse);
+    bridge.sent.clear();
+    o.endSet();
+    final text = bridge.sent.single.text;
+    expect(text, contains('完成7次'));
+    expect(text, isNot(contains('第8次')));
+  });
 }

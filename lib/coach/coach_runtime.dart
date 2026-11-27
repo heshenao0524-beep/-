@@ -268,6 +268,12 @@ class CoachRuntime {
     session.beginSetNow();
   }
 
+  /// 他说数错了，以他说的为准：教练这边的次数、之后的报数都改过来。
+  void correctRepCount(int n) {
+    adapter.correctCountTo(n);
+    session.orchestrator.correctCount(n);
+  }
+
   /// 暂停后恢复：丢掉暂停前没做完的一次，从下一次重新对齐。
   void onRecognitionResumed() => adapter.resync();
 

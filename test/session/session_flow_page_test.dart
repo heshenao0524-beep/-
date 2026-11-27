@@ -1397,6 +1397,43 @@ void main() {
       },
     );
 
+    testWidgets(
+      '"you counted wrong" changes the count on screen and for the coach',
+      (t) async {
+        await open(t);
+        await toSet(t);
+        cameraStartsSet(12);
+        final counts = <int>[];
+        embedded!.controller!.attachSetCount(counts.add);
+        embedded!.runtime()!.session.orchestrator.repCount = 8;
+        call('correct_rep_count', {'count': 7});
+        await pumpAsync(t);
+        expect(bridge.toolResults['c-correct_rep_count'], {
+          'ok': true,
+          'count': 7,
+        });
+        expect(counts, [7], reason: '训练页的屏幕和记录要跟着改');
+        expect(embedded!.runtime()!.session.orchestrator.repCount, 7);
+      },
+    );
+
+    testWidgets(
+      'a set that already ended cannot be corrected, and he is told',
+      (t) async {
+        await open(t);
+        await toSet(t);
+        cameraStartsSet(12);
+        embedded!.onCount(12);
+        embedded!.onSetStopped('user_stop', 12);
+        await t.pump();
+        call('correct_rep_count', {'count': 11});
+        await pumpAsync(t);
+        final r = bridge.toolResults['c-correct_rep_count']!;
+        expect(r['ok'], false);
+        expect(r['reason'], contains('已经结束'));
+      },
+    );
+
     testWidgets('a voice pause really pauses recognition, and so does resume', (
       t,
     ) async {

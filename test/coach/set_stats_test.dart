@@ -64,4 +64,26 @@ void main() {
     expect(s.isDisputed('塌腕'), isTrue);
     expect(s.isDisputed('耸肩'), isFalse);
   });
+
+  test('trimming to what he really did drops the later times and errors', () {
+    final s = SetStats()
+      ..addConcentric(6, 1500)
+      ..addConcentric(7, 1600)
+      ..addConcentric(8, 1700)
+      ..addError('塌腕', 5)
+      ..addError('塌腕', 8)
+      ..addError('耸肩', 8);
+    s.trimAfter(7);
+    expect(s.timedReps.map((e) => e.$1), [6, 7]);
+    expect(s.errors['塌腕']!.reps, [5]);
+    expect(s.errors.containsKey('耸肩'), isFalse, reason: '只剩第 8 次的错误，整条去掉');
+  });
+
+  test('a disputed error survives the trim, his denial still counts', () {
+    final s = SetStats()
+      ..addError('塌腕', 8)
+      ..dispute('塌腕');
+    s.trimAfter(7);
+    expect(s.isDisputed('塌腕'), isTrue);
+  });
 }
