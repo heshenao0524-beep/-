@@ -6,8 +6,12 @@ import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/training_state.dart';
+import 'package:flutter_lina/voice/realtime/audio_sink.dart';
+import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'dart:convert';
 
 class Obs {
   Obs(this.text, this.respond, this.priority);
@@ -73,6 +77,26 @@ class NoMic implements MicInput {
   Future<Stream<Uint8List>?> start() async => null;
   @override
   Future<void> dispose() async {}
+}
+
+class _QuietTransport implements RealtimeTransport {
+  final incoming = StreamController<String>();
+  final sent = <Map<String, dynamic>>[];
+  @override
+  Stream<String> get messages => incoming.stream;
+  @override
+  void send(String json) => sent.add(jsonDecode(json) as Map<String, dynamic>);
+  @override
+  Future<void> close() async {}
+}
+
+class _CountingSink implements AudioSink {
+  int written = 0;
+  int flushed = 0;
+  @override
+  void write(Uint8List pcm16) => written++;
+  @override
+  Future<void> flush() async => flushed++;
 }
 
 const _action = {
@@ -347,6 +371,39 @@ void main() {
       rt.onWristAlert(repId: 1, left: false, right: false);
       rt.onFrame(frame('RETURNING'));
       expect(bridge.observations.last.text, isNot(contains('塌腕')));
+      await rt.dispose();
+    });
+
+    test('coach mute reaches the real bridge: silent, and he can unmute', () async {
+      final transport = _QuietTransport();
+      final sink = _CountingSink();
+      final rt = (await CoachRuntime.start(
+        action: _action,
+        prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+        facts: _facts,
+        link: ValueNotifier(CoachLink.idle),
+        bridgeOverride: QwenRealtimeBridge(
+          transportFactory: () async => transport,
+          audioSink: sink,
+        ),
+        mic: NoMic(),
+      ))!;
+      String delta() => base64Encode(Uint8List.fromList([1, 2, 3, 4]));
+
+      // 开口前就按了静音：开场白不出声。
+      rt.setCoachMuted(true);
+      transport.incoming.add(
+        jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
+      );
+      await pump();
+      expect(sink.written, 0);
+
+      rt.setCoachMuted(false);
+      transport.incoming.add(
+        jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
+      );
+      await pump();
+      expect(sink.written, 1);
       await rt.dispose();
     });
 

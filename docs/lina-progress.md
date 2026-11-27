@@ -97,11 +97,12 @@ SDK 每帧都带 `row['phase']`（如 PUSHING/RETURNING，由动作配置的 `ph
 `test/coach` + `test/voice` + `test/counter`：161 个全部通过；`dart analyze lib/coach lib/voice lib/pages/counter` 无问题。
 全量 `flutter test`：3 个失败，都不在我的改动范围内（见下）。
 
-### 全量测试中的 3 个失败（不是这次造成的，但也没修）
-- `test/mine/mine_page_test.dart`：断言有“隐私与账号”，而 `mine_page.dart:102` 里这一项已被注释掉。
-- `test/plan/training_plan_page_test.dart`：找不到“19:00”。
-- `test/mine/body_metrics_page_test.dart`：断言“11月9日 · 今天”，写死了日期，随系统日期变化。
-这三个测试涉及的页面没有引用 coach、voice 或训练页，文件修改时间也早于我的改动，判断是原有失败。**没有对照改动前的结果验证**，因为项目不是 git 仓库，无法回退比对。
+### 全量测试中的 3 个失败（已修，2026-11-27）
+这 3 个都是测试过时，页面本身是对的，没有产品缺陷：
+- `test/mine/mine_page_test.dart`：「我的」页里「隐私与账号」入口已有意注释掉（`mine_page.dart:100-104`），页脚文字是「聆悦健身 · 陪你把训练变成习惯」。测试改成不再期望前者，并断言它不出现。
+- `test/plan/training_plan_page_test.dart`：训练计划页不再显示排期时间，也没有「设置时间」按钮；时间在首页显示。测试改成断言「设置时间」不出现。
+- `test/mine/body_metrics_page_test.dart`：页面只在记录日期等于今天时才加「· 今天」，测试写死了 11 月 9 日。改为断言日期本身，并在「记录今日数据」的测试里断言今天的记录带「· 今天」。
+下文其他地方提到的“3 个失败”是修复之前的状态。
 
 ### 仍然没做（接入不等于验收）
 1. **没在真机跑过**：教练连接、麦克风与播放同时工作、音频会话冲突、延迟都没测。

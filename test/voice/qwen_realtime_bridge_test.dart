@@ -640,7 +640,8 @@ void main() {
     });
 
     test('the duration does not depend on how long each chunk is', () async {
-      // 真机上每片可能不是 100ms。20ms 一片，十五片响声（300ms）也要算一句。
+      // 真机上每片可能不是 100ms。20ms 一片，十三片响声（260ms）要算一句。
+      // 旧算法少算一片，只有 240ms，会被当成一声响动扔掉。
       var clock = 0;
       final t = FakeTransport();
       final b = QwenRealtimeBridge(
@@ -657,7 +658,7 @@ void main() {
         return d.buffer.asUint8List();
       }
 
-      for (var i = 0; i < 15; i++) {
+      for (var i = 0; i < 13; i++) {
         b.pushMicAudio(small(3000));
         clock += 20;
       }
@@ -713,8 +714,6 @@ void main() {
         transportFactory: () async => transports[n++],
         audioSink: FakeSink(),
       );
-      final ev = <BridgeEvent>[];
-      b.events.listen(ev.add);
       await b.connect(systemPrompt: 'p', tools: const []);
       b.sendObservation('七', respond: true);
       await b.rollover('p2');
@@ -735,7 +734,7 @@ void main() {
       await b.close();
     });
 
-    test('mute survives a reconnect', () async {
+    test('mute survives a reconnect: the new connection stays silent', () async {
       final transports = [FakeTransport(), FakeTransport()];
       var n = 0;
       final sink3 = FakeSink();
@@ -744,9 +743,12 @@ void main() {
         audioSink: sink3,
       );
       await b.connect(systemPrompt: 'p', tools: const []);
-      b.outputMuted = true;
+      b.setOutputMuted(true);
       await b.rollover('p2');
-      expect(b.outputMuted, isTrue);
+      b.sendObservation('七', respond: true);
+      transports[1].push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink3.written, 0);
       await b.close();
     });
   });
@@ -798,6 +800,41 @@ void main() {
       t.push({'type': 'response.audio.delta', 'delta': pcm()});
       await pump();
       expect(sink4.written, 1);
+      await b.close();
+    });
+
+    test('muting stops what is playing, unless it is a safety reply', () async {
+      final t = FakeTransport();
+      final sink4 = FakeSink();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: sink4,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+
+      b.sendObservation('七', respond: true);
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      b.setOutputMuted(true);
+      await pump();
+      expect(sink4.flushed, 1, reason: '静音要把正在播的报数停掉');
+
+      b.setOutputMuted(false);
+      b.sendObservation(
+        '疼',
+        respond: true,
+        priority: ObservationPriority.safety,
+      );
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      final flushedBefore = sink4.flushed;
+      b.setOutputMuted(true);
+      await pump();
+      expect(
+        sink4.flushed,
+        flushedBefore,
+        reason: '安全提醒正在说，按静音不能把它掐掉',
+      );
       await b.close();
     });
 

@@ -100,6 +100,9 @@ void main() {
     expect(savedFat, 13.2);
     expect(find.text('68.5'), findsOneWidget);
     expect(find.text('13.2'), findsOneWidget);
+    // 今天的记录要带「· 今天」；其他日期不带（第一个测试里是固定的旧日期）。
+    final today = DateTime.now();
+    expect(find.text('${today.month}月${today.day}日 · 今天'), findsOneWidget);
     expect(find.text('今日身体数据已保存'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

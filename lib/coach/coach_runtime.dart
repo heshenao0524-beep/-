@@ -295,9 +295,7 @@ class CoachRuntime {
   void setCoachMuted(bool muted) {
     final b = bridge;
     if (b is! QwenRealtimeBridge) return;
-    b.outputMuted = muted;
-    // 静音时把还在播的那一句也停掉。
-    if (muted) unawaited(b.audioSink.flush().catchError((Object _) {}));
+    b.setOutputMuted(muted);
   }
 
   /// 同步停掉计时器和监听，页面销毁时不用等异步清理，避免销毁后还有回调。

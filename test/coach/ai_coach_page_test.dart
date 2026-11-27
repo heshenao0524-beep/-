@@ -114,6 +114,9 @@ void main() {
   late MemoryService memory;
   late FakeTransport transport;
 
+  /// 页面一共建了几个客户端：失败后是否重建会话，看这个数。
+  var clientsBuilt = 0;
+
   /// 设了它，客户端每次建连都走它（用来模拟没网、服务端报错、第二次才成功）。
   Future<RealtimeTransport> Function()? transportBuilder;
   String? capturedInstructions;
@@ -133,6 +136,7 @@ void main() {
     memory = MemoryService(store: LocalMemoryStore(kv), userId: 'u1');
     transport = FakeTransport();
     transportBuilder = null;
+    clientsBuilt = 0;
     capturedInstructions = null;
     capturedTools = null;
     toolHandler = null;
@@ -162,6 +166,7 @@ void main() {
           voiceSink: sink,
           clientFactory:
               ({required instructions, required tools, required onToolCall}) {
+                clientsBuilt++;
                 capturedInstructions = instructions;
                 capturedTools = tools;
                 toolHandler = onToolCall;
@@ -729,6 +734,68 @@ void main() {
       expect(find.text(question), findsOneWidget);
       expect(find.text('好的'), findsOneWidget);
       expect(attempts, 2);
+    });
+
+    testWidgets('a server error keeps the session and its context', (t) async {
+      final erroring = _ErrorTransport();
+      transportBuilder = () async => erroring;
+      await open(t);
+      await send(t, '你好');
+      expect(find.text(notice), findsOneWidget);
+      await t.tap(find.text('重试'));
+      await settle(t);
+      expect(clientsBuilt, 1, reason: '服务端报错连接还在，不该把对话上下文一起丢掉');
+    });
+
+    testWidgets('a failed connection starts a fresh session on retry', (
+      t,
+    ) async {
+      var attempts = 0;
+      transportBuilder = () async {
+        attempts++;
+        if (attempts == 1) throw StateError('no network');
+        return transport;
+      };
+      await open(t);
+      await send(t, question);
+      expect(clientsBuilt, 1);
+      await t.tap(find.text('重试'));
+      await settle(t);
+      expect(clientsBuilt, 2, reason: '连接没建起来，重试要重新读档案和记忆');
+      expect(find.text('好的'), findsOneWidget);
+    });
+
+    testWidgets('retry does not wipe what he is typing meanwhile', (t) async {
+      var attempts = 0;
+      transportBuilder = () async {
+        attempts++;
+        if (attempts == 1) throw StateError('no network');
+        return transport;
+      };
+      await open(t);
+      await send(t, question);
+      await t.enterText(find.byType(TextField), '另一句还没发的话');
+      await t.pump();
+      await t.tap(find.text('重试'));
+      await settle(t);
+      expect(find.text('好的'), findsOneWidget);
+      final field = t.widget<TextField>(find.byType(TextField));
+      expect(field.controller!.text, '另一句还没发的话');
+    });
+
+    testWidgets('an old notice cannot be retried once he moved on', (t) async {
+      var attempts = 0;
+      transportBuilder = () async {
+        attempts++;
+        if (attempts == 1) throw StateError('no network');
+        return transport;
+      };
+      await open(t);
+      await send(t, question);
+      expect(find.text('重试'), findsOneWidget);
+      await send(t, '换个问题');
+      expect(find.text('好的'), findsOneWidget);
+      expect(find.text('重试'), findsNothing);
     });
 
     testWidgets('the failure is logged with its exception type', (t) async {

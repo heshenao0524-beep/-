@@ -64,6 +64,15 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 安全提醒除外，仍然播放。
   bool outputMuted = false;
 
+  /// 设置静音。静音时停掉正在播的那一句，但安全提醒正在说时不打断它，
+  /// 否则按一下静音就把「先停下休息」这类话掐掉。
+  void setOutputMuted(bool muted) {
+    outputMuted = muted;
+    if (!muted) return;
+    if (_slot.active?.priority == ObservationPriority.safety) return;
+    unawaited(audioSink.flush().catchError((Object _) {}));
+  }
+
   final AudioSink audioSink;
   final LatencyLog latency;
   final LeakDetector _leak;

@@ -27,10 +27,12 @@ void main() {
     expect(find.text('健康与体能'), findsOneWidget);
     expect(find.text('每周 3 次 · 全身基础训练'), findsOneWidget);
 
-    // 两个分组：用户偏好 / 身体数据 / 训练档案 / 训练计划带副标题，安全与帮助组只有标题。
+    // 分组：用户偏好 / 身体数据 / 训练档案 / 训练计划带副标题，帮助组只有标题。
+    // 「隐私与账号」入口已有意下线（账号信息从点用户名进入），不应再出现。
     for (final title in ['用户偏好', '身体数据', '训练档案', '训练计划', '帮助与反馈']) {
       expect(find.text(title), findsOneWidget);
     }
+    expect(find.text('隐私与账号'), findsNothing);
     expect(find.text('查看您的历史问卷记录'), findsOneWidget);
     expect(find.text('查看体重与体脂变化'), findsOneWidget);
     expect(find.text('记录您的每一次训练信息'), findsOneWidget);

@@ -379,7 +379,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
     setState(() {
       _messages.add(_ChatMessage(role: _ChatRole.user, text: text));
       _sending = true;
-      _input.clear();
+      // 重试和建议按钮发的是预设的话，不能把他正在输入的另一句清掉。
+      if (preset == null) _input.clear();
     });
     _scrollToBottom();
 
@@ -676,7 +677,12 @@ class _AiCoachPageState extends State<AiCoachPage> {
         for (final message in _messages)
           _MessageBubble(
             message: message,
-            onRetry: message.retryText != null && !_sending
+            // 只有最后一条失败提示能重试：之后又聊了别的，再重发旧的会乱序。
+            onRetry:
+                message.retryText != null &&
+                    !_sending &&
+                    !_recording &&
+                    identical(message, _messages.last)
                 ? () => _retry(message)
                 : null,
           ),
@@ -913,11 +919,8 @@ class _MessageBubble extends StatelessWidget {
                 height: 1.6,
               ),
             ),
-            if (message.retryText != null)
-              TextButton(
-                onPressed: onRetry,
-                child: const Text('重试'),
-              ),
+            if (message.retryText != null && onRetry != null)
+              TextButton(onPressed: onRetry, child: const Text('重试')),
           ],
         ),
       );

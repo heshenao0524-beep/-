@@ -43,6 +43,8 @@ void main() {
     expect(find.text('11月4日'), findsOneWidget);
     expect(find.text('11月5日'), findsOneWidget);
     expect(find.text('今天'), findsOneWidget);
+    // 计划页不显示也不设置排期时间（时间在首页显示，通过添加动作面板和教练修改）。
+    expect(find.text('设置时间'), findsNothing);
     expect(find.text('全身基础'), findsNWidgets(2));
     expect(find.text('待训练'), findsNWidgets(2));
     expect(find.text('预计 30 分钟 · 2 个动作'), findsNWidgets(2));
