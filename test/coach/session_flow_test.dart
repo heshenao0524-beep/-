@@ -160,6 +160,42 @@ void main() {
       expect(flow.restTotal, const Duration(seconds: 120));
     });
 
+    test('the coach is told what really happened to the rest', () {
+      expect(flow.setRestSeconds(120), 120);
+      expect(flow.setRestSeconds(20), isNull, reason: '比现在短，没有改');
+      expect(flow.setRestSeconds(120), isNull, reason: '一样长，也没有改');
+      expect(flow.restTotal, const Duration(seconds: 120));
+    });
+
+    test('adding seconds builds on what is there, any number of times', () {
+      expect(flow.extendRestBy(30), 75);
+      expect(flow.extendRestBy(30), 105);
+      expect(flow.restTotal, const Duration(seconds: 105));
+    });
+
+    test('adding is capped, and nonsense amounts are brought into range', () {
+      flow.extendRestBy(9999); // 最多一次加 300 秒
+      expect(flow.restTotal, const Duration(seconds: 345));
+      for (var i = 0; i < 5; i++) {
+        flow.extendRestBy(300);
+      }
+      expect(flow.restTotal, const Duration(seconds: 600));
+    });
+
+    test('rest asked for during the set is added when the set ends', () {
+      final f = SessionFlow(exercises: const [squat], clock: () => now);
+      f.startFromDemo();
+      expect(f.extendRestBy(30), 75, reason: '计划的 45 秒再加 30');
+      f.finishSet(result(1));
+      expect(f.restTotal, const Duration(seconds: 75));
+    });
+
+    test('there is nothing to add outside a set or a rest', () {
+      final f = SessionFlow(exercises: const [squat], clock: () => now);
+      expect(f.extendRestBy(30), isNull, reason: '还在演示页');
+      expect(f.setRestSeconds(90), isNull);
+    });
+
     test('the coach rest time is clamped to something sensible', () {
       flow.setRestSeconds(99999);
       expect(flow.restTotal, const Duration(seconds: 600));

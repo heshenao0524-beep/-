@@ -264,10 +264,12 @@ class _SessionPageState extends State<SessionPage> {
     linaLog('session', '这一组停了：原因 $reason，$reps 次');
     // 做够了次数、或他自己说做不动了 / 点了结束，都按他的意思算一组；
     // 其他原因（出错、相机、刚开始就断）且没做几次的，当作没开始。
-    final byUser = reason == 'user_stop' || reason == 'coach_end';
+    // review：教练判断要复盘（start_review）。不能因为次数少就把它吞掉。
+    final byUser =
+        reason == 'user_stop' || reason == 'coach_end' || reason == 'review';
     if (reps < minRepsForSet && !byUser) {
       linaLog('session', '这一组只做了 $reps 次就停了（$reason），不算，重新来');
-      _restartThisSet();
+      _restartThisSet(reps);
       return;
     }
     if (_pendingReview) {
@@ -643,6 +645,24 @@ class _SessionPageState extends State<SessionPage> {
       }
     };
     session.onRestExtended = _flow.setRestSeconds;
+    session.onRestExtraRequested = _flow.extendRestBy;
+    // 教练要结束这一组：让训练页停下，之后走“一组结束”，页面决定去哪、教练收尾。
+    session.onEndSetRequested = () => _setController.stop('coach_end');
+    // 暂停和继续要真的停掉 / 恢复识别，不然语音说了暂停计数还在涨。
+    session.onPauseRequested = () {
+      if (_flow.stage == SessionStage.inSet) {
+        if (!_paused) _togglePause();
+      } else {
+        c.session.pause();
+      }
+    };
+    session.onResumeRequested = () {
+      if (_flow.stage == SessionStage.inSet && _paused) {
+        _togglePause();
+      } else {
+        c.session.resume();
+      }
+    };
     session.onFinishRequested = (early) => _flow.finishEarly();
     session.onErrorRecorded = (type, rep) {
       _setErrors.putIfAbsent(type, () => []).add(rep);
@@ -908,12 +928,12 @@ class _SessionPageState extends State<SessionPage> {
   }
 
   /// 这一组没做成：留在这一组，重新开始。计数器重建，教练说一句“咱们重新来”。
-  void _restartThisSet() {
+  void _restartThisSet(int reps) {
     _resetSetState();
     _paused = false;
     _setController = EmbeddedSetController();
     _setEpoch++;
-    _coach?.session.redoSet();
+    _coach?.session.redoSet(reps: reps);
     setState(() {});
   }
 

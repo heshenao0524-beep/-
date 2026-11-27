@@ -60,13 +60,22 @@ const trainingTools = <ToolDef>[
   ),
   ToolDef(
     name: 'set_rest_time',
-    description: '他很累时，把这组之后的休息时间调长。只能调长，不能调短。',
+    description:
+        '他要多休息一会儿（累了、说“再给我半分钟”）时，把这组之后的休息调长。只能调长，不能调短。'
+        '他说多加多久，就传 extra_seconds（在现在的休息上加）；也可以传 seconds（休息总秒数）。'
+        '返回里会写休息现在总共多少秒，没调成会说原因。',
     parameters: {
       'type': 'object',
       'properties': {
-        'seconds': {'type': 'integer', 'description': '休息总秒数'},
+        'extra_seconds': {
+          'type': 'integer',
+          'description': '在现在的休息上再加多少秒（5 到 300）',
+        },
+        'seconds': {
+          'type': 'integer',
+          'description': '休息总秒数（10 到 600），要比现在的长才有效',
+        },
       },
-      'required': ['seconds'],
     },
   ),
   ToolDef(

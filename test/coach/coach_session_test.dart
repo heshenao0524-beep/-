@@ -582,9 +582,12 @@ void main() {
       'a set that did not happen goes back to ready, not to the review',
       () async {
         await toInSet();
-        session.redoSet();
+        session.redoSet(reps: 1);
         expect(machine.state, TrainingState.ready);
-        expect(bridge.observations.last.text, contains('不要说去看复盘'));
+        final text = bridge.observations.last.text;
+        expect(text, contains('只做了1次就停了，不算一组'));
+        expect(text, contains('不进复盘页'), reason: '页面去向是事实');
+        expect(text, isNot(contains('像真人教练')), reason: '怎么说由教练自己定');
       },
     );
 

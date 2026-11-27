@@ -75,10 +75,13 @@ class SessionFlow extends ChangeNotifier {
     _resumeFromRep = 0;
     // 休息时长取计划值和教练建议值中较大的；教练在做组时建议的也算。
     final planned = Duration(seconds: exercise.restSeconds);
-    _restTotal = _coachRest != null && _coachRest! > planned
+    var total = _coachRest != null && _coachRest! > planned
         ? _coachRest!
         : planned;
+    total += _coachRestExtra; // 教练说“再加半分钟”：在这个基础上加
+    _restTotal = total > _maxRest ? _maxRest : total;
     _coachRest = null;
+    _coachRestExtra = Duration.zero;
     _restInPlace = restInPlace && !isLastOfAll;
     _restStartedAt = _clock();
     _restPaused = Duration.zero;
@@ -160,21 +163,55 @@ class SessionFlow extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 教练建议多休息：把休息时间设为 [seconds]（只加不减）。
-  void setRestSeconds(int seconds) {
+  static const _maxRest = Duration(seconds: 600);
+
+  /// 教练建议多休息：把休息总时间设为 [seconds]（只加不减）。
+  /// 返回实际生效的休息总秒数；没生效（比现在的短或一样）返回 null，让教练知道。
+  int? setRestSeconds(int seconds) {
     final d = Duration(seconds: seconds.clamp(10, 600));
     if (_stage == SessionStage.rest) {
-      if (d > _restTotal) {
-        _restTotal = d;
-        notifyListeners();
-      }
-      return;
+      if (d <= _restTotal) return null;
+      _restTotal = d;
+      notifyListeners();
+      return d.inSeconds;
     }
     // 还没到休息（教练在做组时就建议了）：记下，休息开始时生效。
     if (_stage == SessionStage.inSet || _stage == SessionStage.forcedReview) {
-      if (_coachRest == null || d > _coachRest!) _coachRest = d;
+      final planned = Duration(seconds: exercise.restSeconds);
+      final current = _coachRest != null && _coachRest! > planned
+          ? _coachRest!
+          : planned;
+      if (d <= current) return null;
+      _coachRest = d;
+      return d.inSeconds;
     }
+    return null;
   }
+
+  /// 他说“再给我半分钟”：在现在的休息上加 [seconds] 秒，教练不用知道现在是多少。
+  /// 返回加完以后的休息总秒数；现在不在能加的阶段返回 null。
+  int? extendRestBy(int seconds) {
+    final add = Duration(seconds: seconds.clamp(5, 300));
+    if (_stage == SessionStage.rest) {
+      final next = _restTotal + add;
+      _restTotal = next > _maxRest ? _maxRest : next;
+      notifyListeners();
+      return _restTotal.inSeconds;
+    }
+    if (_stage == SessionStage.inSet || _stage == SessionStage.forcedReview) {
+      _coachRestExtra += add;
+      final planned = Duration(seconds: exercise.restSeconds);
+      final base = _coachRest != null && _coachRest! > planned
+          ? _coachRest!
+          : planned;
+      final total = base + _coachRestExtra;
+      return (total > _maxRest ? _maxRest : total).inSeconds;
+    }
+    return null;
+  }
+
+  /// 教练在休息开始前说要加的时间，休息开始时加上。
+  Duration _coachRestExtra = Duration.zero;
 
   /// 教练在休息开始前建议的休息时长。
   Duration? _coachRest;

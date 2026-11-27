@@ -185,13 +185,13 @@ class CoachSession {
   }
 
   /// 这一组刚开始就停了，不算：回到准备状态重新来。
-  void redoSet() {
+  void redoSet({int reps = 0}) {
     machine.tryGo(TrainingState.setEnd);
     machine.tryGo(TrainingState.review);
     machine.tryGo(TrainingState.ready);
     bridge.sendObservation(
-      '[观察] 这一组刚开始就停了，没做成，不算一组，重新来\n'
-      '[需要回应] 像真人教练一样简短地说一句，让他准备好再开始；不要说去看复盘',
+      '[观察] 这一组只做了$reps次就停了，不算一组，页面回到准备状态，不进复盘页\n'
+      '[需要回应] 一句话，让他准备好再开始',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 50,
@@ -245,6 +245,7 @@ class CoachSession {
   void _onBridgeEvent(BridgeEvent e) {
     switch (e) {
       case UserTranscript():
+        _userTurns++;
         if (SafetyKeywords.triggered(e.text)) {
           _handleSafety(e.text);
         } else {
@@ -274,8 +275,19 @@ class CoachSession {
   /// 教练判断需要强制复盘。页面在本次动作结束后进入动作暂停页。
   void Function()? onReviewRequested;
 
-  /// 教练建议调长休息。
-  void Function(int seconds)? onRestExtended;
+  /// 教练建议调长休息。返回实际生效的休息总秒数；没生效返回 null。
+  int? Function(int seconds)? onRestExtended;
+
+  /// 他说“再给我半分钟”：在现在的休息上加。返回加完以后的休息总秒数。
+  int? Function(int seconds)? onRestExtraRequested;
+
+  /// 教练要结束这一组。页面让训练页停下，之后走正常的“一组结束”流程
+  ///（页面决定去哪、教练再收尾）。没挂时退回到只改教练这边的状态。
+  void Function()? onEndSetRequested;
+
+  /// 教练要暂停 / 恢复。页面真的停掉或恢复识别，计数才不会照涨。
+  void Function()? onPauseRequested;
+  void Function()? onResumeRequested;
 
   /// 他说要结束训练（教练已确认）。
   void Function(bool early)? onFinishRequested;
@@ -298,19 +310,35 @@ class CoachSession {
 
     switch (call.name) {
       case 'start_set':
-        if (!s.allows(UserIntent.startSet)) {
+        if (s == TrainingState.paused) {
+          // 暂停时他说“继续 / 开始”，意思就是接着做。
+          result = _resume(deny);
+        } else if (!s.allows(UserIntent.startSet)) {
           result = deny('现在不是开始下一组的时候');
         } else {
           onStartSetRequested?.call();
           result = {'ok': true};
         }
       case 'pause_training':
-        result = machine.pause() ? {'ok': true} : deny('现在不能暂停');
+        if (onPauseRequested == null) {
+          result = machine.pause() ? {'ok': true} : deny('现在不能暂停');
+        } else if (!machine.canGo(TrainingState.paused)) {
+          result = deny('现在不能暂停');
+        } else {
+          onPauseRequested!();
+          result = machine.state == TrainingState.paused
+              ? {'ok': true}
+              : deny('没能暂停');
+        }
       case 'resume_training':
-        result = machine.resume() ? {'ok': true} : deny('现在没有暂停');
+        result = _resume(deny);
       case 'end_set':
         if (!s.allows(UserIntent.endSet) || s != TrainingState.inSet) {
           result = deny('现在不在做组');
+        } else if (onEndSetRequested != null) {
+          // 让训练页停下，页面再走“一组结束”：决定去哪、让教练收尾。
+          onEndSetRequested!();
+          result = {'ok': true, 'reps': orchestrator.repCount};
         } else {
           orchestrator.endSet();
           result = {'ok': true, 'reps': orchestrator.repCount};
@@ -345,16 +373,34 @@ class CoachSession {
         }
       case 'set_rest_time':
         final sec = call.arguments['seconds'];
-        if (sec is! num || sec < 10 || sec > 600) {
+        final extra = call.arguments['extra_seconds'];
+        if (extra is num) {
+          if (extra < 5 || extra > 300) {
+            result = deny('加的时间不合理');
+          } else {
+            final total = onRestExtraRequested?.call(extra.toInt());
+            result = total == null
+                ? deny('现在加不了休息时间')
+                : {'ok': true, 'rest_total_seconds': total};
+          }
+        } else if (sec is! num || sec < 10 || sec > 600) {
           result = deny('休息时间不合理');
         } else {
-          onRestExtended?.call(sec.toInt());
-          result = {'ok': true, 'seconds': sec.toInt()};
+          final total = onRestExtended?.call(sec.toInt());
+          result = total == null
+              ? deny('休息时间没有改：只能调长，不能调短，现在的已经够长了')
+              : {'ok': true, 'rest_total_seconds': total};
         }
       case 'finish_training':
         if (!s.hasSession) {
           result = deny('现在没有训练');
+        } else if (_finishAskedAtTurn == null ||
+            _userTurns == _finishAskedAtTurn) {
+          // 结束训练不能撤回：先问他，他回答之后再调用一次才执行。
+          _finishAskedAtTurn = _userTurns;
+          result = deny('还没有得到他的确认。先问他是不是要结束，他明确说结束之后再调用一次');
         } else {
+          _finishAskedAtTurn = null;
           onFinishRequested?.call(call.arguments['early'] != false);
           result = {'ok': true};
         }
@@ -390,6 +436,20 @@ class CoachSession {
     );
   }
 
+  /// 他说过几次话。结束训练要隔着他的一次回答才算确认过。
+  int _userTurns = 0;
+  int? _finishAskedAtTurn;
+
+  /// 恢复：页面真的恢复识别，状态机回到暂停前。
+  Map<String, Object?> _resume(Map<String, Object?> Function(String) deny) {
+    if (machine.state != TrainingState.paused) return deny('现在没有暂停');
+    if (onResumeRequested == null) {
+      return machine.resume() ? {'ok': true} : deny('没能恢复');
+    }
+    onResumeRequested!();
+    return machine.state != TrainingState.paused ? {'ok': true} : deny('没能恢复');
+  }
+
   Future<void> _saveMemory(ToolCall call, String kind, String text) async {
     var ok = false;
     try {
@@ -407,7 +467,8 @@ class CoachSession {
 
   /// 记账型工具成功时不让教练再开口；失败或需要告诉用户结果时才说。
   bool _toolNeedsReply(String tool, Map<String, Object?> result) {
-    const silentWhenOk = {'record_weight', 'dispute_error'};
+    // end_set 成功后页面会走“一组结束”，那条观察会让教练收尾，工具结果不再另说一句。
+    const silentWhenOk = {'record_weight', 'dispute_error', 'end_set'};
     if (silentWhenOk.contains(tool) && result['ok'] == true) return false;
     return _speechAllowed;
   }

@@ -1271,18 +1271,186 @@ void main() {
       await pumpAsync(t);
       expect(bridge.toolResults['c-set_rest_time'], {
         'ok': true,
-        'seconds': 90,
+        'rest_total_seconds': 90,
       });
       await endSetAndWrapUp(t, 12);
       expect(find.text('/ 90s'), findsOneWidget);
     });
 
-    testWidgets('finish_training jumps to the summary', (t) async {
+    testWidgets('a shorter rest is refused, and the coach is told why', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      flawedReps([2, 5, 8]);
+      call('set_rest_time', {'seconds': 30});
+      await pumpAsync(t);
+      final r = bridge.toolResults['c-set_rest_time']!;
+      expect(r['ok'], false);
+      expect(r['reason'], contains('只能调长'));
+      await endSetAndWrapUp(t, 12);
+      expect(find.text('/ 45s'), findsOneWidget, reason: '没有改');
+    });
+
+    testWidgets('"give me another half minute" adds to the rest', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      flawedReps([2, 5, 8]);
+      await endSetAndWrapUp(t, 12);
+      expect(find.text('/ 45s'), findsOneWidget);
+      call('set_rest_time', {'extra_seconds': 30});
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-set_rest_time'], {
+        'ok': true,
+        'rest_total_seconds': 75,
+      });
+      expect(find.text('/ 75s'), findsOneWidget);
+      call('set_rest_time', {'extra_seconds': 30});
+      await pumpAsync(t);
+      expect(find.text('/ 105s'), findsOneWidget, reason: '再加一次就再加');
+    });
+
+    testWidgets('extra rest asked for during the set is there when it ends', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      flawedReps([2, 5, 8]);
+      call('set_rest_time', {'extra_seconds': 30});
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-set_rest_time']!['ok'], true);
+      await endSetAndWrapUp(t, 12);
+      expect(find.text('/ 75s'), findsOneWidget);
+    });
+
+    testWidgets('finish_training waits for him to say yes', (t) async {
       await open(t);
       await toSet(t);
       call('finish_training', {'early': true});
       await pumpAsync(t);
+      final first = bridge.toolResults['c-finish_training']!;
+      expect(first['ok'], false);
+      expect(first['reason'], contains('确认'));
+      expect(find.text('今天的训练完成了'), findsNothing);
+
+      // 他回答之后再调用，才执行。
+      bridge.controller.add(const UserTranscript('嗯，结束吧'));
+      await pumpAsync(t);
+      call('finish_training', {'early': true});
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-finish_training'], {'ok': true});
       expect(find.text('今天的训练完成了'), findsOneWidget);
+    });
+
+    testWidgets('asking twice in a row without an answer is still not a yes', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      call('finish_training');
+      await pumpAsync(t);
+      call('finish_training');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-finish_training']!['ok'], false);
+      expect(find.text('今天的训练完成了'), findsNothing);
+    });
+
+    testWidgets(
+      'end_set stops the camera, and the page then wraps the set up',
+      (t) async {
+        await open(t);
+        await toSet(t);
+        cameraStartsSet(12);
+        final stops = <String>[];
+        embedded!.controller!.attach(
+          pause: () {},
+          resume: () {},
+          stop: stops.add,
+          isPaused: () => false,
+        );
+        embedded!.onCount(9);
+        embedded!.runtime()!.session.orchestrator.repCount = 9;
+        call('end_set');
+        await pumpAsync(t);
+        expect(stops, ['coach_end']);
+        expect(bridge.toolResults['c-end_set']!['ok'], true);
+        expect(
+          bridge.toolReplies['c-end_set'],
+          false,
+          reason: '收尾由“一组结束”的观察触发，不另说一句',
+        );
+        // 训练页停下后回报原因，页面照常走一组结束。
+        embedded!.onSetStopped('coach_end', 9);
+        await t.pump();
+        final wrap = bridge.observations.firstWhere(
+          (o) => o.text.contains('一句收尾'),
+        );
+        expect(wrap.text, contains('完成9次'));
+        expect(
+          embedded!.runtime()!.machine.state,
+          TrainingState.setEnd,
+          reason: '页面和教练这边一起到了“一组结束”',
+        );
+      },
+    );
+
+    testWidgets('a voice pause really pauses recognition, and so does resume', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      var paused = 0, resumed = 0;
+      ctrlHooks(
+        embedded!.controller!,
+        onPause: () => paused++,
+        onResume: () => resumed++,
+      );
+      call('pause_training');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-pause_training'], {'ok': true});
+      expect(paused, 1);
+      expect(embedded!.runtime()!.machine.state, TrainingState.paused);
+
+      call('resume_training');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-resume_training'], {'ok': true});
+      expect(resumed, 1);
+      expect(embedded!.runtime()!.machine.state, TrainingState.inSet);
+    });
+
+    testWidgets(
+      'saying "continue" while paused resumes, whichever tool he picks',
+      (t) async {
+        await open(t);
+        await toSet(t);
+        cameraStartsSet(12);
+        var paused = 0, resumed = 0;
+        ctrlHooks(
+          embedded!.controller!,
+          onPause: () => paused++,
+          onResume: () => resumed++,
+        );
+        call('pause_training');
+        await pumpAsync(t);
+        call('start_set');
+        await pumpAsync(t);
+        expect(bridge.toolResults['c-start_set'], {'ok': true});
+        expect(resumed, 1);
+        expect(embedded!.runtime()!.machine.state, TrainingState.inSet);
+      },
+    );
+
+    testWidgets('resuming when not paused is refused', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      call('resume_training');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-resume_training']!['ok'], false);
     });
 
     testWidgets('an absurd rest time is refused and nothing changes', (
