@@ -2,6 +2,7 @@ import '../api/business/questionnaire_api.dart';
 import '../api/business/user_preferences_api.dart';
 import '../api/system/dict/dict_service.dart';
 import '../models/dict_item.dart';
+import '../utils/lina_log.dart';
 
 /// 档案：问卷和偏好里与教练有关的几项，已翻译成中文。拿不到的字段是 null 或空，
 /// 不编造。
@@ -48,7 +49,10 @@ class ProfileLoader {
       nickname = _text(p.nickName) ?? nickname;
       goal = await _label('training_goal', p.goalType);
       level = _text(p.trainingExperience);
-    } catch (_) {}
+    } catch (e) {
+      // 只记哪一步没取到和原因，不记内容。以前这里什么都不留，教练不认识他也没处查。
+      linaLog('profile', '读偏好失败：${e.runtimeType}: $e');
+    }
 
     try {
       final list = await _q.listMine();
@@ -71,8 +75,15 @@ class ProfileLoader {
         }
         injuries = labels;
       }
-    } catch (_) {}
+    } catch (e) {
+      linaLog('profile', '读问卷失败：${e.runtimeType}: $e');
+    }
 
+    linaLog(
+      'profile',
+      '档案：名字${nickname == null ? '没有' : '有'}，目标${goal == null ? '没有' : '有'}，'
+          '经验${level == null ? '没有' : '有'}，伤病 ${injuries.length} 项',
+    );
     return UserProfile(
       nickname: nickname,
       goal: goal,

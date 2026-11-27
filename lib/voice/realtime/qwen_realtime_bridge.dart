@@ -43,21 +43,19 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   final TransportFactory transportFactory;
 
-  /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色。
+  /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色，这是现在的做法。
   ///
-  /// 训练、电话共用同一个，保证是同一个人的声音。默认 Tina（甜甜）：百炼音色列表里
-  /// 描述是“温暖亲切，解决问题一点都不含糊”，适合温和但有主见的教练，也是
-  /// qwen3.5 / qwen3.8 omni 实时模型的默认音色。我们用的 qwen-audio-3.1-realtime-flash
-  /// 不在那份列表里，所以服务端拒绝这个音色时会自动退回默认音色（见 [_voiceRejected]）。
-  /// 构建时可用 `--dart-define=LINA_COACH_VOICE=<音色名>` 换别的，传 `default` 用服务端默认。
+  /// 真机实测：qwen-audio-3.1-realtime-flash 不认千问 Omni 音色表里的 Tina，服务端回
+  /// “Unsupported voice”，它支持的是 longanlingxin 这一类（龙安系列，完整列表在那条报错
+  /// 里）。所以默认不指定，用服务端自己的声音。要换音色，构建时加
+  /// `--dart-define=LINA_COACH_VOICE=<音色名>`，音色名要用服务端报错里列出的那些，
+  /// 写错了会话配置会被拒绝，教练就没有声音。
   final String voice;
 
-  static const coachVoiceDefault = String.fromEnvironment(
-    'LINA_COACH_VOICE',
-    defaultValue: 'Tina',
-  );
+  static const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
 
   /// 服务端拒绝过这个音色：之后的会话（含重连）都不再带它。
+  /// 默认不指定音色，只有手动指定了别的音色名才会用到。
   bool _voiceRejected = false;
 
   /// 当前连接的会话配置有没有被服务端确认（收到 session.updated）。
@@ -520,7 +518,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
         if (!_sessionConfirmed && _sendVoice) {
           _voiceRejected = true;
           linaLog(_area, '音色 $voice 不可用，改用默认音色');
-          _send({'type': 'session.update', 'session': _sessionConfig()});
+          // 只重发和音色有关的配置：服务端开始处理音频以后不让再改 turn_detection，
+          // 整份重发会多出一条 “Cannot update turn_detection” 的报错。
+          final retry = _sessionConfig()..remove('turn_detection');
+          _send({'type': 'session.update', 'session': retry});
         }
       case 'session.updated':
         _sessionConfirmed = true;

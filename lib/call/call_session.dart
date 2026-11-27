@@ -115,7 +115,16 @@ class CallSession {
     MemorySnapshot snap = const MemorySnapshot(firstTimeUser: false);
     try {
       snap = await memory.snapshot();
-    } catch (_) {}
+    } catch (e) {
+      linaLog('call', '读记忆失败：${e.runtimeType}: $e');
+    }
+    linaLog(
+      'call',
+      '提示词用到的：名字${(profile.nickname ?? '').isEmpty ? '没有' : '有'}，'
+          '偏好 ${snap.preferences.length} 条，身体 ${snap.bodyStatus.length} 条，'
+          '摘要 ${snap.recentSummaries.length} 条，成长档案 ${snap.growth.length} 个动作，'
+          '记忆${snap.enabled ? '开' : '关'}',
+    );
 
     final prompt = buildCallPrompt(
       profile: profile,

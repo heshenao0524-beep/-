@@ -65,9 +65,10 @@ void main() {
     );
   });
 
-  test('Lina has her own voice by default', () {
+  test('no voice is named by default: the server voice is used', () {
+    // 真机：qwen-audio-3.1-realtime-flash 不认 Tina（Unsupported voice）。
     final session = transport.sent.first['session'] as Map;
-    expect(session['voice'], 'Tina');
+    expect(session.containsKey('voice'), isFalse);
   });
 
   test('"default" leaves the server default voice', () async {
@@ -98,6 +99,11 @@ void main() {
     final updates = t.sent.where((e) => e['type'] == 'session.update').toList();
     expect(updates, hasLength(2), reason: '去掉音色再配一次');
     expect((updates.last['session'] as Map).containsKey('voice'), isFalse);
+    expect(
+      (updates.last['session'] as Map).containsKey('turn_detection'),
+      isFalse,
+      reason: '服务端开始处理音频后不让再改 turn_detection，重发时不带',
+    );
     await b.close();
   });
 
