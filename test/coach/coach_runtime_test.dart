@@ -374,38 +374,41 @@ void main() {
       await rt.dispose();
     });
 
-    test('coach mute reaches the real bridge: silent, and he can unmute', () async {
-      final transport = _QuietTransport();
-      final sink = _CountingSink();
-      final rt = (await CoachRuntime.start(
-        action: _action,
-        prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
-        facts: _facts,
-        link: ValueNotifier(CoachLink.idle),
-        bridgeOverride: QwenRealtimeBridge(
-          transportFactory: () async => transport,
-          audioSink: sink,
-        ),
-        mic: NoMic(),
-      ))!;
-      String delta() => base64Encode(Uint8List.fromList([1, 2, 3, 4]));
+    test(
+      'coach mute reaches the real bridge: silent, and he can unmute',
+      () async {
+        final transport = _QuietTransport();
+        final sink = _CountingSink();
+        final rt = (await CoachRuntime.start(
+          action: _action,
+          prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+          facts: _facts,
+          link: ValueNotifier(CoachLink.idle),
+          bridgeOverride: QwenRealtimeBridge(
+            transportFactory: () async => transport,
+            audioSink: sink,
+          ),
+          mic: NoMic(),
+        ))!;
+        String delta() => base64Encode(Uint8List.fromList([1, 2, 3, 4]));
 
-      // 开口前就按了静音：开场白不出声。
-      rt.setCoachMuted(true);
-      transport.incoming.add(
-        jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
-      );
-      await pump();
-      expect(sink.written, 0);
+        // 开口前就按了静音：开场白不出声。
+        rt.setCoachMuted(true);
+        transport.incoming.add(
+          jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
+        );
+        await pump();
+        expect(sink.written, 0);
 
-      rt.setCoachMuted(false);
-      transport.incoming.add(
-        jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
-      );
-      await pump();
-      expect(sink.written, 1);
-      await rt.dispose();
-    });
+        rt.setCoachMuted(false);
+        transport.incoming.add(
+          jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
+        );
+        await pump();
+        expect(sink.written, 1);
+        await rt.dispose();
+      },
+    );
 
     test('errors are dropped outside a set, not told to the coach', () async {
       final (rt, bridge) = await started();

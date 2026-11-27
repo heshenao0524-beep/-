@@ -546,6 +546,12 @@ void main() {
         await endSetAndWrapUp(t, 12);
         expect(find.byKey(const ValueKey('rest-in-place')), findsNothing);
         expect(find.text('完成训练'), findsOneWidget);
+        // 告诉教练的页面去向也要和页面一致，不能说“留在训练画面”。
+        final wrap = bridge.observations.firstWhere(
+          (o) => o.text.contains('一句收尾'),
+        );
+        expect(wrap.text, contains('接下来：进复盘页'));
+        expect(wrap.text, isNot(contains('不进复盘页')));
       },
     );
   });

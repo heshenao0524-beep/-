@@ -3,15 +3,25 @@ import 'package:flutter_lina/coach/set_stats.dart';
 import 'package:flutter_lina/voice/realtime/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// 按第 1、2、3… 次记上用时（毫秒）。
+SetStats withTimes(SetStats s, List<int> ms) {
+  for (var i = 0; i < ms.length; i++) {
+    s.addConcentric(i + 1, ms[i]);
+  }
+  return s;
+}
+
 void main() {
   const builder = ObservationBuilder();
 
   test('peak observation with an error matches the plan example', () {
-    final stats = SetStats()
-      ..addError('塌腕', 4, side: 'right')
-      ..addError('塌腕', 6)
-      ..addError('塌腕', 7)
-      ..concentricMs.addAll([1800, 1800, 1800, 2200, 2200, 2200]);
+    final stats = withTimes(
+      SetStats()
+        ..addError('塌腕', 4, side: 'right')
+        ..addError('塌腕', 6)
+        ..addError('塌腕', 7),
+      [1800, 1800, 1800, 2200, 2200, 2200],
+    );
     final text = builder.peak(
       setIndex: 2,
       repIndex: 7,
@@ -24,7 +34,7 @@ void main() {
     expect(text, contains('[观察] 第2组 第7/12次 到顶点'));
     expect(text, contains('塌腕（右手）'));
     expect(text, contains('本组塌腕第3次（第4、6、7次）'));
-    expect(text, contains('每次用力阶段的用时：前3次平均1.8秒，最近3次平均2.2秒'));
+    expect(text, contains('用力阶段的用时：最先记到的3次平均1.8秒，最近记到的3次平均2.2秒'));
     expect(text, isNot(contains('慢')), reason: '只给数字，不下结论');
     expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
@@ -73,10 +83,12 @@ void main() {
   });
 
   group('set end carries facts, not a verdict', () {
-    SetStats stats() => SetStats()
-      ..addError('塌腕', 4)
-      ..addError('塌腕', 6)
-      ..concentricMs.addAll([1200, 1300, 1200, 1600, 1800, 2100]);
+    SetStats stats() => withTimes(
+      SetStats()
+        ..addError('塌腕', 6)
+        ..addError('塌腕', 4),
+      [1200, 1300, 1200, 1600, 1800, 2100],
+    );
 
     String build({bool clean = false, int? target = 12}) => builder.setEnd(
       setIndex: 2,
@@ -84,7 +96,6 @@ void main() {
       stats: stats(),
       targetReps: target,
       weightKg: 20,
-      rest: const Duration(seconds: 90),
       clean: clean,
     );
 
@@ -92,28 +103,29 @@ void main() {
       final text = build();
       expect(text, contains('第2组结束，完成12次，重量20公斤'));
       expect(text, contains('目标12次'));
-      expect(text, contains('塌腕2次（第4、6次）'));
-      expect(text, contains('每次用力阶段的用时（秒）：1.2、1.3、1.2、1.6、1.8、2.1'));
+      expect(text, contains('塌腕2次（第4、6次）'), reason: '按第几次排好，不按到达先后');
+      expect(
+        text,
+        contains('每次用力阶段的用时（秒）：第1次1.2、第2次1.3、第3次1.2、第4次1.6、第5次1.8、第6次2.1'),
+      );
     });
 
     test('a disputed error says so', () {
       final s = SetStats()
         ..addError('塌腕', 4)
         ..dispute('塌腕');
-      final text = builder.setEnd(
-        setIndex: 1,
-        reps: 10,
-        stats: s,
-        rest: const Duration(seconds: 90),
-      );
+      final text = builder.setEnd(setIndex: 1, reps: 10, stats: s);
       expect(text, contains('塌腕1次（第4次），他认为没有这个问题'));
     });
 
     test('where the page goes next is a fact, not praise or an order', () {
       final review = build();
-      expect(review, contains('接下来：进复盘页，休息90秒'));
+      expect(review, contains('接下来：进复盘页'));
       final stay = build(clean: true);
-      expect(stay, contains('接下来：不进复盘页，留在训练画面休息90秒'));
+      expect(stay, contains('接下来：不进复盘页，留在训练画面休息'));
+      // 休息多久页面自己定（计划里的时间、教练调长的时间），观察里不写一个可能不对的数。
+      expect(review, isNot(contains('90')));
+      expect(stay, isNot(contains('90')));
       for (final text in [review, stay]) {
         for (final verdict in ['做得很好', '不用看复盘', '具体夸他', '让他去看手机']) {
           expect(text, isNot(contains(verdict)), reason: verdict);
@@ -124,12 +136,7 @@ void main() {
     });
 
     test('without timing data there is no pace line', () {
-      final text = builder.setEnd(
-        setIndex: 1,
-        reps: 12,
-        stats: SetStats(),
-        rest: const Duration(seconds: 90),
-      );
+      final text = builder.setEnd(setIndex: 1, reps: 12, stats: SetStats());
       expect(text, isNot(contains('用时')));
     });
   });
@@ -209,9 +216,14 @@ void main() {
     'observations contain no English identifiers the coach could read out',
     () {
       final detector = LeakDetector();
-      final stats = SetStats()
-        ..addError('塌腕', 4)
-        ..concentricMs.addAll([1800, 1800, 1800, 2520, 2520, 2520]);
+      final stats = withTimes(SetStats()..addError('塌腕', 4), [
+        1800,
+        1800,
+        1800,
+        2520,
+        2520,
+        2520,
+      ]);
       final text = builder.peak(
         setIndex: 2,
         repIndex: 7,
@@ -233,7 +245,6 @@ void main() {
         setIndex: 1,
         reps: 12,
         stats: SetStats(),
-        rest: const Duration(seconds: 90),
         growth: growth,
       );
       expect(t, contains(growth));

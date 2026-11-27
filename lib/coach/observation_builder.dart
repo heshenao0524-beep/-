@@ -29,7 +29,7 @@ class ObservationBuilder {
       final side = currentErrorSide == null
           ? ''
           : '（${_side(currentErrorSide)}）';
-      final reps = rec == null ? '' : '（第${rec.reps.join('、')}次）';
+      final reps = rec == null ? '' : '（第${_sorted(rec.reps)}次）';
       b.writeln(
         '本次：$currentError$side。本组$currentError第${rec?.count ?? 1}次$reps',
       );
@@ -41,7 +41,8 @@ class ObservationBuilder {
     final pace = stats.paceSeconds;
     if (pace != null) {
       b.writeln(
-        '每次用力阶段的用时：前3次平均${_sec(pace.first)}秒，最近3次平均${_sec(pace.last)}秒',
+        '用力阶段的用时：最先记到的3次平均${_sec(pace.first)}秒，'
+        '最近记到的3次平均${_sec(pace.last)}秒',
       );
     }
     if (recentUtterances.isNotEmpty) {
@@ -67,7 +68,6 @@ class ObservationBuilder {
     required SetStats stats,
     int? targetReps,
     double? weightKg,
-    required Duration rest,
     String? growth,
     bool clean = false,
   }) {
@@ -80,22 +80,25 @@ class ObservationBuilder {
     final errors = [
       for (final e in stats.errors.entries)
         if (e.value.count > 0)
-          '${e.key}${e.value.count}次（第${e.value.reps.join('、')}次）'
+          '${e.key}${e.value.count}次（第${_sorted(e.value.reps)}次）'
               '${e.value.disputed ? '，他认为没有这个问题' : ''}',
     ];
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
-    final seconds = stats.concentricSeconds;
-    if (seconds.isNotEmpty) {
-      b.writeln('每次用力阶段的用时（秒）：${seconds.map(_sec).join('、')}');
+    final timed = stats.timedReps;
+    if (timed.isNotEmpty) {
+      b.writeln(
+        '每次用力阶段的用时（秒）：'
+        '${timed.map((e) => '第${e.$1}次${_sec(e.$2)}').join('、')}',
+      );
     }
     if (growth != null) b.writeln('他这个动作以前的经历：$growth');
     if (clean) {
       b.writeln(
-        '接下来：不进复盘页，留在训练画面休息${rest.inSeconds}秒；'
+        '接下来：不进复盘页，留在训练画面休息；'
         '休息时你保持安静，剩10秒时系统会再叫你提醒他',
       );
     } else {
-      b.writeln('接下来：进复盘页，休息${rest.inSeconds}秒，手机上会显示这一组的复盘');
+      b.writeln('接下来：进复盘页，手机上会显示这一组的复盘和休息倒计时');
     }
     b.write(
       '[需要回应] 一句收尾：真人教练会说的那种，按这一组实际的情况说；'
@@ -147,6 +150,9 @@ class ObservationBuilder {
   String context(String fact) => '[观察] $fact';
 
   static String _sec(double s) => s.toStringAsFixed(1);
+
+  /// 错误是按到达顺序记的，后到的可能是更早的一次；给教练看的按次数排好。
+  static String _sorted(List<int> reps) => ([...reps]..sort()).join('、');
 
   static String _side(String side) => side == 'left' ? '左手' : '右手';
 

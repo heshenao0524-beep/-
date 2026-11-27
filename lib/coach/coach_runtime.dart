@@ -263,7 +263,7 @@ class CoachRuntime {
   /// [startFrom] 是续做时已经做完的次数（强制复盘后“继续训练”）。
   void onSetStarted(int targetReps, {int startFrom = 0}) {
     adapter.reset(startFrom: startFrom);
-    session.startSet(targetReps: targetReps);
+    session.startSet(targetReps: targetReps, continuing: startFrom > 0);
     session.orchestrator.repCount = startFrom;
     session.beginSetNow();
   }

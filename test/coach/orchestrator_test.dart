@@ -210,7 +210,7 @@ void main() {
       );
     }
     final text = bridge.sent.last.text;
-    expect(text, contains('前3次平均1.8秒，最近3次平均2.5秒'));
+    expect(text, contains('最先记到的3次平均1.8秒，最近记到的3次平均2.5秒'));
     expect(text, isNot(contains('吃力')));
   });
 
@@ -250,6 +250,60 @@ void main() {
     }
     expect(bridge.sent, hasLength(7));
     expect(bridge.sent.last.text, contains('第7/12次'));
-    expect(bridge.sent.last.text, contains('前3次平均1.0秒，最近3次平均1.6秒'));
+    expect(bridge.sent.last.text, contains('最先记到的3次平均1.0秒，最近记到的3次平均1.6秒'));
+  });
+
+  test('a rep the adapter could not time stays a gap at the set end', () {
+    // 暂停后接着做：第 3 次顶点没有用时。组末的列表要写第几次，不能让后面的错位。
+    for (var i = 1; i <= 5; i++) {
+      o.onPerception(
+        RepPhaseEvent(
+          0,
+          phase: RepPhase.peak,
+          repIndex: i,
+          concentricMs: i == 3 ? null : 1000 + i * 100,
+        ),
+      );
+    }
+    bridge.sent.clear();
+    o.endSet();
+    final text = bridge.sent.single.text;
+    expect(text, contains('第1次1.1、第2次1.2、第4次1.4、第5次1.5'));
+    expect(text, isNot(contains('第3次')));
+  });
+
+  test('continuing after a forced review keeps what the set already has', () {
+    o.onPerception(
+      FormErrorEvent(0, errorType: '塌腕', repIndex: 2, side: 'right'),
+    );
+    for (var i = 1; i <= 3; i++) {
+      o.onPerception(
+        RepPhaseEvent(
+          0,
+          phase: RepPhase.peak,
+          repIndex: i,
+          concentricMs: 1000 + i * 100,
+        ),
+      );
+    }
+    // 复盘页点「继续训练」：从第 3 次接着做。
+    o.startSet(targetReps: 12, continuing: true);
+    o.repCount = 3;
+    o.onPerception(
+      RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 4, concentricMs: 1500),
+    );
+    bridge.sent.clear();
+    o.endSet();
+    final text = bridge.sent.single.text;
+    expect(text, contains('塌腕1次（第2次）'));
+    expect(text, contains('第1次1.1、第2次1.2、第3次1.3、第4次1.5'));
+  });
+
+  test('a fresh set starts from nothing', () {
+    o.onPerception(
+      RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1, concentricMs: 1100),
+    );
+    o.startSet(targetReps: 12);
+    expect(o.stats.timedReps, isEmpty);
   });
 }

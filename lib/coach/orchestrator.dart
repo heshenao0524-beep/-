@@ -58,11 +58,18 @@ class Orchestrator {
     }
   }
 
-  void startSet({required int targetReps, double? weightKg}) {
+  ///
+  /// [continuing]：强制复盘后接着做同一组。前面做过的次数的错误和用时还属于这一组，
+  /// 不能清掉，否则组末告诉教练“完成12次”却只列得出后几次。
+  void startSet({
+    required int targetReps,
+    double? weightKg,
+    bool continuing = false,
+  }) {
     this.targetReps = targetReps;
     this.weightKg = weightKg ?? this.weightKg;
     repCount = 0;
-    stats = _newStats();
+    if (!continuing) stats = _newStats();
     _currentError = _currentErrorSide = _pendingError = null;
   }
 
@@ -108,7 +115,7 @@ class Orchestrator {
         // 向心时长随顶点事件一起到（适配器在顶点算出来），要在报数前记下，
         // 这样本次的用时也在本次的观察里。
         final ms = e.concentricMs;
-        if (ms != null) stats.concentricMs.add(ms);
+        if (ms != null) stats.addConcentric(e.repIndex, ms);
         _announcePeak(e);
       case RepPhase.end:
       case RepPhase.start:
@@ -150,7 +157,6 @@ class Orchestrator {
         stats: stats,
         targetReps: targetReps,
         weightKg: weightKg,
-        rest: config.defaultRest,
         growth: growth,
         clean: clean,
       ),

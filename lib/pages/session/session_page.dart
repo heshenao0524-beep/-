@@ -291,7 +291,11 @@ class _SessionPageState extends State<SessionPage> {
     _finishing = true;
     // 做得好的话收尾话是夸一句让他放松，不是“去看复盘”。
     c.onSetStopped(
-      clean: isCleanSet(_buildResult(reps, stoppedEarly: stoppedEarly)),
+      // 整个训练的最后一组一律进复盘页（SessionFlow 里也是这样定的），
+      // 不能告诉教练“留在训练画面”。
+      clean:
+          isCleanSet(_buildResult(reps, stoppedEarly: stoppedEarly)) &&
+          !_flow.isLastOfAll,
     );
     void go() {
       if (!_finishing) return;

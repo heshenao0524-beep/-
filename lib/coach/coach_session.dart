@@ -112,7 +112,11 @@ class CoachSession {
   }
 
   /// 按钮或语音：开始一组。
-  void startSet({required int targetReps, double? weightKg}) {
+  void startSet({
+    required int targetReps,
+    double? weightKg,
+    bool continuing = false,
+  }) {
     _safetyActive = false;
     _reviewUsed = false;
     // 用户可能在开场话没说完时就开始了：直接结束开场，不让他等。
@@ -122,7 +126,11 @@ class CoachSession {
         machine.state == TrainingState.setEnd) {
       machine.tryGo(TrainingState.countdown);
     }
-    orchestrator.startSet(targetReps: targetReps, weightKg: weightKg);
+    orchestrator.startSet(
+      targetReps: targetReps,
+      weightKg: weightKg,
+      continuing: continuing,
+    );
   }
 
   /// 倒计时结束，进入组中。
