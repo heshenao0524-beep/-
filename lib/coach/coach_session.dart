@@ -241,7 +241,7 @@ class CoachSession {
     bridge.sendObservation(
       '[观察] $where，他对你说：“$t”\n'
       '[需要回应] 像真人教练一样先回应他说的话。组中就一两句、简短；他要你做什么（暂停、换器械、'
-      '少说点、他数对了）就照做。',
+      '少说点、他数对了）就照做；要靠工具才办得到的（暂停、改次数、加休息、结束），先调用工具，再回他。',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: s == TrainingState.inSet ? 60 : 120,
@@ -367,15 +367,14 @@ class CoachSession {
       case 'correct_rep_count':
         final n = call.arguments['count'];
         if (!s.allows(UserIntent.correctCount)) {
-          result = deny(
-            s == TrainingState.paused ? '现在暂停着，先继续再改次数' : '现在不能改次数',
-          );
+          result = deny('现在不能改次数');
         } else if (n is! num || n < 0 || n > 200) {
           result = deny('次数不合理');
         } else if (onRepCountCorrected == null) {
           orchestrator.correctCount(n.toInt());
           result = {'ok': true, 'count': n.toInt()};
-        } else if (s != TrainingState.inSet) {
+        } else if (s != TrainingState.inSet && s != TrainingState.paused) {
+          // 暂停着也能改：他常常是先喊暂停，再说你数错了。
           result = deny(
             s == TrainingState.setEnd || s == TrainingState.review
                 ? '这一组已经结束，次数已经记下了，改不了'

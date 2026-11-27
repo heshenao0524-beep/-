@@ -169,6 +169,111 @@ void main() {
     expect(events.whereType<CoachAudioEnd>(), isEmpty);
   });
 
+  group('a tool result waits for the reply that asked for it', () {
+    // 真机实测：调用工具的那条回复还没 response.done 时马上发 response.create，
+    // 服务端报 “Cannot create response while another response is in progress”，
+    // 这次回复丢了，发声槽还被占着。
+    test('while the reply is still going, the follow-up is held back', () async {
+      bridge.sendObservation('他说暂停', respond: true);
+      transport.push({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      await pump();
+      final before = transport.count('response.create');
+
+      bridge.sendToolResult('c1', {'ok': true});
+      expect(
+        transport.count('response.create'),
+        before,
+        reason: '那条回复还没结束，不能再发 response.create',
+      );
+      expect(
+        transport.sent.last['item']['type'],
+        'function_call_output',
+        reason: '但工具结果本身要先交给服务端',
+      );
+
+      transport.push({
+        'type': 'response.done',
+        'response': {'status': 'completed'},
+      });
+      await pump();
+      expect(
+        transport.count('response.create'),
+        before + 1,
+        reason: '结束以后才让教练接着说',
+      );
+    });
+
+    test('with nothing going on, it is sent at once', () {
+      bridge.sendToolResult('c1', {'ok': true});
+      expect(transport.count('response.create'), 1);
+    });
+
+    test('a silent result never asks for a reply, even later', () async {
+      bridge.sendObservation('七', respond: true);
+      transport.push({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      await pump();
+      final before = transport.count('response.create');
+      bridge.sendToolResult('c1', {'ok': true}, respond: false);
+      transport.push({
+        'type': 'response.done',
+        'response': {'status': 'completed'},
+      });
+      await pump();
+      expect(transport.count('response.create'), before);
+    });
+
+    test('it is sent once, even if the old reply ends twice', () async {
+      bridge.sendObservation('八', respond: true);
+      transport.push({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      await pump();
+      final before = transport.count('response.create');
+      bridge.sendToolResult('c1', {'ok': true});
+      for (var i = 0; i < 2; i++) {
+        transport.push({
+          'type': 'response.done',
+          'response': {'status': 'completed'},
+        });
+      }
+      await pump();
+      expect(transport.count('response.create'), before + 1);
+    });
+
+    test('the wait is forgotten after a reconnect', () async {
+      final transports = [FakeTransport(), FakeTransport()];
+      var n = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => transports[n++],
+        audioSink: FakeSink(),
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.sendObservation('七', respond: true);
+      transports[0].push({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      await pump();
+      b.sendToolResult('c1', {'ok': true});
+      await b.rollover('p2');
+      // 旧连接上的回复永远等不到结束了：新连接不能带着它的“等待”。
+      b.sendToolResult('c2', {'ok': true});
+      expect(
+        transports[1].count('response.create'),
+        1,
+        reason: '新连接上没有进行中的回复，直接发',
+      );
+      await b.close();
+    });
+  });
+
   test('tool result is followed by response.create', () {
     bridge.sendToolResult('c1', {'ok': true});
     expect(transport.count('response.create'), 1);

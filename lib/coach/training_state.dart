@@ -74,6 +74,7 @@ extension TrainingStateRules on TrainingState {
       }.contains(intent),
       TrainingState.paused => const {
         UserIntent.resume,
+        UserIntent.correctCount,
         UserIntent.finishTraining,
       }.contains(intent),
     };

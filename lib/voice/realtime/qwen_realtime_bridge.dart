@@ -118,6 +118,8 @@ class QwenRealtimeBridge implements RealtimeBridge {
     // 不清掉的话发声槽一直被占着：如果那是一句安全回复，之后重连衔接、
     // 回答用户、报数全会被当成低优先级丢掉。静音状态属于用户的选择，不在这里重置。
     _slot.clear();
+    _responseInProgress = false;
+    _toolReplyPending = false;
     _transcript.clear();
     _leaked = false;
     _record = null;
@@ -411,6 +413,23 @@ class QwenRealtimeBridge implements RealtimeBridge {
       },
     });
     if (!respond) return;
+    // 实测：调用工具的那条回复这时还没结束（response.done 在后面），马上再发
+    // response.create，服务端会报 “Cannot create response while another response is in
+    // progress”，这次回复就丢了，发声槽还被占着。等那条回复结束再发。
+    if (_responseInProgress) {
+      _toolReplyPending = true;
+      return;
+    }
+    _startToolReply();
+  }
+
+  /// 有一条回复正在服务端生成（收到 response.created、还没收到 response.done）。
+  bool _responseInProgress = false;
+
+  /// 工具结果已经交给了服务端，等当前回复结束后再让教练说一句。
+  bool _toolReplyPending = false;
+
+  void _startToolReply() {
     // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
     final id = ++_nextId;
     _slot.acquire(
@@ -453,6 +472,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       case 'input_audio_buffer.speech_stopped':
         linaLog(_area, '用户说完了');
       case 'response.created':
+        _responseInProgress = true;
         linaLog(_area, '开始一条回复${_slot.active == null ? '（服务端自发）' : ''}');
         _adoptServerResponse();
       case 'response.audio.delta':
@@ -465,11 +485,17 @@ class QwenRealtimeBridge implements RealtimeBridge {
       case 'response.done':
         final response = decoded['response'];
         final status = response is Map ? '${response['status']}' : '';
+        _responseInProgress = false;
         if (status == 'cancelled') {
           // 取消的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
           _cancelledDone();
         } else {
           _finishResponse(rid);
+        }
+        // 等这条回复结束才能发的工具结果回复，现在发。
+        if (_toolReplyPending) {
+          _toolReplyPending = false;
+          _startToolReply();
         }
       case 'conversation.item.input_audio_transcription.completed':
         final text = '${decoded['transcript'] ?? ''}'.trim();

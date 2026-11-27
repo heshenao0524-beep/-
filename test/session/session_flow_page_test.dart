@@ -1414,6 +1414,36 @@ void main() {
       },
     );
 
+    testWidgets('"pause" then "you counted wrong" is the natural order', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      await t.pump();
+      final counts = <int>[];
+      embedded!.controller!.attach(
+        pause: () {},
+        resume: () {},
+        stop: (_) {},
+        isPaused: () => false,
+      );
+      embedded!.controller!.attachSetCount((n) {
+        counts.add(n);
+        return true;
+      });
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.paused);
+      call('correct_rep_count', {'count': 3});
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-correct_rep_count'], {
+        'ok': true,
+        'count': 3,
+      });
+      expect(counts, [3]);
+    });
+
     testWidgets(
       'a set that already ended cannot be corrected, and he is told',
       (t) async {
