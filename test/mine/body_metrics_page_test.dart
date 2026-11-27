@@ -43,7 +43,8 @@ void main() {
     expect(find.text('变化趋势'), findsOneWidget);
     expect(find.text('历史记录'), findsOneWidget);
     expect(find.text('共 3 条'), findsOneWidget);
-    expect(find.text('11月9日 · 今天'), findsOneWidget);
+    // 页面只在记录日期等于今天时才加「· 今天」；测试里的日期是固定的，所以只断言日期本身。
+    expect(find.text('11月9日'), findsOneWidget);
     expect(find.text('体脂 13.7%'), findsOneWidget);
 
     await tester.tap(find.text('体脂率'));

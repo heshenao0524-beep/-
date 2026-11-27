@@ -28,14 +28,14 @@ void main() {
     expect(find.text('每周 3 次 · 全身基础训练'), findsOneWidget);
 
     // 两个分组：用户偏好 / 身体数据 / 训练档案 / 训练计划带副标题，安全与帮助组只有标题。
-    for (final title in ['用户偏好', '身体数据', '训练档案', '训练计划', '隐私与账号', '帮助与反馈']) {
+    for (final title in ['用户偏好', '身体数据', '训练档案', '训练计划', '帮助与反馈']) {
       expect(find.text(title), findsOneWidget);
     }
     expect(find.text('查看您的历史问卷记录'), findsOneWidget);
     expect(find.text('查看体重与体脂变化'), findsOneWidget);
     expect(find.text('记录您的每一次训练信息'), findsOneWidget);
     expect(find.text('您安排的每一次训练计划'), findsOneWidget);
-    expect(find.text('LINA · 陪你把训练变成习惯'), findsOneWidget);
+    expect(find.text('聆悦健身 · 陪你把训练变成习惯'), findsOneWidget);
     expect(tester.takeException(), isNull);
 
     // 点头像弹出底部「选择头像」

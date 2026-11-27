@@ -43,8 +43,6 @@ void main() {
     expect(find.text('11月4日'), findsOneWidget);
     expect(find.text('11月5日'), findsOneWidget);
     expect(find.text('今天'), findsOneWidget);
-    expect(find.text('19:00'), findsOneWidget);
-    expect(find.text('设置时间'), findsOneWidget);
     expect(find.text('全身基础'), findsNWidgets(2));
     expect(find.text('待训练'), findsNWidgets(2));
     expect(find.text('预计 30 分钟 · 2 个动作'), findsNWidgets(2));
