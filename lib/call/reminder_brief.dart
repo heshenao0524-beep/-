@@ -1,5 +1,6 @@
 import '../api/business/exercise_api.dart';
 import '../api/business/plan_template_api.dart';
+import '../coach/coach_context.dart' show partOfDayOf;
 import '../models/user_plan_schedule.dart';
 import '../utils/lina_log.dart';
 
@@ -25,15 +26,7 @@ class ReminderBrief {
   final int? minutes;
 
   /// 时段，用来问好。按现在的时间，不是训练时间。
-  static String partOfDay(DateTime t) {
-    final h = t.hour;
-    if (h < 5) return '凌晨';
-    if (h < 9) return '早上';
-    if (h < 12) return '上午';
-    if (h < 14) return '中午';
-    if (h < 18) return '下午';
-    return '晚上';
-  }
+  static String partOfDay(DateTime t) => partOfDayOf(t);
 
   /// “七点半”“十九点零五”这类口语说法，避免模型念出“19:05”。
   static String spokenTime(DateTime t) {

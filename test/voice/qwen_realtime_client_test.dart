@@ -307,4 +307,36 @@ void main() {
       await c.dispose();
     });
   });
+
+  group('concurrent use', () {
+    test(
+      'two questions at once share one connection and do not overwrite',
+      () async {
+        var made = 0;
+        final c = QwenRealtimeClient(
+          transportFactory: () async {
+            made++;
+            return transport;
+          },
+        );
+        final f1 = c.askText('一');
+        final f2 = c.askText('二');
+        await tick(5);
+        transport.push({'type': 'session.created'});
+        await tick(5);
+        expect(made, 1, reason: '并发提问只建一条连接');
+        // 第二个问题要等第一个答完才发出。
+        expect(transport.ofType('response.create'), hasLength(1));
+        transport.push({'type': 'response.text.delta', 'delta': '答一'});
+        transport.push({'type': 'response.done'});
+        expect(await f1, '答一');
+        await tick(5);
+        expect(transport.ofType('response.create'), hasLength(2));
+        transport.push({'type': 'response.text.delta', 'delta': '答二'});
+        transport.push({'type': 'response.done'});
+        expect(await f2, '答二');
+        await c.dispose();
+      },
+    );
+  });
 }

@@ -112,27 +112,41 @@ class ChatInbox {
     await _kv.write(_key, jsonEncode([for (final n in kept) n.toJson()]));
   }
 
-  Future<void> add(InboxNotice n) async {
+  /// 同一个存储 key 上的读-改-写串行执行，避免并发时互相覆盖。
+  static final Map<String, Future<void>> _locks = {};
+
+  Future<T> _locked<T>(Future<T> Function() body) {
+    final prev = _locks[_key] ?? Future<void>.value();
+    final run = prev.then((_) => body());
+    final tail = run.then<void>((_) {}, onError: (_) {});
+    _locks[_key] = tail;
+    tail.whenComplete(() {
+      if (identical(_locks[_key], tail)) _locks.remove(_key);
+    });
+    return run;
+  }
+
+  Future<void> add(InboxNotice n) => _locked(() async {
     final list = await all();
     if (list.any((e) => e.id == n.id)) return; // 同一条不重复落
     await _save([...list, n]);
-  }
+  });
 
   /// 用户点掉一条通知。
-  Future<void> remove(String id) async {
+  Future<void> remove(String id) => _locked(() async {
     final list = await all();
     if (!list.any((n) => n.id == id)) return;
     await _save([
       for (final n in list)
         if (n.id != id) n,
     ]);
-  }
+  });
 
-  Future<void> markAllRead() async {
+  Future<void> markAllRead() => _locked(() async {
     final list = await all();
     if (list.every((n) => n.read)) return;
     await _save([for (final n in list) n.markRead()]);
-  }
+  });
 
   /// 通话挂断后：有生效的改动就落一条通知。**没有任何改动就什么都不写**。
   /// 返回写入的通知，没写返回 null。

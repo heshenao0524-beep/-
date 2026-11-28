@@ -163,4 +163,23 @@ void main() {
       expect(all.first.lines.single, '第2');
     });
   });
+
+  group('concurrent writes', () {
+    test('并发 add 不会互相覆盖', () async {
+      final a = inbox();
+      final b = inbox();
+      await Future.wait([
+        for (var i = 0; i < 10; i++)
+          (i.isEven ? a : b).add(
+            InboxNotice(
+              id: 'n$i',
+              kind: InboxNotice.planChanged,
+              text: 't',
+              at: now,
+            ),
+          ),
+      ]);
+      expect((await inbox().all()).length, 10);
+    });
+  });
 }

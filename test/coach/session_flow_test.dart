@@ -145,6 +145,19 @@ void main() {
       expect(flow.restRemaining, const Duration(seconds: 35));
     });
 
+    test('extend after the countdown ended counts from now', () {
+      now = const Duration(seconds: 100);
+      flow.extendRest();
+      expect(flow.restRemaining, const Duration(seconds: 30));
+    });
+
+    test('extend cannot exceed the 600 second cap', () {
+      for (var i = 0; i < 30; i++) {
+        flow.extendRest();
+      }
+      expect(flow.restTotal, const Duration(seconds: 600));
+    });
+
     test('skip ends the rest at once but stays on the page', () {
       now = const Duration(seconds: 10);
       flow.skipRest();

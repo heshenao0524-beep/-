@@ -31,6 +31,8 @@ class RecordingBackend implements ReminderBackend {
       log.add('schedule ${r.id}@${r.fireAt.hour}:${r.fireAt.minute}');
   @override
   Future<void> cancel(String id) async => log.add('cancel $id');
+  @override
+  Future<void> cancelAll() async => log.add('cancelAll');
 }
 
 final now = DateTime(2026, 11, 26, 10, 0);
@@ -121,7 +123,10 @@ void main() {
       await scheduler.reconcile(const ReminderSettings());
       backend.log.clear();
       await scheduler.cancelAll();
-      expect(backend.log, ['cancel remind-1']);
+      expect(backend.log, [
+        'cancel remind-1',
+        'cancelAll',
+      ], reason: '还要让后端整体清一遍，包括上个进程排的');
       expect(scheduler.current, isEmpty);
     });
 
@@ -132,6 +137,7 @@ void main() {
         expect(await b.isPermitted(), isFalse);
         await b.schedule(reminder(1, now));
         await b.cancel('x');
+        await b.cancelAll();
       },
     );
   });

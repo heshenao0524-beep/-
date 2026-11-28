@@ -275,4 +275,17 @@ void main() {
       expect(t, isNot(contains(growth)));
     });
   });
+
+  test('farewell states the facts and asks for a short goodbye', () {
+    final t = builder.farewell(exercises: 3, sets: 8, reps: 90, early: true);
+    expect(t, contains('3个动作'));
+    expect(t, contains('8组'));
+    expect(t, contains('90次'));
+    expect(t, contains('提前结束'));
+    expect(t, contains('[需要回应]'));
+    expect(
+      builder.farewell(exercises: 1, sets: 1, reps: 1, early: false),
+      isNot(contains('提前')),
+    );
+  });
 }

@@ -81,7 +81,29 @@ class QwenRealtimeClient {
 
   static const _instructions = linaFallbackInstructions;
 
-  Future<void> _ensureConnected() async {
+  /// 正在建立的连接：并发的提问共用同一次建连，不各开一条 WebSocket。
+  Future<void>? _connecting;
+
+  Future<void> _ensureConnected() {
+    final inFlight = _connecting;
+    if (inFlight != null) return inFlight;
+    final future = _connect().whenComplete(() => _connecting = null);
+    _connecting = future;
+    return future;
+  }
+
+  /// 同一时刻只跑一轮提问：_pending / _reply / _audio 是整个客户端共用的，
+  /// 并发的提问会互相覆盖，前一个永远等不到结果。
+  Future<void> _turnTail = Future<void>.value();
+
+  Future<T> _serialized<T>(Future<T> Function() body) {
+    final previous = _turnTail;
+    final done = Completer<void>();
+    _turnTail = done.future;
+    return previous.then((_) => body()).whenComplete(done.complete);
+  }
+
+  Future<void> _connect() async {
     if (_disposed) throw StateError('QwenRealtimeClient 已释放');
     final ready = _sessionReady;
     if (ready != null && !ready.isCompleted) {
@@ -92,6 +114,11 @@ class QwenRealtimeClient {
 
     final socket =
         await (transportFactory ?? () => connectQwenTransport(model: model))();
+    if (_disposed) {
+      // 建连期间被释放了：这条连接没人要，关掉。
+      unawaited(socket.close().catchError((Object _) {}));
+      throw StateError('QwenRealtimeClient 已释放');
+    }
     _socket = socket;
     _sessionReady = Completer<void>();
     _sub = socket.messages.listen(
@@ -110,7 +137,9 @@ class QwenRealtimeClient {
     await _sessionReady!.future.timeout(
       const Duration(seconds: 10),
       onTimeout: () {
+        // 握手没完成的连接也要关掉，否则它一直挂在服务端。
         _resetConnection();
+        unawaited(socket.close().catchError((Object _) {}));
         throw TimeoutException('连接千问实时语音超时');
       },
     );
@@ -268,6 +297,11 @@ class QwenRealtimeClient {
   Future<String> askText(
     String text, {
     void Function(Uint8List pcm24k)? speak,
+  }) => _serialized(() => _askText(text, speak: speak));
+
+  Future<String> _askText(
+    String text, {
+    void Function(Uint8List pcm24k)? speak,
   }) async {
     await _ensureConnected();
     final completer = Completer<String>();
@@ -310,6 +344,13 @@ class QwenRealtimeClient {
     if (pcm16.isEmpty) {
       throw const FormatException('录音为空');
     }
+    return _serialized(() => _askAudio(pcm16, speak: speak));
+  }
+
+  Future<String> _askAudio(
+    Uint8List pcm16, {
+    void Function(Uint8List pcm24k)? speak,
+  }) async {
     await _ensureConnected();
     final completer = Completer<String>();
     _pending = completer;
@@ -339,7 +380,10 @@ class QwenRealtimeClient {
   /// 让模型直接生成一段语音（24kHz PCM16 单声道）。
   ///
   /// 用于来电页：把「什么训练、几分钟后开始」交给千问播报。
-  Future<Uint8List> speakPrompt(String prompt) async {
+  Future<Uint8List> speakPrompt(String prompt) =>
+      _serialized(() => _speakPrompt(prompt));
+
+  Future<Uint8List> _speakPrompt(String prompt) async {
     await _ensureConnected();
     final completer = Completer<Uint8List>();
     _audioPending = completer;

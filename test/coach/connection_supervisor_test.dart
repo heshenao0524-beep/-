@@ -103,6 +103,38 @@ void main() {
     await s.dispose();
   });
 
+  test('a drop while connecting is not lost for later drops', () async {
+    // 连接中的 Disconnected 交给连接流程处理，不重复重连；连上后再断仍然要恢复。
+    final s = make()..markConnecting();
+    events.add(const Disconnected('dead before ready'));
+    events.add(const Disconnected('send failed'));
+    await pump();
+    expect(reconnectCalls, 0);
+    expect(links, [CoachLink.connecting]);
+    s.markReady();
+    events.add(const Disconnected('closed'));
+    await pump();
+    await pump();
+    expect(reconnectCalls, 1);
+    expect(s.link, CoachLink.ready);
+    await s.dispose();
+  });
+
+  test('a drop while a manual reconnect runs does not start another', () async {
+    failFirst = 99;
+    final s = make(maxAttempts: 1)..markReady();
+    events.add(const Disconnected('closed'));
+    await pump();
+    await pump();
+    expect(s.link, CoachLink.unavailable);
+    final before = reconnectCalls;
+    final f = s.retryNow();
+    events.add(const Disconnected('old connection closing'));
+    await f;
+    expect(reconnectCalls - before, 1);
+    await s.dispose();
+  });
+
   test('nothing happens after dispose', () async {
     final s = make()..markReady();
     await s.dispose();

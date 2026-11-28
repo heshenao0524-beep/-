@@ -1,3 +1,4 @@
+import '../../app/training_activity.dart';
 import '../../call/reminder_brief.dart';
 import 'dart:async';
 
@@ -136,7 +137,8 @@ class _CallPageState extends State<CallPage> {
       editor: widget.editor ?? PlanEditor(),
       trainingTime: widget.trainingTime,
       todayPlan: widget.todayPlan,
-      trainingInProgress: widget.trainingInProgress,
+      trainingInProgress:
+          widget.trainingInProgress ?? () => TrainingActivity.inProgress.value,
       fallbackNickname: name,
       onPhase: _onPhase,
       onSafety: (t) {

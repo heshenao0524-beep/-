@@ -69,6 +69,14 @@ class NoWakelock implements WakelockBackend {
   Future<void> disable() async {}
 }
 
+Future<void> farewellOn(CoachSession c) => c.sayFarewell(
+  exercises: 1,
+  sets: 1,
+  reps: 1,
+  early: false,
+  timeout: const Duration(milliseconds: 5),
+);
+
 Future<void> pump() => Future<void>.delayed(Duration.zero);
 
 void main() {
@@ -219,6 +227,23 @@ void main() {
       expect(finished, 1);
       expect(bridge.toolResults['c-finish_training']!['ok'], isTrue);
     });
+
+    test(
+      'a successful finish stays quiet (the farewell speaks), a refusal asks',
+      () async {
+        session.onFinishRequested = (_) {};
+        call('finish_training');
+        await pump();
+        // 第一次被拒绝：要让教练开口去问他。
+        expect(bridge.toolReplies['c-finish_training'], isTrue);
+        bridge.controller.add(const UserTranscript('好，结束吧'));
+        await pump();
+        call('finish_training');
+        await pump();
+        // 成功：结束语由 sayFarewell 说，工具结果不再另说一句。
+        expect(bridge.toolReplies['c-finish_training'], isFalse);
+      },
+    );
 
     test('pain after the ask voids it', () async {
       var finished = 0;
@@ -797,5 +822,168 @@ void main() {
         expect(bridge.observations.last.text, contains('还没开始'));
       },
     );
+  });
+
+  group('sayFarewell', () {
+    Future<void> farewell({
+      bool early = false,
+      Duration timeout = const Duration(seconds: 8),
+    }) => session.sayFarewell(
+      exercises: 2,
+      sets: 5,
+      reps: 52,
+      early: early,
+      timeout: timeout,
+    );
+
+    test('sends one high-priority responding observation, once only', () async {
+      final f = farewell();
+      final obs = bridge.observations.last;
+      expect(obs.respond, isTrue);
+      expect(obs.priority, ObservationPriority.high);
+      expect(obs.text, contains('2个动作'));
+      expect(obs.text, contains('5组'));
+      expect(obs.text, contains('52次'));
+      bridge.controller.add(const CoachAudioStart('r1'));
+      bridge.controller.add(const CoachAudioEnd('r1'));
+      await f;
+      final n = bridge.observations.length;
+      await farewell();
+      expect(bridge.observations.length, n, reason: '一个会话只道别一次');
+    });
+
+    test('waits for the farewell audio, not the earlier response', () async {
+      var done = false;
+      final f = farewell().then((_) => done = true);
+      // 之前那句话在道别之前开始，道别发出后才结束：不算。
+      bridge.controller.add(const CoachAudioEnd('old'));
+      await pump();
+      expect(done, isFalse);
+      bridge.controller.add(const CoachAudioStart('r2'));
+      bridge.controller.add(const CoachAudioEnd('r2'));
+      await f;
+      expect(done, isTrue);
+    });
+
+    test('times out when no audio comes', () async {
+      await farewell(timeout: const Duration(milliseconds: 20));
+    });
+
+    test('early flag is told to the coach', () async {
+      final f = farewell(early: true, timeout: const Duration(milliseconds: 5));
+      expect(bridge.observations.last.text, contains('提前结束'));
+      await f;
+    });
+
+    test(
+      'works from review, paused, setEnd and closing; stays muted',
+      () async {
+        for (final s in [
+          TrainingState.review,
+          TrainingState.paused,
+          TrainingState.setEnd,
+          TrainingState.closing,
+        ]) {
+          final b = FakeBridge();
+          final m = TrainingStateMachine(initial: TrainingState.ready);
+          final c = CoachSession(
+            bridge: b,
+            machine: m,
+            orchestrator: Orchestrator(bridge: b, machine: m),
+            screenAwake: ScreenAwake(backend: NoWakelock()),
+          );
+          if (s == TrainingState.paused) {
+            m.pause();
+          } else if (s != TrainingState.ready) {
+            m.go(TrainingState.countdown);
+            m.go(TrainingState.inSet);
+            m.go(TrainingState.setEnd);
+            if (s == TrainingState.review) m.go(TrainingState.review);
+            if (s == TrainingState.closing) m.go(TrainingState.closing);
+          }
+          await c.sayFarewell(
+            exercises: 1,
+            sets: 1,
+            reps: 12,
+            early: false,
+            timeout: const Duration(milliseconds: 5),
+          );
+          expect(
+            b.observations.where((o) => o.respond),
+            hasLength(1),
+            reason: '$s',
+          );
+          expect(b.modes.last, ListenMode.muted, reason: '$s');
+          // 之后进 closing 也不报错，用户说话不触发回复。
+          m.tryGo(TrainingState.closing);
+          b.controller.add(const UserTranscript('嗯'));
+          await pump();
+          expect(
+            b.observations.where((o) => o.respond),
+            hasLength(1),
+            reason: '$s',
+          );
+          await c.dispose();
+        }
+      },
+    );
+
+    test('no-op without a session or after pain', () async {
+      final b = FakeBridge();
+      final m = TrainingStateMachine();
+      final c = CoachSession(
+        bridge: b,
+        machine: m,
+        orchestrator: Orchestrator(bridge: b, machine: m),
+        screenAwake: ScreenAwake(backend: NoWakelock()),
+      );
+      await farewellOn(c);
+      expect(b.observations, isEmpty);
+      await c.dispose();
+
+      bridge.controller.add(const UserTranscript('我胸口疼'));
+      await pump();
+      final n = bridge.observations.length;
+      await farewell();
+      expect(bridge.observations.length, n);
+    });
+
+    test('safety after the farewell still gets through', () async {
+      final f = farewell(timeout: const Duration(milliseconds: 5));
+      await f;
+      bridge.controller.add(const UserTranscript('我胸口疼'));
+      await pump();
+      expect(bridge.observations.last.priority, ObservationPriority.safety);
+    });
+  });
+
+  group('weight per exercise', () {
+    void begin() => session.begin(
+      exerciseName: 'flat_chest_press',
+      firstExerciseOfDay: false,
+      targetReps: 12,
+      totalSets: 3,
+    );
+
+    test('a new exercise forgets the previous weight, sets of one keep it', () {
+      machine = TrainingStateMachine();
+      orchestrator = Orchestrator(bridge: bridge, machine: machine);
+      session = CoachSession(
+        bridge: bridge,
+        machine: machine,
+        orchestrator: orchestrator,
+        screenAwake: ScreenAwake(backend: NoWakelock()),
+      );
+      begin();
+      session.startSet(targetReps: 12, weightKg: 30);
+      expect(orchestrator.weightKg, 30);
+      session.startSet(targetReps: 12);
+      expect(orchestrator.weightKg, 30, reason: '同一动作的下一组保留');
+      machine.tryGo(TrainingState.noSession);
+      begin();
+      expect(orchestrator.weightKg, isNull);
+      session.startSet(targetReps: 12);
+      expect(orchestrator.weightKg, isNull);
+    });
   });
 }

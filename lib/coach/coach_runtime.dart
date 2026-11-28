@@ -116,7 +116,12 @@ class CoachRuntime {
     required this.mic,
     required this.link,
     required this.facts,
+    required this.prompt,
   });
+
+  /// 重连时重建系统提示词用的输入。页面在训练中途更新它（新存的偏好、换了动作），
+  /// 重连才不会拿开场时的旧数据。
+  TrainingPromptInput prompt;
 
   final RealtimeBridge bridge;
   final CoachSession session;
@@ -129,8 +134,17 @@ class CoachRuntime {
     final next = SdkPerceptionAdapter.fromAction(action);
     if (next == null) return false;
     adapter = next;
+    _perceptionSuspended = false;
     return true;
   }
+
+  bool _perceptionSuspended = false;
+
+  /// 换动作失败时调用：适配器还是上一个动作的，相位名对不上，
+  /// 继续喂帧会数错。暂停感知（帧和腕部提示都忽略），直到下一次 [switchAction] 成功。
+  void suspendPerception() => _perceptionSuspended = true;
+
+  bool get perceptionSuspended => _perceptionSuspended;
 
   final MicInput mic;
   final ValueNotifier<CoachLink> link;
@@ -162,6 +176,8 @@ class CoachRuntime {
     }
     linaLog('coach', '开始连接：${facts.exerciseName}');
     link.value = CoachLink.connecting;
+    // 已创建的资源，失败时按创建的反序释放。
+    final cleanups = <Future<void> Function()>[];
     try {
       final machine = TrainingStateMachine();
       final bridge =
@@ -170,13 +186,14 @@ class CoachRuntime {
             transportFactory: transportFactory ?? connectQwenTransport,
             audioSink: PcmPlayerSink(voiceCommunication: true),
           );
+      cleanups.add(bridge.close);
       final orchestrator = Orchestrator(bridge: bridge, machine: machine);
       final session = CoachSession(
         bridge: bridge,
         machine: machine,
         orchestrator: orchestrator,
       );
-      String promptNow() => buildTrainingPrompt(prompt);
+      cleanups.add(session.dispose);
       final runtime = CoachRuntime._(
         bridge: bridge,
         session: session,
@@ -185,7 +202,10 @@ class CoachRuntime {
         mic: mic ?? RecordMicInput(),
         link: link,
         facts: facts,
+        prompt: prompt,
       );
+      String promptNow() => buildTrainingPrompt(runtime.prompt);
+      cleanups.add(runtime.mic.dispose);
       runtime._supervisor = ConnectionSupervisor(
         events: bridge.events,
         onLink: (l) => link.value = l,
@@ -193,6 +213,8 @@ class CoachRuntime {
         reconnect: () => bridge.rollover(promptNow()),
         onRecovered: runtime._resumeAfterReconnect,
       );
+      cleanups.add(() async => runtime._micSub?.cancel());
+      cleanups.add(runtime._supervisor.dispose);
       await bridge.connect(systemPrompt: promptNow(), tools: trainingTools);
       linaLog('coach', '已连接');
       runtime._supervisor.markReady();
@@ -215,6 +237,11 @@ class CoachRuntime {
     } catch (e) {
       linaLog('coach', '连接失败，本次训练无语音：${e.runtimeType}: $e');
       link.value = CoachLink.unavailable;
+      for (final c in cleanups.reversed) {
+        try {
+          await c();
+        } catch (_) {}
+      }
       return null;
     }
   }
@@ -279,6 +306,7 @@ class CoachRuntime {
 
   /// SDK 每帧结果。
   void onFrame(Map<String, dynamic> result) {
+    if (_perceptionSuspended) return;
     for (final e in adapter.onFrame(result, nowMs)) {
       session.onPerception(e);
     }
@@ -286,6 +314,7 @@ class CoachRuntime {
 
   /// 腕部模型判定这一次动作塌腕。和 SDK 的规则纠错走同一条通道进教练。
   void onWristAlert({required int repId, bool? left, bool? right}) {
+    if (_perceptionSuspended) return;
     final e = adapter.wristError(nowMs, repId: repId, left: left, right: right);
     if (e != null) session.onPerception(e);
   }
@@ -311,13 +340,22 @@ class CoachRuntime {
   }
 
   Future<void> dispose() async {
-    stopTimers();
-    await _supervisor.dispose();
-    await _micSub?.cancel();
+    // 每一步单独兜底，一步失败不跳过后面的清理。
+    try {
+      stopTimers();
+    } catch (_) {}
+    try {
+      await _supervisor.dispose();
+    } catch (_) {}
+    try {
+      await _micSub?.cancel();
+    } catch (_) {}
     try {
       await mic.dispose();
     } catch (_) {}
-    await session.dispose();
+    try {
+      await session.dispose();
+    } catch (_) {}
     try {
       await bridge.close();
     } catch (_) {}

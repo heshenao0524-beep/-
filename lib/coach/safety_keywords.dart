@@ -16,6 +16,12 @@ class SafetyKeywords {
     '头晕',
     '恶心',
     '喘不上',
+    '喘不过气',
+    '难受',
+    '胸闷',
+    '心慌',
+    '想吐',
+    '不太舒服',
   ];
 
   static const _negations = ['不', '没', '没有', '别', '无', '不是', '并不', '不太'];
@@ -59,15 +65,14 @@ class SafetyKeywords {
     return false;
   }
 
-  /// 关键词前 3 个字内出现否定词视为否定；“不舒服”本身含“不”，要排除自身。
+  /// 疑问/担忧前缀：“是不是”“不知道是不是”里的“不”不是否定，反而是在怀疑不适。
+  static const _notNegation = ['是不是', '怕', '担心', '好像'];
+
+  /// 只看关键词紧邻前面的 1-2 个字是否含否定词；前面是疑问/担忧前缀时不算否定。
   static bool _negated(String t, int index, String word) {
-    if (word == '不舒服') {
-      // “不是不舒服”“没有不舒服”“不会不舒服”：前面再有否定才算否定。
-      final start = index - 2 < 0 ? 0 : index - 2;
-      final before = t.substring(start, index);
-      return _negations.any(before.contains);
-    }
-    final start = index - 3 < 0 ? 0 : index - 3;
+    final head = t.substring(index - 3 < 0 ? 0 : index - 3, index);
+    if (_notNegation.any(head.endsWith)) return false;
+    final start = index - 2 < 0 ? 0 : index - 2;
     final before = t.substring(start, index);
     return _negations.any(before.contains);
   }

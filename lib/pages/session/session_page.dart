@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../app/app_session.dart';
+import '../../app/training_activity.dart';
 import '../../coach/coach_context.dart';
 import '../../coach/coach_link.dart';
 import '../../fitness/fitness_action.dart';
@@ -140,6 +141,8 @@ class _SessionPageState extends State<SessionPage> {
     assert(widget.exercises.length == widget.exerciseModels.length);
     _flow = SessionFlow(exercises: widget.exercises, clock: widget.clock)
       ..addListener(_onFlow);
+    // 训练开始：对话页和电话此时不能改今天的计划。
+    TrainingActivity.inProgress.value = true;
   }
 
   @override
@@ -157,6 +160,7 @@ class _SessionPageState extends State<SessionPage> {
 
   @override
   void dispose() {
+    TrainingActivity.inProgress.value = false;
     // 中途退出也记下这次练了什么。不等异步完成，写失败也无所谓。
     if (_doneSets.isNotEmpty && !_summarySaved) {
       unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
@@ -246,8 +250,38 @@ class _SessionPageState extends State<SessionPage> {
         }
         c.session.enterReview();
       case SessionStage.done:
+        TrainingActivity.inProgress.value = false;
         _go(m, TrainingState.closing);
+        _startFarewell();
     }
+  }
+
+  // ── 道别：整个训练结束时教练说一句再走 ─────────────────
+
+  Future<void>? _farewell;
+  bool _farewellPending = false;
+  bool _finishedEarlyByRequest = false;
+
+  /// 只发一次。教练不可用或静音时什么也不做（行为和以前一样）。
+  void _startFarewell() {
+    if (_farewell != null) return;
+    final c = _coach;
+    if (c == null || _link.value != CoachLink.ready || _coachMuted) return;
+    final exercises = _doneSets.map((d) => d.exerciseIndex).toSet().length;
+    final reps = _doneSets.fold<int>(0, (a, d) => a + d.result.reps);
+    _farewellPending = true;
+    _farewell = c.session
+        .sayFarewell(
+          exercises: exercises,
+          sets: _doneSets.length,
+          reps: reps,
+          early: _finishedEarlyByRequest || !_finishedNormally,
+        )
+        .catchError((Object _) {})
+        .whenComplete(() {
+          _farewellPending = false;
+          if (mounted) setState(() {});
+        });
   }
 
   // ── 做组：由嵌入的训练页回调 ───────────────────────────
@@ -277,6 +311,21 @@ class _SessionPageState extends State<SessionPage> {
     // 做够了次数、或他自己说做不动了 / 点了结束，都按他的意思算一组；
     // 其他原因（出错、相机、刚开始就断）且没做几次的，当作没开始。
     // review：教练判断要复盘（start_review）。不能因为次数少就把它吞掉。
+    // 识别进程卡死：这一组的次数不可信，不能当成正常一组记下，也不让教练夸。
+    // 一律作废，留在这一组重新开始，并明确告诉用户。
+    if (reason == 'worker_timeout') {
+      linaLog('session', '识别进程无响应，这一组作废（已数 $reps 次），重新来');
+      _pendingReview = false;
+      _reviewGate.cancel();
+      _restartThisSet(reps);
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(
+          key: ValueKey('worker-timeout-notice'),
+          content: Text('识别进程无响应，这一组没有记录，请重新开始这一组'),
+        ),
+      );
+      return;
+    }
     final byUser =
         reason == 'user_stop' || reason == 'coach_end' || reason == 'review';
     if (reps < minRepsForSet && !byUser) {
@@ -432,6 +481,17 @@ class _SessionPageState extends State<SessionPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 没练完时，系统返回键/手势和关闭按钮走同一个退出确认；练完直接放行。
+    return PopScope(
+      canPop: _flow.stage == SessionStage.done && !_farewellPending,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmExit();
+      },
+      child: _stageView(),
+    );
+  }
+
+  Widget _stageView() {
     switch (_flow.stage) {
       case SessionStage.demo:
         return _demo();
@@ -482,10 +542,23 @@ class _SessionPageState extends State<SessionPage> {
       final action = await _actionFor(_model);
       if (!mounted) return;
       if (action != null && existing.switchAction(action)) {
+        // 上一个动作不支持教练时亮过警告，这个动作换成功了就恢复在线。
+        if (_exerciseUnsupported) {
+          _exerciseUnsupported = false;
+          _link.value = CoachLink.ready;
+          if (mounted) setState(() {});
+        }
         _announceExercise();
         return;
       }
       linaLog('session', '动作 ${_model.code} 认不出动作节奏，这个动作没有教练');
+      // 没有开场也没有换提示词，Lina 对这个动作保持安静；
+      // 把状态亮出来，并且不让“重新连接”假装能修好它。
+      _exerciseUnsupported = true;
+      // 适配器还是上一个动作的，用它数这个动作会用错相位名：先暂停感知。
+      existing.suspendPerception();
+      _link.value = CoachLink.unavailable;
+      if (mounted) setState(() {});
       return;
     }
     // 上一个动作没连上教练，不代表这个也不行：每个动作都再试一次。
@@ -495,8 +568,11 @@ class _SessionPageState extends State<SessionPage> {
     if (actionId == null || !mounted) {
       linaLog('session', '不启用教练：动作 ${model.code} 找不到识别配置');
       _link.value = CoachLink.unavailable;
+      _exerciseUnsupported = true;
+      if (mounted) setState(() {});
       return;
     }
+    _exerciseUnsupported = false;
     final ctx = await _buildContext();
     if (!mounted) return;
     CoachRuntime? runtime;
@@ -693,6 +769,7 @@ class _SessionPageState extends State<SessionPage> {
         _setController.stop('finish');
         if (_reps >= minRepsForSet) _commitSet(_reps, stoppedEarly: true);
       }
+      _finishedEarlyByRequest = true;
       _flow.finishEarly();
     };
     session.onErrorRecorded = (type, rep) {
@@ -758,6 +835,7 @@ class _SessionPageState extends State<SessionPage> {
             setIndex: _flow.setIndex,
             totalSets: ex.sets,
             link: _link.value,
+            exerciseUnsupported: _exerciseUnsupported,
             bubble: _bubble,
             status: _liveStatus,
             statusOk: _liveOk,
@@ -769,7 +847,7 @@ class _SessionPageState extends State<SessionPage> {
             onClose: _confirmExit,
             onEndSet: _endSetByUser,
             onStart: _setStarted ? null : _startNow,
-            onReconnect: _reconnectCoach,
+            onReconnect: _exerciseUnsupported ? null : _reconnectCoach,
           ),
         ],
       ),
@@ -818,10 +896,14 @@ class _SessionPageState extends State<SessionPage> {
 
   bool _reconnecting = false;
 
+  /// 当前动作教练认不出（没有识别配置或切换失败）：重连也修不好，
+  /// 只提示“Lina 不讲解这个动作”，下一个动作换成功后清掉。
+  bool _exerciseUnsupported = false;
+
   /// 用户点“重新连接”：没有教练就重新建立；有教练但自动重连用完了，就再试一轮。
   /// 重连后教练从当前进度接着说，不重新开场。
   Future<void> _reconnectCoach() async {
-    if (_reconnecting) return;
+    if (_reconnecting || _exerciseUnsupported) return;
     _reconnecting = true;
     try {
       final c = _coach;
@@ -1051,10 +1133,7 @@ class _SessionPageState extends State<SessionPage> {
                 ),
               ),
               const Spacer(),
-              LimeButton(
-                title: '完成',
-                onPressed: () => Navigator.of(context).maybePop(),
-              ),
+              LimeButton(title: '完成', onPressed: _confirmExit),
             ],
           ),
         ),
@@ -1064,8 +1143,64 @@ class _SessionPageState extends State<SessionPage> {
 
   String? get _lastCoachLine => _bubble.line.isEmpty ? null : _bubble.line;
 
+  /// 等道别说完，最多 [_farewellMaxWait]。没有在道别时立刻返回。
+  Future<void> _awaitFarewell() async {
+    final f = _farewell;
+    if (f == null || !_farewellPending) return;
+    await f.timeout(_farewellMaxWait, onTimeout: () {});
+  }
+
+  static const _farewellMaxWait = Duration(seconds: 8);
+
+  bool _exitDialogOpen = false;
+  bool _leaving = false;
+
+  /// 退出前确认：没练完直接退会丢掉后面的训练。练完（done）不问。
+  /// 连点两次不会叠出两个对话框。
   Future<void> _confirmExit() async {
     if (!mounted) return;
-    Navigator.of(context).maybePop();
+    if (_flow.stage == SessionStage.done) {
+      // 她还在道别：等说完（sayFarewell 自带超时）再走，不打断。
+      if (_leaving) return;
+      _leaving = true;
+      await _awaitFarewell();
+      if (!mounted) return;
+      Navigator.of(context).pop();
+      return;
+    }
+    if (_exitDialogOpen) return;
+    _exitDialogOpen = true;
+    bool? leave;
+    try {
+      leave = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('要退出今天的训练吗？'),
+          content: const Text('退出后，今天剩下的动作不会继续。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('继续训练'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('退出'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      _exitDialogOpen = false;
+    }
+    if (leave == true && mounted) {
+      // 对话框开着的时候训练可能刚好练完、Lina 正在道别：等她说完再走（最多 8 秒）。
+      // 训练中途退出时没有道别在播，这里不会多等。
+      if (_flow.stage == SessionStage.done) {
+        await _awaitFarewell();
+        if (!mounted) return;
+      }
+      // PopScope 在未练完时拦截 maybePop，这里直接 pop，dispose 照旧。
+      Navigator.of(context).pop();
+    }
   }
 }

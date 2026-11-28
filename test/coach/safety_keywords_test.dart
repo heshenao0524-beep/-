@@ -50,4 +50,22 @@ void main() {
   test('a negation elsewhere does not hide a real complaint', () {
     expect(SafetyKeywords.triggered('肩膀不疼但是膝盖疼'), isTrue);
   });
+
+  test('new discomfort words trigger', () {
+    for (final t in ['有点难受', '胸闷', '我心慌', '想吐', '不太舒服', '喘不过气']) {
+      expect(SafetyKeywords.triggered(t), isTrue, reason: t);
+    }
+  });
+
+  test('new words respect negation in their own clause', () {
+    for (final t in ['不难受', '没有胸闷', '不心慌', '不想吐', '没有不太舒服']) {
+      expect(SafetyKeywords.triggered(t), isFalse, reason: t);
+    }
+  });
+
+  test('doubt or worry prefixes are not negations', () {
+    for (final t in ['不知道是不是拉伤', '是不是扭伤了', '怕受伤', '担心难受', '好像受伤']) {
+      expect(SafetyKeywords.triggered(t), isTrue, reason: t);
+    }
+  });
 }

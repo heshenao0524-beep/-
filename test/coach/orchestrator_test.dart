@@ -502,4 +502,20 @@ void main() {
       expect(bridge.sent.last.text, contains('第2组 第2/12次'));
     });
   });
+
+  test(
+    'resetForNewExercise clears the weight, startSet keeps it otherwise',
+    () {
+      final bridge = FakeBridge();
+      final machine = TrainingStateMachine();
+      final o = Orchestrator(bridge: bridge, machine: machine)
+        ..startSet(targetReps: 10, weightKg: 25)
+        ..startSet(targetReps: 10);
+      expect(o.weightKg, 25);
+      o.resetForNewExercise();
+      expect(o.weightKg, isNull);
+      o.startSet(targetReps: 10);
+      expect(o.weightKg, isNull);
+    },
+  );
 }

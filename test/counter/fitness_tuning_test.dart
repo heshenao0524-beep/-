@@ -8,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_lina/fitness/fitness_action.dart';
 import 'package:flutter_lina/fitness/fitness_worker.dart';
+import 'package:flutter_lina/memory/memory_provider.dart';
+import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/coach/coach_link.dart';
@@ -79,6 +81,8 @@ void main() {
     frameIndex = 0;
     exportedRules = null;
     exportedPath = null;
+    // 单独打开识别页时教练会读记忆：用内存存储，不碰真实的 SharedPreferences。
+    MemoryProvider.useStoreForTesting(LocalMemoryStore(MemoryKeyValueStore()));
     directory = await Directory.systemTemp.createTemp('fitness-tuning-');
     await File('${directory.path}/yolo26n-pose-640.tflite').writeAsBytes([0]);
     messenger.setMockMethodCallHandler(storage, (_) async => directory.path);
@@ -92,6 +96,7 @@ void main() {
     });
   });
   tearDown(() async {
+    MemoryProvider.clearTestOverrides();
     rootBundle.clear();
     messenger.setMockMethodCallHandler(storage, null);
     messenger.setMockMethodCallHandler(model, null);

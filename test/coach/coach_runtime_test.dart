@@ -70,14 +70,20 @@ class FakeBridge implements RealtimeBridge {
   @override
   void pushMicAudio(Uint8List pcm16) {}
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closed = true;
+  bool closed = false;
 }
 
 class NoMic implements MicInput {
+  bool disposed = false;
+  bool failDispose = false;
   @override
   Future<Stream<Uint8List>?> start() async => null;
   @override
-  Future<void> dispose() async {}
+  Future<void> dispose() async {
+    disposed = true;
+    if (failDispose) throw StateError('mic');
+  }
 }
 
 class _QuietTransport implements RealtimeTransport {
@@ -179,6 +185,61 @@ void main() {
       expect(link.value, CoachLink.unavailable);
     },
   );
+
+  test('a failed start releases what was already created', () async {
+    final link = ValueNotifier(CoachLink.idle);
+    final bridge = FakeBridge()..failConnect = true;
+    final mic = NoMic();
+    final rt = await CoachRuntime.start(
+      action: _action,
+      prompt: const TrainingPromptInput(),
+      facts: _facts,
+      link: link,
+      bridgeOverride: bridge,
+      mic: mic,
+    );
+    expect(rt, isNull);
+    expect(bridge.closed, isTrue);
+    expect(mic.disposed, isTrue);
+  });
+
+  test('dispose keeps cleaning up when one step throws', () async {
+    final bridge = FakeBridge();
+    final mic = NoMic()..failDispose = true;
+    final rt = (await CoachRuntime.start(
+      action: _action,
+      prompt: const TrainingPromptInput(),
+      facts: _facts,
+      link: ValueNotifier(CoachLink.idle),
+      bridgeOverride: bridge,
+      mic: mic,
+    ))!;
+    await rt.dispose();
+    expect(bridge.closed, isTrue);
+  });
+
+  test('a reconnect uses the prompt input updated mid-session', () async {
+    final bridge = FakeBridge();
+    final rt = (await CoachRuntime.start(
+      action: _action,
+      prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+      facts: _facts,
+      link: ValueNotifier(CoachLink.idle),
+      bridgeOverride: bridge,
+      mic: NoMic(),
+      tone: () {},
+    ))!;
+    rt.prompt = const TrainingPromptInput(
+      exerciseName: '侧平举',
+      preferences: ['组中少说点'],
+    );
+    bridge.controller.add(const Disconnected('closed'));
+    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(bridge.rollovers, 1);
+    expect(bridge.prompt, contains('侧平举'));
+    expect(bridge.prompt, contains('组中少说点'));
+    await rt.dispose();
+  });
 
   test(
     'a drop rebuilds the session, plays the tone and tells him where he is',
@@ -366,6 +427,57 @@ void main() {
         await rt.dispose();
       },
     );
+  });
+
+  group('a failed switch suspends perception', () {
+    Future<CoachRuntime> start(FakeBridge bridge) async =>
+        (await CoachRuntime.start(
+          action: _action,
+          prompt: const TrainingPromptInput(),
+          facts: _facts,
+          link: ValueNotifier(CoachLink.idle),
+          bridgeOverride: bridge,
+          mic: NoMic(),
+        ))!;
+
+    test('frames are ignored until a later switch succeeds', () async {
+      final bridge = FakeBridge();
+      final rt = await start(bridge);
+      rt.session.machine.go(TrainingState.ready);
+      rt.onSetStarted(12);
+      expect(rt.switchAction({'x': 1}), isFalse);
+      rt.suspendPerception();
+      expect(rt.perceptionSuspended, isTrue);
+      final before = bridge.observations.length;
+      for (final p in ['RAISING', 'LOWERING']) {
+        rt.onFrame({
+          'row': {'valid': true, 'phase': p},
+          'completed_reps': 0,
+          'events': <Object>[],
+        });
+      }
+      rt.onWristAlert(repId: 1, left: true);
+      expect(bridge.observations.length, before);
+      expect(
+        rt.switchAction({
+          'features': {
+            'phase_labels': ['RAISING', 'LOWERING'],
+          },
+        }),
+        isTrue,
+      );
+      expect(rt.perceptionSuspended, isFalse);
+      rt.onSetStarted(12);
+      for (final p in ['RAISING', 'LOWERING']) {
+        rt.onFrame({
+          'row': {'valid': true, 'phase': p},
+          'completed_reps': 0,
+          'events': <Object>[],
+        });
+      }
+      expect(bridge.observations.last.text, contains('第1/12次'));
+      await rt.dispose();
+    });
   });
 
   group('corrections reach the coach through the runtime', () {

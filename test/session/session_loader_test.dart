@@ -157,6 +157,17 @@ void main() {
     },
   );
 
+  test('no targetType but only seconds is treated as a timed action', () async {
+    final r = await SessionLoader(
+      api: FakeApi(
+        library: {'seated_chest_press': ex('seated_chest_press', 'x')},
+      ),
+      resolveAction: known,
+    ).load([item('seated_chest_press', name: '坐姿推胸', seconds: 30)]);
+    expect(r.entries, isEmpty);
+    expect(r.skipped.single.reason, contains('计时类'));
+  });
+
   test('a library lookup failure skips only that action', () async {
     final r =
         await SessionLoader(

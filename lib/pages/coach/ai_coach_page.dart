@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
 
 import '../../app/app_session.dart';
+import '../../app/training_activity.dart';
 import '../../call/call_models.dart';
 import '../../call/chat_inbox.dart';
 import '../../call/plan_editor.dart';
@@ -385,7 +386,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 改训练时间：用户在对话里已经明确同意，立刻写入，并让提醒来电按新时间重排。
   Future<Map<String, Object?>> _changeTime(Map<String, Object?> args) async {
     try {
-      final r = await _plan.planChange(args);
+      final r = await _plan.planChange(
+        args,
+        trainingInProgress: () => TrainingActivity.inProgress.value,
+      );
       final c = r.change;
       if (c == null) {
         linaLog('chat', '改时间被拒绝：${r.result['reason']}');
@@ -410,7 +414,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
     Map<String, Object?> args,
   ) async {
     try {
-      final r = await _plan.planLongTerm(args);
+      final r = await _plan.planLongTerm(
+        args,
+        trainingInProgress: () => TrainingActivity.inProgress.value,
+      );
       final c = r.change;
       if (c == null) {
         linaLog('chat', '长期改时间被拒绝：${r.result['reason']}');

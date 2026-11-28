@@ -93,8 +93,19 @@ class PlanTools {
 
   /// 长期改训练时间：解析 `time`（HH:mm）并校验。不写任何东西。
   Future<({Map<String, Object?> result, PendingChange? change})> planLongTerm(
-    Map<String, Object?> args,
-  ) async {
+    Map<String, Object?> args, {
+    bool Function()? trainingInProgress,
+  }) async {
+    // 长期改时间会把已排好的训练（含今天的）一起挪：训练进行中不动。
+    if (trainingInProgress?.call() ?? false) {
+      return (
+        result: <String, Object?>{
+          'ok': false,
+          'reason': '训练进行中，计划已锁定，请训练结束后再调整',
+        },
+        change: null,
+      );
+    }
     final m = RegExp(
       r'^(\d{1,2}):(\d{2})$',
     ).firstMatch('${args['time'] ?? ''}'.trim());

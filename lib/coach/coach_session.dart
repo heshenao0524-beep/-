@@ -93,6 +93,8 @@ class CoachSession {
     bool firstTimeUser = false,
     Duration openingTimeout = const Duration(seconds: 20),
   }) {
+    // 页面每个动作调用一次 begin：新动作开始，重量重新问，同一动作的各组之间不清。
+    orchestrator.resetForNewExercise();
     if (machine.state == TrainingState.noSession) {
       machine.tryGo(TrainingState.opening);
     }
@@ -119,6 +121,52 @@ class CoachSession {
   }
 
   Timer? _openingTimer;
+
+  bool _farewellSent = false;
+  Completer<void>? _farewellDone;
+  String? _farewellResponse;
+
+  /// 整场训练结束（做完或提前结束）时让教练道别。每个会话只说一次。
+  ///
+  /// 没有会话（noSession）、教练静音/不可用、已经说过、他刚说了疼时什么都不做。
+  /// 之后一直静音收音，他的杂音不会再触发回复；安全观察优先级更高，照样能打断它。
+  /// 教练道别的音频播完或超过 [timeout] 时完成。状态不限：不必先进 closing。
+  Future<void> sayFarewell({
+    required int exercises,
+    required int sets,
+    required int reps,
+    required bool early,
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (_farewellSent ||
+        machine.state == TrainingState.noSession ||
+        _safetyActive) {
+      return;
+    }
+    _farewellSent = true;
+    final done = _farewellDone = Completer<void>();
+    _farewellResponse = null;
+    // 先静音，再发观察：道别期间用户的声音不触发回复。
+    _applyListenMode(machine.state);
+    bridge.sendObservation(
+      orchestrator.builder.farewell(
+        exercises: exercises,
+        sets: sets,
+        reps: reps,
+        early: early,
+      ),
+      respond: true,
+      priority: ObservationPriority.high,
+      maxOutputTokens: 80,
+    );
+    await done.future.timeout(timeout, onTimeout: () {});
+    if (identical(_farewellDone, done)) _farewellDone = null;
+  }
+
+  void _finishFarewell() {
+    final d = _farewellDone;
+    if (d != null && !d.isCompleted) d.complete();
+  }
 
   void _finishOpening() {
     _openingTimer?.cancel();
@@ -251,6 +299,7 @@ class CoachSession {
     if (t.isEmpty) return;
     final s = machine.state;
     if (s == TrainingState.noSession || s == TrainingState.closing) return;
+    if (_farewellSent) return; // 已经道别，不再接话
     final where = switch (s) {
       TrainingState.inSet => '他正在做这一组（第${orchestrator.repCount}次）',
       TrainingState.review || TrainingState.paused => '他在休息',
@@ -286,11 +335,21 @@ class CoachSession {
         }
       case ToolCallEvent():
         _onToolCall(e.call);
+      case CoachAudioStart():
+        // 道别在排队时，先播完的是之前那句；道别开始之后的第一段音频才算。
+        if (_farewellDone != null && _farewellResponse == null) {
+          _farewellResponse = e.responseId;
+        }
       case CoachAudioEnd():
+        if (_farewellDone != null && e.responseId == _farewellResponse) {
+          _finishFarewell();
+        }
         // 开场话说完，进入 ready 等用户确认。
         if (machine.state == TrainingState.opening) _finishOpening();
       case CoachTranscript():
         orchestrator.noteCoachUtterance(e.text);
+      case Disconnected():
+        _finishFarewell(); // 断线了不会再有音频，不让页面干等
       case LeakDetected():
         // 泄露：桥接层已取消回复，并会为他的话补发一次。不再往会话里塞一条提醒：
         // 它自己也带着标记，会让模型更想念标记。
@@ -548,7 +607,14 @@ class CoachSession {
   /// 记账型工具成功时不让教练再开口；失败或需要告诉用户结果时才说。
   bool _toolNeedsReply(String tool, Map<String, Object?> result) {
     // end_set 成功后页面会走“一组结束”，那条观察会让教练收尾，工具结果不再另说一句。
-    const silentWhenOk = {'record_weight', 'dispute_error', 'end_set'};
+    // finish_training 成功后页面会让教练说结束语（sayFarewell），同样不再另说一句，
+    // 否则她会先回一句工具结果、再说一遍道别。被拒绝（还没得到确认）时仍要开口去问他。
+    const silentWhenOk = {
+      'record_weight',
+      'dispute_error',
+      'end_set',
+      'finish_training',
+    };
     if (silentWhenOk.contains(tool) && result['ok'] == true) return false;
     // 没做成的要让他知道，哪怕是在休息或暂停里：他是开口让你做的，不是你主动说话。
     if (result['ok'] != true) return true;
@@ -561,6 +627,7 @@ class CoachSession {
   /// 状态决定收音：复盘和暂停只听意图，不让教练自动开口。
   void _applyListenMode(TrainingState s) {
     bridge.setListenMode(switch (s) {
+      _ when _farewellSent => ListenMode.muted,
       TrainingState.noSession || TrainingState.closing => ListenMode.muted,
       TrainingState.review || TrainingState.paused => ListenMode.intentOnly,
       _ => ListenMode.full,
@@ -576,6 +643,7 @@ class CoachSession {
   Future<void> dispose() async {
     _openingTimer?.cancel();
     _openingTimer = null;
+    _finishFarewell();
     await _events.cancel();
     await _awake.release();
   }

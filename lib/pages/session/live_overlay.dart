@@ -29,6 +29,7 @@ class LiveOverlay extends StatelessWidget {
     required this.setIndex,
     required this.totalSets,
     required this.link,
+    this.exerciseUnsupported = false,
     required this.bubble,
     required this.onPause,
     required this.onClose,
@@ -55,6 +56,9 @@ class LiveOverlay extends StatelessWidget {
   final int setIndex;
   final int totalSets;
   final CoachLink link;
+
+  /// 当前动作教练认不出（不是掉线）：状态条显示具体原因。
+  final bool exerciseUnsupported;
   final CoachBubble bubble;
   final VoidCallback onPause;
   final VoidCallback onClose;
@@ -220,7 +224,8 @@ class LiveOverlay extends StatelessWidget {
       CoachLink.ready => 'Lina 正在看',
       CoachLink.connecting => 'Lina 连接中…',
       CoachLink.reconnecting => '网络较差，重连中',
-      CoachLink.unavailable => 'Lina 不在线',
+      CoachLink.unavailable =>
+        exerciseUnsupported ? kExerciseUnsupportedLabel : 'Lina 不在线',
       CoachLink.idle => '',
     };
     if (label.isEmpty) return const SizedBox.shrink();

@@ -700,6 +700,8 @@ void main() {
     await t.pump();
     expect(find.text('今天的训练完成了'), findsOneWidget);
     expect(find.text('共 2 组，累计 22 次'), findsOneWidget);
+    // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
+    await t.pump(const Duration(seconds: 9));
   });
 
   testWidgets('moving to the next exercise returns to the demo page', (
@@ -827,6 +829,24 @@ void main() {
       expect(bridge.toolReplies['p1'], isFalse, reason: '保存不打断训练');
     });
 
+    testWidgets('with no user the coach is told nothing was saved', (t) async {
+      memory = MemoryService(store: LocalMemoryStore(memKv), userId: '');
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      bridge.controller.add(
+        ToolCallEvent(
+          const ToolCall(
+            callId: 'p1',
+            name: 'save_preference',
+            arguments: {'text': '组中少说点'},
+          ),
+        ),
+      );
+      await pumpAsync(t);
+      expect(bridge.toolResults['p1'], containsPair('ok', false));
+    });
+
     testWidgets('with memory off the coach is told it could not save', (
       t,
     ) async {
@@ -898,6 +918,8 @@ void main() {
         expect(sums.single.text, '徒手深蹲做了2组');
         expect(sums.single.source, MemorySource.training);
         expect((await memory.snapshot()).firstTimeUser, isFalse);
+        // 道别的等待计时器：让它走完。
+        await t.pump(const Duration(seconds: 9));
       },
     );
 
@@ -1394,6 +1416,8 @@ void main() {
       await pumpAsync(t);
       expect(bridge.toolResults['c-finish_training'], {'ok': true});
       expect(find.text('今天的训练完成了'), findsOneWidget);
+      // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
+      await t.pump(const Duration(seconds: 9));
     });
 
     testWidgets('asking twice in a row without an answer is still not a yes', (
@@ -1701,6 +1725,8 @@ void main() {
         findsOneWidget,
         reason: '做到一半的 9 次要算进去',
       );
+      // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
+      await t.pump(const Duration(seconds: 9));
     });
 
     testWidgets('a corrected count also drops the page\'s own later errors', (

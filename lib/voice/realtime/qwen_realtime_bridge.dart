@@ -34,6 +34,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     this.halfDuplex = halfDuplexDefault,
     this.echoTail = const Duration(milliseconds: 400),
     this.voice = coachVoiceDefault,
+    this.cancelWait = const Duration(milliseconds: 1500),
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
@@ -42,6 +43,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
        _nowMs = nowMs ?? _defaultClock();
 
   final TransportFactory transportFactory;
+
+  /// 取消旧回复后，等它的 response.done 最多这么久；还没等到就当它已经结束，发下一条。
+  final Duration cancelWait;
 
   /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色，这是现在的做法。
   ///
@@ -134,8 +138,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
     await _open();
   }
 
-  Future<void> _open() async {
-    final transport = await transportFactory();
+  Future<void> _open() async => _attach(await transportFactory());
+
+  void _attach(RealtimeTransport transport) {
     // 新连接从干净状态开始。断线时正在说的那句永远等不到 response.done，
     // 不清掉的话发声槽一直被占着：如果那是一句安全回复，之后重连衔接、
     // 回答用户、报数全会被当成低优先级丢掉。静音状态属于用户的选择，不在这里重置。
@@ -143,6 +148,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _sessionConfirmed = false;
     _responseInProgress = false;
     _toolReplyPending = false;
+    _clearPendingReply();
+    _createInFlight = false;
+    _transportAlive = true;
     _leakRetried = false;
     _transcript.clear();
     _leaked = false;
@@ -161,11 +169,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
       _onMessage,
       onError: (Object e) {
         linaLog(_area, '连接出错：$e');
-        _events.add(Disconnected('$e'));
+        _markDisconnected('$e');
       },
       onDone: () {
         linaLog(_area, '连接关闭');
-        _events.add(const Disconnected('closed'));
+        _markDisconnected('closed');
       },
     );
     _send({'type': 'session.update', 'session': _sessionConfig()});
@@ -192,8 +200,26 @@ class QwenRealtimeBridge implements RealtimeBridge {
       ],
   };
 
+  /// 当前连接还能写。断开（对端关闭、出错、写失败）后为 false，之后的发送直接丢弃。
+  bool _transportAlive = false;
+
+  /// 通知上层断线，同一条连接只通知一次。
+  void _markDisconnected(String reason) {
+    if (!_transportAlive) return;
+    _transportAlive = false;
+    if (!_events.isClosed) _events.add(Disconnected(reason));
+  }
+
   void _send(Map<String, Object?> event) {
-    _transport?.send(jsonEncode(event));
+    final transport = _transport;
+    if (transport == null || !_transportAlive) return;
+    try {
+      transport.send(jsonEncode(event));
+    } catch (e) {
+      // 通道已经关了：不往外抛（麦克风每 100ms 调一次），走统一的断线处理。
+      linaLog(_area, '发送失败：$e');
+      _markDisconnected('send failed: $e');
+    }
   }
 
   @override
@@ -229,6 +255,14 @@ class QwenRealtimeBridge implements RealtimeBridge {
       return;
     }
 
+    // 等着补发的是安全回复：低一级的请求不能顶掉它。
+    if (_toolReplyPending && priority.index > _pendingReplyPriority.index) {
+      latency.start(id, 'dropped', t0: t1)
+        ..t1 = t1
+        ..expired = true;
+      return;
+    }
+
     final request = SlotRequest(
       id: id,
       priority: priority,
@@ -250,7 +284,8 @@ class QwenRealtimeBridge implements RealtimeBridge {
         ..expired = true;
       return;
     }
-    if (_slot.acquire(request) != null) {
+    final replaced = _slot.acquire(request);
+    if (replaced != null) {
       cancelCurrentResponse();
     }
     _activeMaxTokens = maxOutputTokens;
@@ -258,7 +293,21 @@ class QwenRealtimeBridge implements RealtimeBridge {
       // 一条新的、要回答的请求自己会带着上下文回答：等着补发的那条不用了，
       // 并且这一轮的泄露补发机会重新算（休息提醒、收尾这类回合之间没有用户转写）。
       _toolReplyPending = false;
+      _clearPendingReply();
       _leakRetried = false;
+    }
+    if (_responseBusy) {
+      // 服务端上一条回复还没结束（刚取消的也要等它的 response.done）：现在再 create
+      // 会报 “Cannot create response while another response is in progress”，新的这条就丢了。
+      // 槽先空出来（和泄露补发一致），等结束后用 _startToolReply 发；安全回复照样优先，
+      // 取消已经发出，通常几百毫秒内就结束，超过 [cancelWait] 就不再等。
+      _slot.release(id);
+      _toolReplyPending = true;
+      _pendingReplyPriority = priority;
+      _pendingReplyMaxTokens = maxOutputTokens;
+      _pendingReplyExpiresAt = expiresAt;
+      _armPendingTimeout();
+      return;
     }
 
     _record = latency.start(id, priority.name, t0: t1)
@@ -268,6 +317,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _responseCreatedForSlot = false;
     _transcript.clear();
     _leaked = false;
+    _sendCreate(maxOutputTokens);
+  }
+
+  void _sendCreate(int? maxOutputTokens) {
+    _createInFlight = true;
     _send({
       'type': 'response.create',
       if (maxOutputTokens != null)
@@ -277,7 +331,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   @override
   void cancelCurrentResponse() {
-    _send({'type': 'response.cancel'});
+    // 服务端没有进行中的回复时发 cancel 只会换回一条报错，而那条报错迟到后
+    // 会被误当成新请求被拒绝。
+    if (_responseBusy) _send({'type': 'response.cancel'});
     unawaited(audioSink.flush());
     _playingUntilMs = 0; // 播放已经清空，立刻恢复收音
     final rec = _record;
@@ -466,8 +522,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
     // 实测：调用工具的那条回复这时还没结束（response.done 在后面），马上再发
     // response.create，服务端会报 “Cannot create response while another response is in
     // progress”，这次回复就丢了，发声槽还被占着。等那条回复结束再发。
-    if (_responseInProgress) {
+    if (_responseBusy) {
       _toolReplyPending = true;
+      _armPendingTimeout();
       return;
     }
     _startToolReply();
@@ -475,6 +532,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   /// 有一条回复正在服务端生成（收到 response.created、还没收到 response.done）。
   bool _responseInProgress = false;
+
+  /// response.create 已发出，还没等到 response.created 或报错。
+  bool _createInFlight = false;
+
+  bool get _responseBusy => _responseInProgress || _createInFlight;
 
   /// 占着槽的这条请求，服务端有没有开始生成（收到过 response.created）。
   /// 没有的话，收到 error 就说明它被拒绝了。
@@ -501,17 +563,66 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 收尾和休息提醒补发后仍然很短。
   ObservationPriority _pendingReplyPriority = ObservationPriority.high;
   int? _pendingReplyMaxTokens;
+  DateTime? _pendingReplyExpiresAt;
+  Timer? _pendingTimer;
+
+  void _clearPendingReply() {
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
+    _pendingReplyPriority = ObservationPriority.high;
+    _pendingReplyMaxTokens = null;
+    _pendingReplyExpiresAt = null;
+  }
+
+  /// 等旧回复结束的时间上限：response.done 一直不来（连接卡住）就当它已经结束，
+  /// 不能让安全提醒永远发不出去。
+  void _armPendingTimeout() {
+    _pendingTimer?.cancel();
+    _pendingTimer = Timer(cancelWait, () {
+      _pendingTimer = null;
+      if (!_toolReplyPending) return;
+      linaLog(_area, '旧回复迟迟没有结束，不再等');
+      _responseInProgress = false;
+      _createInFlight = false;
+      _flushPendingReply();
+    });
+  }
+
+  /// 等着补发的回复：旧回复结束了，现在发。
+  void _flushPendingReply() {
+    if (!_toolReplyPending) return;
+    _toolReplyPending = false;
+    final priority = _pendingReplyPriority;
+    final tokens = _pendingReplyMaxTokens;
+    final expiresAt = _pendingReplyExpiresAt;
+    _clearPendingReply();
+    _startToolReply(
+      priority: priority,
+      maxOutputTokens: tokens,
+      expiresAt: expiresAt,
+    );
+  }
 
   void _startToolReply({
     ObservationPriority priority = ObservationPriority.high,
     int? maxOutputTokens,
+    DateTime? expiresAt,
   }) {
     // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
     final id = ++_nextId;
-    _activeMaxTokens = maxOutputTokens;
-    _slot.acquire(
-      SlotRequest(id: id, priority: priority, createdAt: DateTime.now()),
+    final request = SlotRequest(
+      id: id,
+      priority: priority,
+      createdAt: DateTime.now(),
+      expiresAt: expiresAt,
     );
+    // 槽里是更高优先级的请求（安全提醒正在说）：不能顶掉它。
+    if (!_slot.canPreempt(request)) {
+      linaLog(_area, '发声槽被更高优先级占着，这条补发的回复作废');
+      return;
+    }
+    _activeMaxTokens = maxOutputTokens;
+    _slot.acquire(request);
     _record = latency.start(id, 'tool_result', t0: _nowMs())
       ..t1 = _nowMs()
       ..t2 = _nowMs();
@@ -519,11 +630,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _responseCreatedForSlot = false;
     _transcript.clear();
     _leaked = false;
-    _send({
-      'type': 'response.create',
-      if (maxOutputTokens != null)
-        'response': {'max_output_tokens': maxOutputTokens},
-    });
+    _sendCreate(maxOutputTokens);
   }
 
   void _onMessage(String raw) {
@@ -548,10 +655,20 @@ class QwenRealtimeBridge implements RealtimeBridge {
         // 刚发出去的回复被服务端拒绝了（已有回复在进行、限流、参数错）：这一条永远不会有
         // response.done。槽不放掉，后面每一下都会以为她还在说，只能干等 8 秒。
         // 取消之后迟到的 error 不算：那时槽已经易主或已经空了。
-        final held = _slot.active;
-        if (held != null && !_responseCreatedForSlot) {
-          _slot.release(held.id);
-          _record?.expired = true;
+        // 只有“刚发出 response.create、还没等到 response.created”时的报错才算这条请求
+        // 被拒绝；对 response.cancel 的报错（回复已经结束）或迟到的报错不能放掉新请求的槽。
+        final msg = err is Map ? '${err['message'] ?? ''}'.toLowerCase() : '';
+        final aboutCancel =
+            msg.contains('cancel') || msg.contains('no active response');
+        if (!aboutCancel && _createInFlight) {
+          _createInFlight = false;
+          final held = _slot.active;
+          if (held != null && !_responseCreatedForSlot) {
+            _slot.release(held.id);
+            _record?.expired = true;
+          }
+          // 被拒绝的 create 不会有 response.done：别让等着它的补发回复干等。
+          if (!_responseInProgress) _flushPendingReply();
         }
         // 会话配置还没生效就报错，而且带了音色：多半是这个模型不认这个音色。
         // 去掉音色再配一次，教练用默认声音也要能说话。
@@ -569,6 +686,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       case 'input_audio_buffer.speech_stopped':
         linaLog(_area, '用户说完了');
       case 'response.created':
+        _createInFlight = false;
         _responseInProgress = true;
         _responseCreatedForSlot = true;
         linaLog(_area, '开始一条回复${_slot.active == null ? '（服务端自发）' : ''}');
@@ -584,6 +702,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
         final response = decoded['response'];
         final status = response is Map ? '${response['status']}' : '';
         _responseInProgress = false;
+        _createInFlight = false;
         if (status == 'cancelled') {
           // 取消的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
           _cancelledDone();
@@ -591,14 +710,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
           _finishResponse(rid);
         }
         // 等这条回复结束才能发的工具结果回复，现在发。
-        if (_toolReplyPending) {
-          _toolReplyPending = false;
-          final priority = _pendingReplyPriority;
-          final tokens = _pendingReplyMaxTokens;
-          _pendingReplyPriority = ObservationPriority.high;
-          _pendingReplyMaxTokens = null;
-          _startToolReply(priority: priority, maxOutputTokens: tokens);
-        }
+        _flushPendingReply();
       case 'conversation.item.input_audio_transcription.completed':
         final text = '${decoded['transcript'] ?? ''}'.trim();
         linaLog(_area, '听到用户：$text');
@@ -776,10 +888,12 @@ class QwenRealtimeBridge implements RealtimeBridge {
   Future<void> rollover(String systemPrompt) async {
     final old = _transport;
     final oldSub = _sub;
+    // 先建新连接：工厂失败时旧连接和旧状态原样保留，不会留下半死的桥接。
+    final transport = await transportFactory();
     _prompt = systemPrompt;
-    // 先停掉旧连接的监听：旧连接迟到的 response.done 不能去释放新连接的发声槽。
+    // 再停掉旧连接的监听：旧连接迟到的 response.done 不能去释放新连接的发声槽。
     await oldSub?.cancel();
-    await _open();
+    _attach(transport);
     try {
       // 旧通道可能已经断了，关闭失败不能让重连被判为失败。
       await old?.close();
@@ -789,6 +903,8 @@ class QwenRealtimeBridge implements RealtimeBridge {
   @override
   Future<void> close() async {
     _audioEndTimer?.cancel();
+    _pendingTimer?.cancel();
+    _transportAlive = false;
     await _sub?.cancel();
     await _transport?.close();
     _transport = null;

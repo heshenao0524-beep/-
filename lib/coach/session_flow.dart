@@ -32,7 +32,6 @@ class SessionFlow extends ChangeNotifier {
 
   Duration _restTotal = Duration.zero;
   Duration _restStartedAt = Duration.zero;
-  Duration _restPaused = Duration.zero;
 
   /// 暂停页保存的当前进度，继续时从这里接着做。
   int _resumeFromRep = 0;
@@ -74,17 +73,13 @@ class SessionFlow extends ChangeNotifier {
     _results.add(result);
     _resumeFromRep = 0;
     // 休息时长取计划值和教练建议值中较大的；教练在做组时建议的也算。
-    final planned = Duration(seconds: exercise.restSeconds);
-    var total = _coachRest != null && _coachRest! > planned
-        ? _coachRest!
-        : planned;
+    var total = _baseRest;
     total += _coachRestExtra; // 教练说“再加半分钟”：在这个基础上加
     _restTotal = total > _maxRest ? _maxRest : total;
     _coachRest = null;
     _coachRestExtra = Duration.zero;
     _restInPlace = restInPlace && !isLastOfAll;
     _restStartedAt = _clock();
-    _restPaused = Duration.zero;
     _stage = SessionStage.rest;
     notifyListeners();
   }
@@ -142,7 +137,7 @@ class SessionFlow extends ChangeNotifier {
   /// 剩余休息时间，到 0 为止。
   Duration get restRemaining {
     if (_stage != SessionStage.rest) return Duration.zero;
-    final left = _restTotal - (_clock() - _restStartedAt - _restPaused);
+    final left = _restTotal - (_clock() - _restStartedAt);
     return left.isNegative ? Duration.zero : left;
   }
 
@@ -152,21 +147,27 @@ class SessionFlow extends ChangeNotifier {
   /// “再休息 30 秒”。
   void extendRest() {
     if (_stage != SessionStage.rest) return;
-    _restTotal += restExtension;
-    notifyListeners();
+    // 和 extendRestBy 同一逻辑：倒计时走完后也从“现在”往后加，且不超过上限。
+    extendRestBy(restExtension.inSeconds);
   }
 
   /// “跳过休息”：倒计时直接归零，不自动开始下一组。
   void skipRest() {
     if (_stage != SessionStage.rest) return;
-    _restTotal = _clock() - _restStartedAt - _restPaused;
+    _restTotal = _clock() - _restStartedAt;
     notifyListeners();
   }
 
   static const _maxRest = Duration(seconds: 600);
 
+  /// 基础休息时长：计划值和教练建议值取较大的。
+  Duration get _baseRest {
+    final planned = Duration(seconds: exercise.restSeconds);
+    return _coachRest != null && _coachRest! > planned ? _coachRest! : planned;
+  }
+
   /// 休息已经过去多久（暂停的不算）。
-  Duration get _restElapsed => _clock() - _restStartedAt - _restPaused;
+  Duration get _restElapsed => _clock() - _restStartedAt;
 
   /// 休息现在算到哪：总时长和已经过去的时间取大的。倒计时已经走完以后再加，
   /// 要从“现在”往后加，不能从早就过去的总时长上加，不然加了也还是 0。
@@ -187,11 +188,7 @@ class SessionFlow extends ChangeNotifier {
     }
     // 还没到休息（教练在做组时就建议了）：记下，休息开始时生效。
     if (_stage == SessionStage.inSet || _stage == SessionStage.forcedReview) {
-      final planned = Duration(seconds: exercise.restSeconds);
-      final base = _coachRest != null && _coachRest! > planned
-          ? _coachRest!
-          : planned;
-      if (d <= base + _coachRestExtra) return null;
+      if (d <= _baseRest + _coachRestExtra) return null;
       _coachRest = d;
       _coachRestExtra = Duration.zero; // 总时长直接定了，之前说的“再加”不再叠上去
       return d.inSeconds;
@@ -211,11 +208,7 @@ class SessionFlow extends ChangeNotifier {
     }
     if (_stage == SessionStage.inSet || _stage == SessionStage.forcedReview) {
       _coachRestExtra += add;
-      final planned = Duration(seconds: exercise.restSeconds);
-      final base = _coachRest != null && _coachRest! > planned
-          ? _coachRest!
-          : planned;
-      final total = base + _coachRestExtra;
+      final total = _baseRest + _coachRestExtra;
       return (total > _maxRest ? _maxRest : total).inSeconds;
     }
     return null;

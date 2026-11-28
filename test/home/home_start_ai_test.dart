@@ -63,6 +63,7 @@ Future<void> open(
   required List<PlanTemplateItem> items,
   required SessionLoader loader,
   List<String>? built,
+  String status = 'planned',
 }) async {
   t.view.physicalSize = const Size(900, 3200);
   t.view.devicePixelRatio = 2.0;
@@ -81,6 +82,7 @@ Future<void> open(
               id: 1,
               planTemplateId: 7,
               scheduledDate: DateTime(today.year, today.month, today.day),
+              status: status,
             ),
           ]),
           planTemplateApi: FakePlans(PlanTemplate(id: 7, items: items)),
@@ -166,10 +168,78 @@ void main() {
       ),
     );
     await t.tap(find.byKey(start));
-    await t.pump();
+    await t.pumpAndSettle();
+    // 确认框列出被跳过的动作，用户点开始前不进入流程页。
     expect(find.textContaining('徒手深蹲'), findsWidgets);
     expect(find.textContaining('暂不支持此动作的评价'), findsWidgets);
+    expect(find.text('流程页'), findsNothing);
+    await t.tap(find.text('开始'));
     await t.pumpAndSettle();
+    expect(find.text('流程页'), findsOneWidget);
+  });
+
+  testWidgets('cancelling the confirmation stays on the home page', (t) async {
+    await open(
+      t,
+      items: [item('坐姿推胸'), item('徒手深蹲')],
+      loader: FakeLoader(
+        SessionLoadResult(
+          entries: [entry('坐姿推胸')],
+          skipped: const [SkippedExercise('徒手深蹲', '暂不支持此动作的评价')],
+        ),
+      ),
+    );
+    await t.tap(find.byKey(start));
+    await t.pumpAndSettle();
+    await t.tap(find.text('取消'));
+    await t.pumpAndSettle();
+    expect(find.text('流程页'), findsNothing);
+  });
+
+  testWidgets('manual actions are announced before starting', (t) async {
+    await open(
+      t,
+      items: [
+        item('坐姿推胸'),
+        item('平板推胸', mode: 'manual'),
+      ],
+      loader: FakeLoader(SessionLoadResult(entries: [entry('坐姿推胸')])),
+    );
+    await t.tap(find.byKey(start));
+    await t.pumpAndSettle();
+    expect(find.textContaining('另有 1 个手动动作'), findsOneWidget);
+    expect(find.text('流程页'), findsNothing);
+    await t.tap(find.text('开始'));
+    await t.pumpAndSettle();
+    expect(find.text('流程页'), findsOneWidget);
+  });
+
+  testWidgets('items are sent to the loader sorted by orderNo', (t) async {
+    final loader = FakeLoader(SessionLoadResult(entries: [entry('a')]));
+    PlanTemplateItem ordered(String n, int? o) => PlanTemplateItem(
+      exerciseCode: n,
+      exerciseName: n,
+      recordMode: 'ai_coaching',
+      orderNo: o,
+    );
+    await open(
+      t,
+      items: [ordered('后飞鸟', 2), ordered('坐姿推肩', null), ordered('坐姿推胸', 1)],
+      loader: loader,
+    );
+    await t.tap(find.byKey(start));
+    await t.pumpAndSettle();
+    expect(loader.asked!.map((i) => i.exerciseName), ['坐姿推胸', '后飞鸟', '坐姿推肩']);
+  });
+
+  testWidgets('a done schedule cannot be started again', (t) async {
+    await open(
+      t,
+      items: [item('坐姿推胸')],
+      loader: FakeLoader(const SessionLoadResult()),
+      status: 'done',
+    );
+    expect(find.byKey(start), findsNothing);
   });
 
   testWidgets(
