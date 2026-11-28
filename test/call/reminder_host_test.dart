@@ -1,7 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
+import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/call/call_models.dart';
 import 'package:flutter_lina/call/chat_inbox.dart';
 import 'package:flutter_lina/call/reminder_planner.dart';
@@ -41,6 +43,8 @@ class RecordingBackend implements ReminderBackend {
   Future<void> schedule(PlannedReminder r) async => log.add('schedule ${r.id}');
   @override
   Future<void> cancel(String id) async => log.add('cancel $id');
+  @override
+  Future<void> cancelAll() async => log.add('cancelAll');
 }
 
 class FakeSystem implements ReminderSystem {
@@ -92,6 +96,7 @@ void main() {
     ReminderSettingsStore? settingsStore,
     ReminderSystem? system,
     DateTime Function()? now,
+    List<VoidCallback>? missedHooks,
   }) async {
     ringer = FakeRinger();
     t.view.physicalSize = const Size(900, 2000);
@@ -114,6 +119,12 @@ void main() {
           scheduler: system != null
               ? null
               : ReminderScheduler(backend: backend, api: api),
+          callBuilderWithMissed: missedHooks == null
+              ? null
+              : (ctx, mode, time, onMissed) {
+                  missedHooks.add(onMissed);
+                  return Scaffold(body: Text('通话页 $time'));
+                },
           callBuilder: (ctx, mode, time) {
             opened?.add(mode);
             return Scaffold(body: Text('通话页 $time'));
@@ -154,6 +165,53 @@ void main() {
     await open(t);
     expect(find.text('主页'), findsOneWidget);
     expect(backend.log, ['schedule remind-1']);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('退出登录会取消已排的提醒，宿主销毁后不再响应', (t) async {
+    dotenv.loadFromString(envString: 'LINA_API_BASE_URL=http://localhost');
+    await open(t);
+    expect(backend.log, ['schedule remind-1']);
+    await t.runAsync(() => AppSession().clearLocalSession());
+    expect(backend.log, [
+      'schedule remind-1',
+      'cancel remind-1',
+      'cancelAll',
+    ], reason: '还要整体清一遍，上一个进程排的通知调度器不认识');
+    await t.pumpWidget(const SizedBox());
+    expect(AppSession.onClearSession, isEmpty, reason: '销毁时要注销钩子');
+  });
+
+  testWidgets('a silent timeout in the call records one missed call, once', (
+    t,
+  ) async {
+    final hooks = <VoidCallback>[];
+    // 走点通知的路径弹出来电界面，再接听。
+    final system = FakeSystem(backend);
+    await open(t, system: system, missedHooks: hooks);
+    final fire = DateTime.now();
+    system.controller.add(
+      TappedReminder(
+        id: 'remind-1',
+        fireAt: fire,
+        trainingAt: fire.add(const Duration(minutes: 29)),
+      ),
+    );
+    await t.pump();
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('incoming-answer')));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(hooks, hasLength(1));
+    hooks.single();
+    hooks.single();
+    await t.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    expect(
+      (await inbox.all()).where((n) => n.kind == InboxNotice.missedCall),
+      hasLength(1),
+    );
     await t.pumpWidget(const SizedBox());
   });
 

@@ -28,6 +28,21 @@ class FakeTransport implements RealtimeTransport {
   int count(String type) => sent.where((e) => e['type'] == type).length;
 }
 
+/// 写入时抛异常的通道：模拟 socket 已经关闭。
+class ThrowingTransport extends FakeTransport {
+  bool broken = false;
+  int attempts = 0;
+
+  @override
+  void send(String json) {
+    if (broken) {
+      attempts++;
+      throw StateError('socket closed');
+    }
+    super.send(json);
+  }
+}
+
 class FakeSink implements AudioSink {
   int written = 0;
   int flushed = 0;
@@ -174,17 +189,35 @@ void main() {
     expect(transport.count('conversation.item.create'), 1);
   });
 
-  test('what he says to her cancels the current response first', () {
-    bridge.sendObservation('a', respond: true);
-    bridge.sendObservation(
-      'b',
-      respond: true,
-      priority: ObservationPriority.high,
-    );
-    expect(transport.count('response.cancel'), 1);
-    expect(transport.count('response.create'), 2);
-    expect(sink.flushed, 1);
-  });
+  test(
+    'what he says to her cancels the current response, and is sent after it ends',
+    () async {
+      bridge.sendObservation('a', respond: true);
+      transport.push({
+        'type': 'response.created',
+        'response': {'id': 'r1'},
+      });
+      await pump();
+      bridge.sendObservation(
+        'b',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.count('response.cancel'), 1);
+      expect(
+        transport.count('response.create'),
+        1,
+        reason: '取消的那条还没结束，现在再 create 服务端会拒绝',
+      );
+      expect(sink.flushed, 1);
+      transport.push({
+        'type': 'response.done',
+        'response': {'status': 'cancelled'},
+      });
+      await pump();
+      expect(transport.count('response.create'), 2);
+    },
+  );
 
   test('a plain rep while she is speaking is only added as context', () {
     bridge.sendObservation('手肘放低一点', respond: true);
@@ -713,6 +746,11 @@ void main() {
         });
         await pump();
         expect(sink.written, 0);
+        transport.push({
+          'type': 'response.done',
+          'response': {'status': 'completed'},
+        });
+        await pump();
 
         bridge.sendObservation('七', respond: true);
         transport.push({'type': 'response.audio.delta', 'delta': pcm()});
@@ -1229,6 +1267,12 @@ void main() {
         respond: true,
         priority: ObservationPriority.safety,
       );
+      // 报数那条取消后才会发安全提醒的 create。
+      t.push({
+        'type': 'response.done',
+        'response': {'status': 'cancelled'},
+      });
+      await pump();
       t.push({'type': 'response.audio.delta', 'delta': pcm()});
       await pump();
       final flushedBefore = sink4.flushed;
@@ -1586,5 +1630,230 @@ void main() {
         );
       },
     );
+  });
+
+  group('server errors, cancel and replacing a reply', () {
+    void created() => transport.push({
+      'type': 'response.created',
+      'response': {'id': 'r1'},
+    });
+    void done(String status) => transport.push({
+      'type': 'response.done',
+      'response': {'status': status},
+    });
+
+    test('cancel is only sent while a reply is in progress', () async {
+      bridge.cancelCurrentResponse();
+      expect(transport.count('response.cancel'), 0, reason: '没有回复在进行');
+      bridge.sendObservation('七', respond: true);
+      created();
+      await pump();
+      bridge.cancelCurrentResponse();
+      expect(transport.count('response.cancel'), 1);
+      done('cancelled');
+      await pump();
+      bridge.cancelCurrentResponse();
+      expect(transport.count('response.cancel'), 1, reason: '已经结束，不再发');
+    });
+
+    test(
+      'a late error about the cancel does not free the new request',
+      () async {
+        bridge.sendObservation('a', respond: true);
+        created();
+        await pump();
+        bridge.sendObservation(
+          'b',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
+        done('cancelled');
+        await pump();
+        expect(transport.count('response.create'), 2);
+        // 迟到的 “没有进行中的回复” 报错：不是这条新请求被拒绝。
+        transport.push({
+          'type': 'error',
+          'error': {'message': 'Conversation has no active response.'},
+        });
+        await pump();
+        transport.push({'type': 'response.audio.delta', 'delta': pcm()});
+        await pump();
+        expect(sink.written, 1, reason: '新请求的槽还在，声音照常播');
+      },
+    );
+
+    test('an error with no create in flight frees nothing', () async {
+      bridge.sendObservation('a', respond: true);
+      created();
+      await pump();
+      transport.push({
+        'type': 'error',
+        'error': {'message': 'Audio buffer is too small'},
+      });
+      await pump();
+      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink.written, 1);
+    });
+
+    test('a replacing request waits for the cancelled reply to end', () async {
+      bridge.sendObservation('a', respond: true);
+      created();
+      await pump();
+      bridge.sendObservation(
+        'b',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.count('response.create'), 1);
+      done('cancelled');
+      await pump();
+      expect(transport.count('response.create'), 2);
+      // 补发的回复自己占着槽。
+      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      expect(sink.written, 1);
+    });
+
+    test(
+      'safety replaces a reply that is not finished, and is not displaced',
+      () async {
+        bridge.sendObservation('a', respond: true);
+        created();
+        await pump();
+        bridge.sendObservation(
+          '疼',
+          respond: true,
+          priority: ObservationPriority.safety,
+        );
+        expect(transport.count('response.cancel'), 1);
+        // 等取消结束期间来了一条回应他的请求：不能把安全提醒顶掉。
+        bridge.sendObservation(
+          '他说话了',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
+        done('cancelled');
+        await pump();
+        expect(transport.count('response.create'), 2, reason: '只补发安全提醒');
+      },
+    );
+
+    test(
+      'a cancelled reply that never ends does not block safety for ever',
+      () async {
+        final t = FakeTransport();
+        final b = QwenRealtimeBridge(
+          transportFactory: () async => t,
+          audioSink: FakeSink(),
+          cancelWait: const Duration(milliseconds: 20),
+        );
+        await b.connect(systemPrompt: 'p', tools: const []);
+        b.sendObservation('a', respond: true);
+        t.push({
+          'type': 'response.created',
+          'response': {'id': 'r1'},
+        });
+        await pump();
+        b.sendObservation(
+          '疼',
+          respond: true,
+          priority: ObservationPriority.safety,
+        );
+        expect(t.count('response.create'), 1);
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(t.count('response.create'), 2);
+        await b.close();
+      },
+    );
+
+    test('a refused create lets the waiting reply go', () async {
+      bridge.sendObservation('a', respond: true);
+      bridge.sendObservation(
+        'b',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.count('response.create'), 1, reason: '第一条还没被确认');
+      transport.push({
+        'type': 'error',
+        'error': {'message': 'Cannot create response'},
+      });
+      await pump();
+      expect(transport.count('response.create'), 2);
+    });
+
+    test('a tool reply never displaces a safety request', () async {
+      bridge.sendObservation(
+        '疼',
+        respond: true,
+        priority: ObservationPriority.safety,
+      );
+      // 安全提醒的 create 还没被确认：工具结果的回复要等它结束，而不是直接 create。
+      bridge.sendToolResult('c1', {'ok': true});
+      expect(transport.count('response.create'), 1);
+      created();
+      done('completed');
+      await pump();
+      expect(transport.count('response.create'), 2);
+    });
+  });
+
+  group('a broken socket', () {
+    test('mic audio does not throw and disconnect is reported once', () async {
+      final t = ThrowingTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: FakeSink(),
+      );
+      final ev = <BridgeEvent>[];
+      b.events.listen(ev.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      t.broken = true;
+      for (var i = 0; i < 5; i++) {
+        b.pushMicAudio(Uint8List(3200));
+      }
+      await pump();
+      expect(t.attempts, 1, reason: '失败后不再往死通道写');
+      expect(ev.whereType<Disconnected>(), hasLength(1));
+      await b.close();
+    });
+
+    test('a closed connection stops further writes', () async {
+      final t = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: () async => t,
+        audioSink: FakeSink(),
+      );
+      final ev = <BridgeEvent>[];
+      b.events.listen(ev.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      await t.incoming.close();
+      await pump();
+      b.pushMicAudio(Uint8List(3200));
+      expect(t.count('input_audio_buffer.append'), 0);
+      expect(ev.whereType<Disconnected>(), hasLength(1));
+      await b.close();
+    });
+
+    test('rollover with a failing factory keeps the old connection', () async {
+      final t = FakeTransport();
+      var n = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: () async {
+          if (n++ == 0) return t;
+          throw StateError('no network');
+        },
+        audioSink: FakeSink(),
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      await expectLater(b.rollover('p2'), throwsStateError);
+      b.sendObservation('x', respond: true);
+      expect(t.count('response.create'), 1, reason: '旧连接还能用');
+      // 旧连接的事件仍然被处理。
+      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      await pump();
+      await b.close();
+    });
   });
 }

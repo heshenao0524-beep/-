@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../utils/app_logger.dart';
@@ -66,6 +67,22 @@ class LiNaApiClient {
     'smscode',
     'token',
     'uuid',
+    // 记忆、伤病、问卷、身体数据：健康类隐私，不进日志（键名统一小写比较）。
+    'preferences',
+    'bodystatus',
+    'summaries',
+    'history',
+    'tombstones',
+    'injurycodes',
+    'statuscodes',
+    'conditioncode',
+    'currentweightkg',
+    'targetweightkg',
+    'bodytypecode',
+    'targetbodytypecode',
+    'weightkg',
+    'bodyfatpct',
+    'goalnote',
   };
   static const _sensitiveResponseFields = {
     'accesstoken',
@@ -75,6 +92,22 @@ class LiNaApiClient {
     'password',
     'refreshtoken',
     'token',
+    // 记忆、伤病、问卷、身体数据：健康类隐私，不进日志（键名统一小写比较）。
+    'preferences',
+    'bodystatus',
+    'summaries',
+    'history',
+    'tombstones',
+    'injurycodes',
+    'statuscodes',
+    'conditioncode',
+    'currentweightkg',
+    'targetweightkg',
+    'bodytypecode',
+    'targetbodytypecode',
+    'weightkg',
+    'bodyfatpct',
+    'goalnote',
   };
 
   Future<Map<String, dynamic>> get(
@@ -363,6 +396,14 @@ class LiNaApiClient {
       return '<非 JSON 响应，长度 ${body.length}>';
     }
   }
+
+  /// 测试用：按日志同样的规则脱敏。
+  @visibleForTesting
+  String redactForLog(Object? payload, {bool response = false}) =>
+      _formatPayloadForLog(
+        payload,
+        response ? _sensitiveResponseFields : _sensitiveRequestFields,
+      );
 
   String _formatPayloadForLog(Object? payload, Set<String> sensitiveFields) {
     if (payload == null) {

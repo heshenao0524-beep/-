@@ -116,4 +116,28 @@ void main() {
       expect(c.shown, 7);
     });
   });
+
+  group('away and return', () {
+    test('away pauses like a manual pause: late sdk reps do not count', () {
+      final c = RepCounterOffset()..onSdkReps(3);
+      c.pause(); // 离开画面
+      c.onSdkReps(4); // 离开前的半次被识别器补记
+      expect(c.shown, 3);
+      c.resume(); // 回来
+      expect(c.shown, 3);
+      c.onSdkReps(5);
+      expect(c.shown, 4);
+    });
+
+    test(
+      'pause is idempotent so a manual pause during away keeps the value',
+      () {
+        final c = RepCounterOffset()..onSdkReps(2);
+        c.pause();
+        c.onSdkReps(3);
+        c.pause();
+        expect(c.shown, 2);
+      },
+    );
+  });
 }

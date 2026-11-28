@@ -66,17 +66,39 @@ class FitnessWorker {
     return worker;
   }
 
+  /// 逐帧命令的超时：识别进程卡死时不能让请求永远挂着。
+  static const frameTimeout = Duration(seconds: 2);
+
+  /// 初始化、收尾等命令要加载配置或汇总整组数据，给得长一些。
+  static const longTimeout = Duration(seconds: 10);
+
+  /// 命令的默认超时：帧命令短，其余命令长。
+  static Duration timeoutFor(String type) =>
+      type == 'frame' ? frameTimeout : longTimeout;
+
+  /// 超时抛出 [TimeoutException]，只让这一个请求失败；迟到的回复会被忽略。
   Future<Map<String, dynamic>> command(
     String type,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    Duration? timeout,
+  }) async {
     if (_terminalError case final error?) throw error;
-    final port = await _ready.future;
+    final limit = timeout ?? timeoutFor(type);
+    final port = await _ready.future.timeout(
+      limit,
+      onTimeout: () => throw TimeoutException('训练识别进程没有响应', limit),
+    );
     if (_terminalError case final error?) throw error;
     final id = ++_id, pending = Completer<Map<String, dynamic>>();
     _pending[id] = pending;
     port!.send({'id': id, 'type': type, 'data': data});
-    return pending.future;
+    return pending.future.timeout(
+      limit,
+      onTimeout: () {
+        _pending.remove(id);
+        throw TimeoutException('训练识别进程没有响应：$type', limit);
+      },
+    );
   }
 
   void dispose() => _close(StateError('训练已经结束'));

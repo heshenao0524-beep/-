@@ -250,4 +250,10 @@ class LocalNotificationBackend implements ReminderBackend {
     if (!await init()) return;
     await _plugin.cancel(id: ReminderNotification.notificationId(id));
   }
+
+  @override
+  Future<void> cancelAll() async {
+    if (!await init()) return;
+    await _plugin.cancelAll();
+  }
 }

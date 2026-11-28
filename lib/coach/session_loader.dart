@@ -64,7 +64,13 @@ class SessionLoader {
     if (!item.isAiCoaching) {
       return (entry: null, skipped: null); // 不是 AI 动作：不算被跳过，本来就不在范围
     }
-    if (item.targetType == 'duration') {
+    // targetType 缺失但只有秒数（没有次数）：和 targetLabel 一样按计时处理。
+    final isDuration =
+        item.targetType == 'duration' ||
+        (item.targetType == null &&
+            item.targetSeconds != null &&
+            item.targetReps == null);
+    if (isDuration) {
       return (
         entry: null,
         skipped: SkippedExercise(name, '计时类动作 Lina 暂时还不能实时指导'),

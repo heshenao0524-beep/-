@@ -9,9 +9,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
+import '../../app/app_session.dart';
+import '../../coach/coach_context.dart';
 import '../../coach/coach_link.dart';
 import '../../utils/lina_log.dart';
-import '../../coach/coach_prompts.dart';
 import '../../coach/coach_runtime.dart';
 import '../../coach/rep_counter_offset.dart';
 import '../../fitness/fitness_action.dart';
@@ -20,6 +21,8 @@ import '../../fitness/pose_frame.dart';
 import '../../fitness/rep_feedback.dart';
 import '../../fitness/wrist_feedback_gate.dart';
 import '../../fitness/wrist_frame_matcher.dart';
+import '../../memory/memory_provider.dart';
+import '../../memory/memory_service.dart';
 import '../../models/exercise.dart';
 import 'rule_tuning_dialog.dart';
 
@@ -197,6 +200,11 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   int _received = 0; // 收到的帧数
   int _processed = 0; // SDK 处理完的帧数
   int _dropped = 0; // worker 忙时丢弃的帧数
+
+  /// 识别进程连续超时的帧数。识别状态（计数、参照）都在 worker 里，重建会丢掉这一组，
+  /// 所以不做静默重启：连续超时达到 [maxWorkerTimeouts] 就把这一组按故障结束并告诉用户。
+  int _workerTimeouts = 0;
+  static const maxWorkerTimeouts = 3;
 
   // ─── UI 状态 ───────────────────────────────────────────────────────
   final YOLOViewController _controller = YOLOViewController();
@@ -493,6 +501,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
 
       _write({'type': 'frame', 'input': frame, 'result': result});
       _processed++;
+      _workerTimeouts = 0;
       _result = result;
       final row = result['row'] as Map;
       final completedReps = result['completed_reps'] as int;
@@ -532,8 +541,17 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           : '连续评价中';
     } catch (e) {
       if (mounted && generation == _generation) {
-        setState(() => _status = '评价停止：$e');
-        unawaited(_stop('processing_error'));
+        if (e is TimeoutException && ++_workerTimeouts < maxWorkerTimeouts) {
+          // 偶发卡顿：这一帧作废，状态里告诉用户，不静默丢帧。
+          linaLog('counter', '识别进程超时 $_workerTimeouts 次');
+          setState(() => _status = '识别有些卡顿，正在重试…');
+        } else if (e is TimeoutException) {
+          setState(() => _status = '识别进程无响应，已结束这一组，请重新开始');
+          unawaited(_stop('worker_timeout'));
+        } else {
+          setState(() => _status = '评价停止：$e');
+          unawaited(_stop('processing_error'));
+        }
       }
     } finally {
       _inflight = null;
@@ -616,6 +634,8 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     if (_awaySinceMs != null) return;
     _awaySinceMs = nowMs;
     _awayPaused = false;
+    // 离开期间不喂识别器，屏幕次数和暂停一样冻结，回来时再对齐。
+    _counter.pause();
     widget.embedded?.onAway?.call(true);
     widget.embedded?.onStatus('看不到你了，回到镜头前就接着数', false);
   }
@@ -632,6 +652,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       if (wasPaused) {
         widget.embedded?.onStatus('已回到画面 · 说“继续”或点继续', true);
       } else {
+        // 和暂停恢复同一套：离开前没做完的那一次作废，屏幕和教练的次数同时对齐。
+        _counter.resume();
+        _repFeedback.reset();
         _coach?.onRecognitionResumed();
         widget.embedded?.onStatus('', true);
       }
@@ -713,6 +736,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       _received = 0;
       _processed = 0;
       _dropped = 0;
+      _workerTimeouts = 0;
       _startTime = DateTime.now();
       _elapsedSeconds = 0;
       _clearRepCorrection();
@@ -762,21 +786,13 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           _ownCoach == null &&
           _coachLink.value != CoachLink.unavailable) {
         _coachStarting ??= () async {
+          // 单独打开识别页也是同一个 Lina：和训练页一样读他的档案和记忆。
+          final ctx = await _standaloneContext();
           _ownCoach = await widget.startCoach(
             action: action.action,
             link: _coachLink,
-            prompt: TrainingPromptInput(
-              exerciseName: widget.exercise.name,
-              todayPlan: widget.exercise.name,
-            ),
-            facts: OpeningFacts(
-              exerciseName: widget.exercise.name,
-              // 目前页面只承载单个动作，按当天第一个动作处理；接入计划后改为真实值。
-              firstExerciseOfDay: true,
-              targetReps: _defaultTargetReps,
-              totalSets: _defaultTotalSets,
-              partOfDay: _partOfDay(DateTime.now()),
-            ),
+            prompt: ctx.prompt,
+            facts: ctx.facts,
           );
         }();
         await _coachStarting;
@@ -792,13 +808,27 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     }
   }
 
-  static String _partOfDay(DateTime t) {
-    final h = t.hour;
-    if (h < 5) return '凌晨';
-    if (h < 11) return '早上';
-    if (h < 13) return '中午';
-    if (h < 18) return '下午';
-    return '晚上';
+  /// 单独使用时的教练上下文：和训练页走同一个 [CoachContextLoader]、同一份记忆库。
+  /// 没有登录会话（预览或测试）时不记忆，训练照常。
+  Future<CoachContext> _standaloneContext() {
+    MemoryService memory;
+    String? nickname;
+    try {
+      final session = AppSessionScope.of(context);
+      memory = MemoryProvider.forUser(session.id);
+      nickname = session.name;
+    } catch (_) {
+      memory = MemoryProvider.forUser('');
+    }
+    return CoachContextLoader(memory: memory, fallbackNickname: nickname).load(
+      exerciseName: widget.exercise.name,
+      exerciseCode: widget.exercise.code,
+      todayPlan: widget.exercise.name,
+      // 目前页面只承载单个动作，按当天第一个动作处理。
+      firstExerciseOfDay: true,
+      targetReps: _defaultTargetReps,
+      totalSets: _defaultTotalSets,
+    );
   }
 
   bool _targetHandled = false;
@@ -879,7 +909,8 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         'worker_dropped_frames': _dropped,
       });
     } catch (error) {
-      _logError = '$error';
+      // 识别进程已经卡死时，收尾必然也超时；这不是记录失败，别盖掉“无响应”的提示。
+      if (reason != 'worker_timeout') _logError = '$error';
     } finally {
       _repFeedback.reset();
       _worker?.dispose();
@@ -898,7 +929,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         setState(() {
           _phase = _SetPhase.idle;
           _status = _logError == null
-              ? '本组已结束，可重新选人开始下一组'
+              ? (reason == 'worker_timeout'
+                    ? '识别进程无响应，已结束这一组，请重新开始'
+                    : '本组已结束，可重新选人开始下一组')
               : '训练已停止，记录失败：$_logError';
         });
         if (_exitRequested) _popGuidance();

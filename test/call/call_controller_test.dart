@@ -579,6 +579,22 @@ void main() {
       },
     );
 
+    test(
+      'disposing while the hang-up is still saving waits for it and keeps the change',
+      () async {
+        final c = make(CallMode.userInitiated)..markConnected();
+        final n = DateTime.now();
+        await postpone(fmt(DateTime(n.year, n.month, n.day, 23, 30)));
+        final hang = c.hangUp();
+        // 挂断已经在写计划时页面被销毁：dispose 要等写完，改动不能丢。
+        await c.dispose();
+        await hang;
+        expect(api.updated, hasLength(1));
+        expect(c.phase, CallPhase.ended);
+        expect(c.applied.single.ok, isTrue);
+      },
+    );
+
     test('get_plan reports what is planned without internal ids', () async {
       make(CallMode.userInitiated).markConnected();
       bridge.emit(ToolCallEvent(tool('get_plan')));

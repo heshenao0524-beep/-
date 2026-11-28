@@ -17,6 +17,9 @@ abstract interface class ReminderBackend {
   Future<void> schedule(PlannedReminder r);
 
   Future<void> cancel(String id);
+
+  /// 取消系统里所有已排的提醒，包括上一个进程排的（退出登录、换账号时用）。
+  Future<void> cancelAll();
 }
 
 /// 什么都不做的后端：原生通知接入前使用，也是单测的默认值。
@@ -27,6 +30,8 @@ class NoopReminderBackend implements ReminderBackend {
   Future<void> schedule(PlannedReminder r) async {}
   @override
   Future<void> cancel(String id) async {}
+  @override
+  Future<void> cancelAll() async {}
 }
 
 /// 让系统里已排好的提醒和当前排期、设置保持一致：新增的安排，改期、完成、关闭、
@@ -96,6 +101,10 @@ class ReminderScheduler {
       } catch (_) {}
     }
     _current = const [];
+    // 上一个进程排的通知调度器不认识：让后端整体清一遍。
+    try {
+      await backend.cancelAll();
+    } catch (_) {}
   }
 
   /// 真机排查：把每条排期为什么打、为什么不打写进日志。规则本身在 [ReminderPlanner]。

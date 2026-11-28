@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_lina/app/training_activity.dart';
 import 'package:flutter_lina/call/call_models.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
 import 'package:flutter_lina/call/chat_inbox.dart';
@@ -767,6 +768,41 @@ void main() {
       expect(schedules.updated, isEmpty);
       expect(signals, isEmpty);
     });
+
+    testWidgets(
+      'during training today\'s plan is locked, after it goes through',
+      (t) async {
+        final today = DateTime(now.year, now.month, now.day, 23);
+        schedules.rows = [
+          UserPlanSchedule(id: 1, planTemplateId: 7, scheduledDate: today),
+        ];
+        await open(t);
+        await send(t, '帮我改一下时间');
+        addTearDown(() => TrainingActivity.inProgress.value = false);
+        final to = today.add(const Duration(minutes: 50));
+        final args = {'new_time': _fmt(to), 'date': _date(today)};
+        TrainingActivity.inProgress.value = true;
+        final locked = await t.runAsync(
+          () => toolHandler!('change_training_time', args),
+        );
+        expect(locked!['ok'], isFalse);
+        expect(locked['reason'], contains('训练进行中'));
+        expect(schedules.updated, isEmpty);
+        final longTerm = await t.runAsync(
+          () => toolHandler!('change_preferred_time', {'time': '21:15'}),
+        );
+        expect(longTerm!['ok'], isFalse);
+        expect(schedules.updated, isEmpty);
+        // 每次改动时才读开关：训练结束后同一个页面立刻能改。
+        TrainingActivity.inProgress.value = false;
+        final r = await t.runAsync(
+          () => toolHandler!('change_training_time', args),
+        );
+        expect(r!['ok'], isTrue);
+        expect(schedules.updated, hasLength(1));
+      },
+      skip: now.hour >= 22,
+    ); // 要把今天 23 点的训练往后挪，太晚时间会过期
 
     testWidgets('a failed save tells the coach and does not replan', (t) async {
       await ready(t);

@@ -1,3 +1,4 @@
+import '../../app/app_session.dart';
 import '../../call/reminder_brief.dart';
 import '../../utils/lina_log.dart';
 import 'dart:async';
@@ -40,6 +41,7 @@ class ReminderHost extends StatefulWidget {
     this.scheduleApi,
     this.inbox,
     this.callBuilder,
+    this.callBuilderWithMissed,
     this.now,
   });
 
@@ -66,6 +68,15 @@ class ReminderHost extends StatefulWidget {
   /// 打开电话页。默认真实的通话页。
   final Widget Function(BuildContext, CallMode, String trainingTime)?
   callBuilder;
+
+  /// 同 [callBuilder]，但把“接通后一直没开口”的未接回调也交给调用方（测试用）。
+  final Widget Function(
+    BuildContext,
+    CallMode,
+    String trainingTime,
+    VoidCallback onMissed,
+  )?
+  callBuilderWithMissed;
   final DateTime Function()? now;
 
   @override
@@ -119,6 +130,8 @@ class _ReminderHostState extends State<ReminderHost>
       linaLog('remind', '排期变了，重排来电');
       unawaited(refresh());
     });
+    // 退出登录：取消已排好的系统来电通知，不能让上一个人的提醒在登出后还响。
+    AppSession.onClearSession.add(_scheduler.cancelAll);
     unawaited(_start());
   }
 
@@ -171,6 +184,7 @@ class _ReminderHostState extends State<ReminderHost>
 
   @override
   void dispose() {
+    AppSession.onClearSession.remove(_scheduler.cancelAll);
     _tapTimeout?.cancel();
     unawaited(_ringer.stop());
     _tapSub?.cancel();
@@ -230,7 +244,7 @@ class _ReminderHostState extends State<ReminderHost>
           _dialogOpen = false;
           _tapTimeout?.cancel();
           if (!fromTap) _watcher.answered();
-          unawaited(_openCall(time, trainingAt: r.trainingAt));
+          unawaited(_openCall(time, reminder: r));
         },
         onDecline: () {
           // 先关弹窗再记未接：记未接时如果弹窗还开着会再关一次，关两次会把
@@ -276,13 +290,28 @@ class _ReminderHostState extends State<ReminderHost>
     );
   }
 
-  Future<void> _openCall(String time, {DateTime? trainingAt}) async {
+  Future<void> _openCall(String time, {PlannedReminder? reminder}) async {
     if (!mounted || _callOpen) return;
+    final trainingAt = reminder?.trainingAt;
+    // 接通后用户一直没开口：记未接。每通电话最多记一次（收件箱里同一来电也按 id 去重）。
+    var missedRecorded = false;
+    void onMissed() {
+      if (reminder == null || missedRecorded) return;
+      missedRecorded = true;
+      _recordMissed(reminder);
+    }
+
     _callOpen = true;
     try {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (ctx) =>
+              widget.callBuilderWithMissed?.call(
+                ctx,
+                CallMode.reminder,
+                time,
+                onMissed,
+              ) ??
               widget.callBuilder?.call(ctx, CallMode.reminder, time) ??
               CallPage(
                 mode: CallMode.reminder,
@@ -290,7 +319,7 @@ class _ReminderHostState extends State<ReminderHost>
                 reminderBrief: trainingAt == null
                     ? null
                     : () => _brief(trainingAt),
-                onMissed: () {},
+                onMissed: onMissed,
               ),
         ),
       );

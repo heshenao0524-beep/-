@@ -29,3 +29,6 @@ extension CoachLinkText on CoachLink {
   bool get isWarning =>
       this == CoachLink.reconnecting || this == CoachLink.unavailable;
 }
+
+/// 当前动作教练认不出时的提示：Lina 不讲解这个动作，计数和纠错照常。
+const kExerciseUnsupportedLabel = 'Lina 暂时没法讲解这个动作，计数和纠错照常';

@@ -150,6 +150,26 @@ class ObservationBuilder {
   /// 不需要开口、只更新上下文的信息，如重量记录成功。
   String context(String fact) => '[观察] $fact';
 
+  /// 整场训练结束，请她自己说一句道别。只给事实，不规定措辞。
+  String farewell({
+    required int exercises,
+    required int sets,
+    required int reps,
+    required bool early,
+  }) {
+    final b = StringBuffer()
+      ..writeln('[观察] 今天的训练全部结束了')
+      ..writeln(
+        '今天做了$exercises个动作，共$sets组、$reps次'
+        '${early ? '，他中途自己决定提前结束' : '，计划的组都做完了'}',
+      )
+      ..write(
+        '[需要回应] 用你自己的话简短、温暖地跟他道个别。不要列清单复述，'
+        '不要编造没给你的事实，别像念报告一样报数字',
+      );
+    return b.toString();
+  }
+
   static String _sec(double s) => s.toStringAsFixed(1);
 
   /// 错误是按到达顺序记的，后到的可能是更早的一次；给教练看的按次数排好。

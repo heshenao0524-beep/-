@@ -45,10 +45,10 @@ void main() {
       'overlapping wording counts as the same note and the newer wording wins',
       () {
         final r = merge(
-          UserMemory(preferences: [note('少说点', 5)]),
-          UserMemory(preferences: [note('组中少说点，多鼓励我', 1)]),
+          UserMemory(preferences: [note('组中少说点', 5)]),
+          UserMemory(preferences: [note('组中少说点吧', 1)]),
         );
-        expect(r.preferences.map((n) => n.text), ['组中少说点，多鼓励我']);
+        expect(r.preferences.map((n) => n.text), ['组中少说点吧']);
       },
     );
 
@@ -349,5 +349,24 @@ void main() {
         expect(mergeMemory(a, b, now: local).history, hasLength(1));
       },
     );
+  });
+
+  test('a short tombstone does not erase a long entry', () {
+    final a = UserMemory(
+      bodyStatus: [note('膝盖不舒服，不能深蹲，也不能跑步', 3)],
+      tombstones: [Tombstone(kind: 'body', text: '膝盖', deletedAt: d(1))],
+    );
+    final m = merge(a, const UserMemory());
+    expect(m.bodyStatus, hasLength(1));
+  });
+
+  test('a tombstone of close text still removes the entry', () {
+    final a = UserMemory(
+      preferences: [note('组中少说点', 3)],
+      tombstones: [
+        Tombstone(kind: 'preference', text: '组中少说点吧', deletedAt: d(1)),
+      ],
+    );
+    expect(merge(a, const UserMemory()).preferences, isEmpty);
   });
 }

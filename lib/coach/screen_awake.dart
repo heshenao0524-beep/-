@@ -29,25 +29,42 @@ class ScreenAwake {
 
   bool get isOn => _on;
 
-  /// 根据当前训练状态更新。幂等。
-  Future<void> update(TrainingState state) async {
-    final want =
-        state != TrainingState.noSession && state != TrainingState.closing;
-    if (want == _on) return;
-    try {
-      if (want) {
-        await _backend.enable();
-      } else {
-        await _backend.disable();
+  /// 串行化：同一时刻只有一个底层调用在飞，期间的请求只记最后一个目标状态。
+  bool _want = false;
+  Future<void>? _applying;
+
+  /// 根据当前训练状态更新。幂等；多次快速调用只有最后一次的状态生效。
+  Future<void> update(TrainingState state) {
+    _want = state != TrainingState.noSession && state != TrainingState.closing;
+    return _apply();
+  }
+
+  Future<void> _apply() {
+    return _applying ??= _drain().whenComplete(() => _applying = null);
+  }
+
+  Future<void> _drain() async {
+    while (_want != _on) {
+      final want = _want;
+      try {
+        if (want) {
+          await _backend.enable();
+        } else {
+          await _backend.disable();
+        }
+        _on = want;
+      } catch (_) {
+        // 常亮失败不能影响训练；下次状态变化会重试。
+        return;
       }
-      _on = want;
-    } catch (_) {
-      // 常亮失败不能影响训练；下次状态变化会重试。
     }
   }
 
   /// 页面销毁时强制释放。
   Future<void> release() async {
+    _want = false;
+    final running = _applying;
+    if (running != null) await running;
     if (!_on) return;
     try {
       await _backend.disable();

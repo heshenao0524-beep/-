@@ -84,6 +84,9 @@ class SdkPerceptionAdapter {
     _resync = true;
     _lastPhase = null;
     _effortStartMs = null;
+    // 暂停前半截动作的翻转时长和无效计时不能带进恢复后的第一次。
+    _latestFlipMs = null;
+    _invalidSinceMs = null;
   }
 
   /// 他说数错了：对外的次数改成 [n]，之后接着往上。

@@ -275,8 +275,17 @@ class CallController {
   };
 
   /// 真正挂断：关闭会话，把挂断后才生效的改动写入，落回对话框。只执行一次。
-  Future<void> _finish() async {
-    if (_phase == CallPhase.ended || _finishing) return;
+  Future<void> _finish() {
+    if (_phase == CallPhase.ended || _finishing) {
+      return _finishFuture ?? Future<void>.value();
+    }
+    return _finishFuture = _doFinish();
+  }
+
+  /// 正在进行的收尾；dispose 发生在收尾中途时等它写完，不提前返回。
+  Future<void>? _finishFuture;
+
+  Future<void> _doFinish() async {
     _finishing = true;
     _endReason ??= CallEndReason.coachEnded;
     _silence?.cancel();
@@ -314,8 +323,9 @@ class CallController {
   Future<void> dispose() async {
     if (_phase != CallPhase.ended && !_finishing) {
       _endReason ??= CallEndReason.userHangup;
-      await _finish();
     }
+    // 已经在收尾（挂断写计划慢时页面被销毁）：等它写完，不能提前返回。
+    await _finish();
   }
 
   void _setPhase(CallPhase p) {

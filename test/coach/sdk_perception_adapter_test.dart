@@ -900,4 +900,28 @@ void main() {
       expect(peaks.map((e) => e.repIndex), [1]);
     });
   });
+
+  group('resync clears timing state', () {
+    test('half-finished rep before pause does not leak concentric time', () {
+      final a = newAdapter();
+      a.onFrame(frame(phase: 'PUSHING'), 0);
+      a.onFrame(frame(phase: 'RETURNING'), 1000); // 翻转记下 1000ms，SDK 还没确认
+      a.resync();
+      a.onFrame(frame(phase: 'RETURNING'), 60000); // 恢复后的第一帧只对齐
+      a.onFrame(frame(phase: 'PUSHING'), 61000);
+      // 恢复后 SDK 确认了一次（没有新的翻转）：不能带上暂停前的 1000ms。
+      final out = a.onFrame(frame(phase: 'PUSHING', completed: 1), 61500);
+      final end = reps(out).firstWhere((e) => e.phase == RepPhase.end);
+      expect(end.concentricMs, isNull);
+    });
+
+    test('invalid timer before pause does not trigger person lost', () {
+      final a = newAdapter();
+      a.onFrame(frame(valid: false, reason: 'no_person'), 0);
+      a.resync();
+      a.onFrame(frame(), 100000); // 对齐帧
+      final out = a.onFrame(frame(valid: false, reason: 'no_person'), 100100);
+      expect(out.whereType<PersonEvent>(), isEmpty);
+    });
+  });
 }

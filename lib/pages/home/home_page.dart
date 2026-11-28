@@ -189,18 +189,39 @@ class _HomePageState extends State<HomePage> {
     return id == null ? null : _plans[id];
   }
 
-  /// 选中那天的全部计划动作，按计划顺序摊平。
-  List<PlanTemplateItem> _itemsOn(DateTime date) => [
-    for (final schedule in _schedulesOn(date)) ...?_planFor(schedule)?.items,
-  ];
+  /// 已完成 / 已跳过的排期不能再从按钮开始。
+  /// 状态值依据：plan_editor、reminder_planner 用 'planned' / 'done'，
+  /// 排期列表徽章和计划页用 'done' / 'skipped'；代码里没有 completed / cancelled。
+  static bool _isStartable(UserPlanSchedule s) =>
+      s.status != 'done' && s.status != 'skipped';
+
+  /// 可开始指导的动作：只取未完成的排期；同一计划内按 orderNo 稳定排序，
+  /// 没有 orderNo 的排在后面并保持接口顺序。
+  List<PlanTemplateItem> _startableItemsOn(DateTime date) {
+    final result = <PlanTemplateItem>[];
+    for (final schedule in _schedulesOn(date)) {
+      if (!_isStartable(schedule)) continue;
+      final items = _planFor(schedule)?.items ?? const <PlanTemplateItem>[];
+      final indexed = [for (var i = 0; i < items.length; i++) (i, items[i])];
+      indexed.sort((a, b) {
+        final c = (a.$2.orderNo ?? 1 << 30).compareTo(b.$2.orderNo ?? 1 << 30);
+        return c != 0 ? c : a.$1.compareTo(b.$1);
+      });
+      result.addAll(indexed.map((e) => e.$2));
+    }
+    return result;
+  }
 
   /// 这一天有没有可以做 AI 指导的动作。
-  bool _hasAiItems(DateTime date) => _itemsOn(date).any((i) => i.isAiCoaching);
+  bool _hasAiItems(DateTime date) =>
+      _startableItemsOn(date).any((i) => i.isAiCoaching);
 
   /// 底部「开始 AI 指导」：把今天所有 AI 动作连起来做。
   Future<void> _startAiGuidance() async {
     if (_startingAi) return;
-    final items = _itemsOn(_today).where((i) => i.isAiCoaching).toList();
+    final startable = _startableItemsOn(_today);
+    final items = startable.where((i) => i.isAiCoaching).toList();
+    final manualCount = startable.length - items.length;
     if (items.isEmpty) {
       Modal.of(context).msg('今天没有支持 AI 指导的动作');
       return;
@@ -226,11 +247,17 @@ class _HomePageState extends State<HomePage> {
       Modal.of(context).msg(why);
       return;
     }
-    if (result.skipped.isNotEmpty) {
-      // 有被跳过的：先告诉用户，再开始，不静默丢掉。
-      Modal.of(context).msg(
-        '已跳过：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}',
-      );
+    if (result.skipped.isNotEmpty || manualCount > 0) {
+      // 有被跳过 / 需要自己练的：弹确认框，用户知情后再开始（toast 会随页面跳转消失）。
+      final lines = [
+        if (result.skipped.isNotEmpty)
+          '已跳过：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}',
+        if (manualCount > 0) '另有 $manualCount 个手动动作需要你自己练，不在这次指导里',
+      ];
+      final go = await Modal.of(
+        context,
+      ).confirm(lines.join('\n'), title: '这次指导的范围', confirmText: '开始');
+      if (!go || !mounted) return;
     }
     await Navigator.of(context).push(
       MaterialPageRoute<void>(

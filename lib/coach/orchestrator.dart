@@ -73,6 +73,11 @@ class Orchestrator {
     _currentError = _currentErrorSide = _pendingError = null;
   }
 
+  /// 换了一个新动作：上一个动作报的重量不带到这个动作的组里。
+  void resetForNewExercise() {
+    weightKg = null;
+  }
+
   /// 感知事件入口。
   void onPerception(PerceptionEvent e) {
     switch (e) {

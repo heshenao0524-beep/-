@@ -172,9 +172,20 @@ class AppSession extends ChangeNotifier {
     await clearLocalSession();
   }
 
+  /// 清理本地会话时要执行的收尾（如取消已排的提醒来电通知）。
+  /// 由持有这些资源的组件注册、销毁时移除，避免 AppSession 反向依赖它们。
+  static final List<Future<void> Function()> onClearSession = [];
+
   /// 只清理本地会话，不再调用后台 /logout。
   /// 账号注销接口已经让 token 失效时使用。
   Future<void> clearLocalSession() async {
+    for (final hook in List.of(onClearSession)) {
+      try {
+        await hook();
+      } catch (error, stackTrace) {
+        AppLogger.warning('清理本地会话的收尾失败', error: error, stackTrace: stackTrace);
+      }
+    }
     await _clearStoredSession();
     _resetMemory();
     AppLogger.info('本地会话已清理');

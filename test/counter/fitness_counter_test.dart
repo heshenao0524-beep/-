@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -77,6 +78,37 @@ void main() {
       ]);
     },
   );
+
+  test('frame command times out when the worker never replies', () async {
+    final worker = await FitnessWorker.start(
+      config(),
+      entryPoint: _silentAfterInit,
+    );
+    addTearDown(worker.dispose);
+    await expectLater(
+      worker.command(
+        'frame',
+        frame(0, 4),
+        timeout: const Duration(milliseconds: 100),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    // 超时只让这一个请求失败，worker 本身没有被关掉。
+    await expectLater(
+      worker.command(
+        'frame',
+        frame(1, 4),
+        timeout: const Duration(milliseconds: 100),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+  });
+
+  test('frame commands default to the short timeout', () {
+    expect(FitnessWorker.timeoutFor('frame'), FitnessWorker.frameTimeout);
+    expect(FitnessWorker.timeoutFor('initialize'), FitnessWorker.longTimeout);
+    expect(FitnessWorker.timeoutFor('finish'), FitnessWorker.longTimeout);
+  });
 
   test(
     'worker crash before handshake fails startup with the remote error',
@@ -170,6 +202,19 @@ void _exitOnCommand(SendPort output) {
   input.listen((raw) {
     final request = raw as Map;
     if (request['type'] != 'initialize') Isolate.exit();
+    output.send({
+      'id': request['id'],
+      'data': {'ready': true},
+    });
+  });
+}
+
+void _silentAfterInit(SendPort output) {
+  final input = ReceivePort();
+  output.send(input.sendPort);
+  input.listen((raw) {
+    final request = raw as Map;
+    if (request['type'] != 'initialize') return;
     output.send({
       'id': request['id'],
       'data': {'ready': true},

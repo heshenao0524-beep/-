@@ -273,4 +273,98 @@ void main() {
     await settle();
     expect((await local.load('b')).preferences, isEmpty);
   });
+
+  group('races', () {
+    test(
+      'a local write during the network round trip is not overwritten',
+      () async {
+        remote.data = UserMemory(bodyStatus: [note('最近膝盖不舒服', 2)]);
+        remote.gate = Completer<void>();
+        final syncing = store.syncNow('u1'); // 卡在 remote.load
+        await settle();
+        // 同步期间用户写了一条偏好（直接写本地，模拟另一条写入路径）。
+        await local.save('u1', UserMemory(preferences: [note('组中少说点', 0)]));
+        remote.gate!.complete();
+        await syncing;
+        await settle();
+        final m = await local.load('u1');
+        expect(m.preferences.single.text, '组中少说点', reason: '新写入不能被旧快照覆盖');
+        expect(m.bodyStatus.single.text, '最近膝盖不舒服');
+        expect(remote.data.preferences.single.text, '组中少说点');
+      },
+    );
+
+    test(
+      'a save during a sync stays pending and is pushed in another round',
+      () async {
+        remote.gate = Completer<void>();
+        final syncing = store.syncNow('u1');
+        await settle();
+        await store.save('u1', UserMemory(preferences: [note('组中少说点', 0)]));
+        expect(store.hasPendingPush, isTrue);
+        remote.gate!.complete();
+        await syncing;
+        await settle();
+        expect(remote.data.preferences.single.text, '组中少说点');
+        expect(store.hasPendingPush, isFalse);
+      },
+    );
+
+    test('a forced request during a sync is not dropped', () async {
+      remote.gate = Completer<void>();
+      final first = store.syncNow('u1');
+      await settle();
+      final loadsBefore = remote.loads;
+      final second = store.syncNow('u1');
+      remote.gate!.complete();
+      await Future.wait([first, second]);
+      expect(remote.loads, greaterThan(loadsBefore), reason: '要补一轮');
+    });
+
+    test(
+      'a local storage error is not reported as remote unavailable',
+      () async {
+        final bad = _FailingLocal(local);
+        final s = SyncedMemoryStore(local: bad, remote: remote, now: now);
+        bad.failLoad = true;
+        await expectLater(s.syncNow('u1'), throwsStateError);
+        expect(s.remoteUnavailable, isFalse);
+      },
+    );
+
+    test('a failing local save during a background sync is surfaced', () async {
+      final bad = _FailingLocal(local);
+      final s = SyncedMemoryStore(local: bad, remote: remote, now: now);
+      remote.data = UserMemory(bodyStatus: [note('最近膝盖不舒服', 2)]);
+      final errors = <Object>[];
+      await runZonedGuarded(() async {
+        await s.load('u1'); // 本地读成功，后台同步里本地写失败
+        bad.failSave = true;
+        await settle();
+      }, (e, _) => errors.add(e));
+      expect(errors, isNotEmpty);
+      expect(s.remoteUnavailable, isFalse);
+    });
+  });
+}
+
+class _FailingLocal implements MemoryStore {
+  _FailingLocal(this.inner);
+  final MemoryStore inner;
+  bool failLoad = false, failSave = false;
+
+  @override
+  Future<UserMemory> load(String userId) async {
+    if (failLoad) throw StateError('local load');
+    return inner.load(userId);
+  }
+
+  @override
+  Future<void> save(String userId, UserMemory memory) async {
+    if (failSave) throw StateError('local save');
+    await inner.save(userId, memory);
+  }
+
+  @override
+  Future<void> clear(String userId) => inner.clear(userId);
 }
