@@ -6,42 +6,9 @@ import 'package:flutter_lina/voice/realtime/audio_sink.dart';
 import 'package:flutter_lina/voice/realtime/leak_detector.dart';
 import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
-import 'package:flutter_lina/voice/realtime/voice_slot.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class FakeTransport implements RealtimeTransport {
-  final incoming = StreamController<String>();
-  final sent = <Map<String, dynamic>>[];
-
-  @override
-  Stream<String> get messages => incoming.stream;
-
-  @override
-  void send(String json) => sent.add(jsonDecode(json) as Map<String, dynamic>);
-
-  @override
-  Future<void> close() async {}
-
-  void push(Map<String, Object?> event) => incoming.add(jsonEncode(event));
-
-  int count(String type) => sent.where((e) => e['type'] == type).length;
-}
-
-/// 写入时抛异常的通道：模拟 socket 已经关闭。
-class ThrowingTransport extends FakeTransport {
-  bool broken = false;
-  int attempts = 0;
-
-  @override
-  void send(String json) {
-    if (broken) {
-      attempts++;
-      throw StateError('socket closed');
-    }
-    super.send(json);
-  }
-}
+import 'fake_transport.dart';
 
 class FakeSink implements AudioSink {
   int written = 0;
@@ -54,23 +21,47 @@ class FakeSink implements AudioSink {
   Future<void> flush() async => flushed++;
 }
 
-String pcm() => base64Encode(Uint8List.fromList([1, 2, 3, 4]));
+/// 480 字节 = 24kHz 16bit 单声道的 10 毫秒。
+Uint8List frame() => Uint8List(480);
+
+/// 500ms 的音频。
+Uint8List halfSecond() => Uint8List(24000);
 
 Future<void> pump() => Future<void>.delayed(Duration.zero);
+
+Future<void> waitMs(int ms) =>
+    Future<void>.delayed(Duration(milliseconds: ms));
+
+Map<String, Object?> audioDelta(Uint8List pcm, {String rid = 'r1'}) => {
+  'response_id': rid,
+  'delta': base64Encode(pcm),
+};
+
+const replyDone = {'response': {'id': 'r1', 'status': 'completed'}};
+const replyCancelled = {'response': {'id': 'r1', 'status': 'cancelled'}};
+
+List<Map<String, Object?>> systemNotes(FakeTransport t) => [
+  for (final m in t.sentOf('conversation.item.create'))
+    if ((m['item'] as Map)['role'] == 'system') m['item'] as Map<String, Object?>,
+];
 
 void main() {
   late FakeTransport transport;
   late FakeSink sink;
   late QwenRealtimeBridge bridge;
   late List<BridgeEvent> events;
+  late int clock;
 
   setUp(() async {
     transport = FakeTransport();
     sink = FakeSink();
+    clock = 0;
     bridge = QwenRealtimeBridge(
-      transportFactory: () async => transport,
+      transportFactory: transportFor(transport),
       audioSink: sink,
+      credentialFetch: stubCredential,
       leakDetector: LeakDetector(toolNames: ['start_set']),
+      nowMs: () => clock,
     );
     events = [];
     bridge.events.listen(events.add);
@@ -80,1780 +71,814 @@ void main() {
     );
   });
 
-  test('no voice is named by default: the server voice is used', () {
-    // 真机：qwen-audio-3.1-realtime-flash 不认 Tina（Unsupported voice）。
-    final session = transport.sent.first['session'] as Map;
-    expect(session.containsKey('voice'), isFalse);
+  tearDown(() async {
+    await bridge.close();
   });
 
-  test('"default" leaves the server default voice', () async {
-    final t = FakeTransport();
-    final b = QwenRealtimeBridge(
-      transportFactory: () async => t,
-      audioSink: FakeSink(),
-      voice: 'default',
-    );
-    await b.connect(systemPrompt: 'p', tools: const []);
-    expect((t.sent.first['session'] as Map).containsKey('voice'), isFalse);
-    await b.close();
-  });
-
-  test('a voice the server rejects falls back to the default voice', () async {
-    final t = FakeTransport();
-    final b = QwenRealtimeBridge(
-      transportFactory: () async => t,
-      audioSink: FakeSink(),
-      voice: 'NoSuchVoice',
-    );
-    await b.connect(systemPrompt: 'p', tools: const []);
-    t.push({
-      'type': 'error',
-      'error': {'code': 'invalid_value', 'message': 'voice not supported'},
-    });
-    await pump();
-    final updates = t.sent.where((e) => e['type'] == 'session.update').toList();
-    expect(updates, hasLength(2), reason: '去掉音色再配一次');
-    expect((updates.last['session'] as Map).containsKey('voice'), isFalse);
-    expect(
-      (updates.last['session'] as Map).containsKey('turn_detection'),
-      isFalse,
-      reason: '服务端开始处理音频后不让再改 turn_detection，重发时不带',
-    );
-    await b.close();
-  });
-
-  test(
-    'an error after the session is set up does not touch the voice',
-    () async {
-      transport.push({'type': 'session.updated'});
-      await pump();
-      transport.push({
-        'type': 'error',
-        'error': {'message': 'Conversation has no active response.'},
-      });
-      await pump();
-      final updates = transport.sent.where(
-        (e) => e['type'] == 'session.update',
+  group('connect 与工具格式', () {
+    test('connect 等到 session.updated 才返回', () async {
+      final slow = FakeTransport(autoReply: false);
+      final b = QwenRealtimeBridge(
+        transportFactory: transportFor(slow),
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
       );
-      expect(updates, hasLength(1));
-    },
-  );
-
-  test('after a rejection, a reconnect keeps the default voice', () async {
-    final transports = [FakeTransport(), FakeTransport()];
-    var n = 0;
-    final b = QwenRealtimeBridge(
-      transportFactory: () async => transports[n++],
-      audioSink: FakeSink(),
-      voice: 'NoSuchVoice',
-    );
-    await b.connect(systemPrompt: 'p', tools: const []);
-    transports[0].push({
-      'type': 'error',
-      'error': {'message': 'bad voice'},
+      var connected = false;
+      final connecting = b
+          .connect(systemPrompt: 'p', tools: const [])
+          .then((_) => connected = true);
+      await waitMs(20);
+      expect(connected, isFalse);
+      slow.emit('session.updated', {'session': {}});
+      await connecting;
+      expect(connected, isTrue);
+      await b.close();
     });
-    await pump();
-    await b.rollover('p2');
-    final session = transports[1].sent.first['session'] as Map;
-    expect(session.containsKey('voice'), isFalse);
-    await b.close();
-  });
 
-  test('a chosen voice goes into the session config', () async {
-    final t = FakeTransport();
-    final b = QwenRealtimeBridge(
-      transportFactory: () async => t,
-      audioSink: FakeSink(),
-      voice: 'Cherry',
-    );
-    await b.connect(systemPrompt: 'p', tools: const []);
-    expect((t.sent.first['session'] as Map)['voice'], 'Cherry');
-    await b.close();
-  });
+    test('session.update：smart_turn_v2、中文转写、指令、工具嵌套格式、默认不指定音色',
+        () {
+      final session =
+          transport.sentOf('session.update').single['session'] as Map;
+      expect(session['turn_detection'], {'type': 'smart_turn_v2'});
+      expect(session['input_audio_transcription'], {'language': 'zh'});
+      expect(session['instructions'], 'p');
+      expect(session['voice'], isNull);
+      expect(session['tools'], [
+        {
+          'type': 'function',
+          'function': {
+            'name': 'start_set',
+            'description': 'd',
+            'parameters': {'type': 'object', 'properties': {}},
+          },
+        },
+      ]);
+    });
 
-  test('connect sends session.update with tools and VAD off', () {
-    final update = transport.sent.first;
-    expect(update['type'], 'session.update');
-    expect(update['session']['turn_detection'], isNull);
-    expect(update['session']['tools'], hasLength(1));
-  });
+    test('工具定义转 function 嵌套格式', () {
+      const tools = [
+        ToolDef(
+          name: 'start_set',
+          description: '开始一组',
+          parameters: {
+            'type': 'object',
+            'properties': {'reps': {'type': 'integer'}},
+          },
+        ),
+      ];
+      final converted = QwenRealtimeBridge.toRealtimeTools(tools);
+      expect(converted.single['type'], 'function');
+      final fn = converted.single['function'] as Map;
+      expect(fn['name'], 'start_set');
+      expect(fn['description'], '开始一组');
+      expect(fn['parameters'], tools.single.parameters);
+    });
 
-  test('respond=true triggers response.create explicitly', () {
-    bridge.sendObservation('[观察] x', respond: true);
-    expect(transport.count('response.create'), 1);
-  });
+    test('音色在首次建会话时被拒：去掉音色重连一次', () async {
+      final rejected = FakeTransport()
+        ..sessionError = {
+          'type': 'invalid_request_error',
+          'code': 'invalid_voice',
+          'message': 'voice not found',
+        };
+      final ok = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: ({required credential, required model}) async =>
+            rejected.closed ? ok : rejected,
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+        voice: 'somevoice',
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      expect(
+        (rejected.sentOf('session.update').single['session'] as Map)['voice'],
+        'somevoice',
+      );
+      expect(
+        (ok.sentOf('session.update').single['session'] as Map)['voice'],
+        isNull,
+      );
+      await b.close();
+    });
 
-  test('respond=false only adds context', () {
-    bridge.sendObservation('[观察] x', respond: false);
-    expect(transport.count('response.create'), 0);
-    expect(transport.count('conversation.item.create'), 1);
-  });
-
-  test(
-    'what he says to her cancels the current response, and is sent after it ends',
-    () async {
-      bridge.sendObservation('a', respond: true);
-      transport.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
+    test('建连过程中 close：晚到的通道也要关掉', () async {
+      final gate = Completer<void>();
+      final t = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: ({required credential, required model}) async {
+          await gate.future;
+          return t;
+        },
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+      );
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
       await pump();
+      await b.close();
+      gate.complete();
+      await connecting.catchError((Object _) {});
+      expect(t.closed, isTrue);
+    });
+
+    test('握手超时：迟到的通道关掉、不装上会话，下一次建连照常', () async {
+      final gate = Completer<void>();
+      final late = FakeTransport();
+      final next = FakeTransport();
+      var opens = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: ({required credential, required model}) async {
+          opens++;
+          if (opens == 1) {
+            await gate.future;
+            return late;
+          }
+          return next;
+        },
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+        connectTimeout: const Duration(milliseconds: 30),
+      );
+      addTearDown(b.close);
+      await expectLater(
+        b.connect(systemPrompt: 'p', tools: const []),
+        throwsA(isA<TimeoutException>()),
+      );
+      gate.complete();
+      await pump();
+      await pump();
+      expect(late.closed, isTrue, reason: '超时后迟到的连接要关掉，不能装上会话');
+      await b.connect(systemPrompt: 'p', tools: const []);
+      expect(next.sentOf('session.update'), hasLength(1));
+      expect(next.closed, isFalse);
+    });
+  });
+
+  group('观察与发声控制', () {
+    test('不要求回应的观察只写上下文，不触发', () {
+      bridge.sendObservation('[观察] 他做完了第 1 次', respond: false);
+      final item = transport.sentOf('conversation.item.create').single['item']
+          as Map<String, Object?>;
+      expect(item['role'], 'user');
+      expect((item['content'] as List).single['text'], '他做完了第 1 次',
+          reason: '方括号标记不进模型');
+      expect(transport.sentOf('response.create'), isEmpty);
+    });
+
+    test('要求回应：写上下文 + response.create，max_output_tokens 透传', () {
       bridge.sendObservation(
-        'b',
+        '[观察] 事实\n[需要回应] 该你开口了',
+        respond: true,
+        priority: ObservationPriority.high,
+        maxOutputTokens: 40,
+      );
+      final text = (transport.sentOf('conversation.item.create').single['item']
+          as Map)['content'] as List;
+      expect(text.single['text'], '事实\n你的回合：该你开口了');
+      expect(transport.sentOf('response.create').single['response'],
+          {'max_output_tokens': 40});
+    });
+
+    test('安全提醒正在说时，报数只进上下文不打断', () {
+      bridge.sendObservation('停下', respond: true, priority: ObservationPriority.safety);
+      bridge.sendObservation('第 2 次', respond: true);
+      expect(transport.sentOf('response.create'), hasLength(1));
+      expect(transport.sentOf('conversation.item.create'), hasLength(2));
+    });
+
+    test('高优先级顶掉普通回复：旧回复不播，结束后补触发', () async {
+      bridge.sendObservation('第 1 次', respond: true);
+      bridge.sendObservation(
+        '他在跟你说话',
         respond: true,
         priority: ObservationPriority.high,
       );
-      expect(transport.count('response.cancel'), 1);
-      expect(
-        transport.count('response.create'),
-        1,
-        reason: '取消的那条还没结束，现在再 create 服务端会拒绝',
+      expect(transport.sentOf('response.create'), hasLength(1),
+          reason: '旧回复没结束，先等着');
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(sink.written, 0, reason: '被打断的旧回复从头到尾都不播');
+      expect(events.whereType<CoachTranscript>(), isEmpty);
+      expect(transport.sentOf('response.cancel'), hasLength(1),
+          reason: '回复已开始，让服务端早点结束它');
+      transport.emit('response.done', replyDone);
+      await pump();
+      expect(transport.sentOf('response.create'), hasLength(2));
+    });
+
+    test('过期观察的首包到达时作废不播', () async {
+      bridge.sendObservation(
+        '第 1 次',
+        respond: true,
+        expiresAt: DateTime.now().subtract(const Duration(seconds: 1)),
       );
-      expect(sink.flushed, 1);
-      transport.push({
-        'type': 'response.done',
-        'response': {'status': 'cancelled'},
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(sink.written, 0);
+      expect(events.whereType<CoachAudioStart>(), isEmpty);
+      expect(transport.sentOf('response.cancel'), hasLength(1),
+          reason: '作废的回复要让服务端早点结束，别占着这一轮');
+    });
+
+    test('App 主动打断：清播放，回复生成中才发 response.cancel', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      bridge.cancelCurrentResponse();
+      await pump();
+      expect(sink.flushed, greaterThanOrEqualTo(1));
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      // 服务端照常结束这路回复：之后的字幕、结束事件都不算数。
+      transport.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '旧回复'});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      transport.emit('response.done', replyDone);
+      await pump();
+      expect(events.whereType<CoachTranscript>(), isEmpty);
+      expect(events.whereType<CoachAudioEnd>(), isEmpty);
+      expect(sink.written, 1, reason: '打断后的音频帧不再写');
+    });
+
+    test('回复已结束（只剩本地在播）时打断：不发 response.cancel', () async {
+      transport.replyAudio('旧回复', frame());
+      bridge.cancelCurrentResponse();
+      expect(transport.sentOf('response.cancel'), isEmpty);
+    });
+
+    test('收音模式：muted 不上传，full/intentOnly 上传', () {
+      final pcm = Uint8List(1280); // 正好一帧
+      bridge.setListenMode(ListenMode.muted);
+      bridge.pushMicAudio(pcm);
+      expect(transport.sentOf('input_audio_buffer.append'), isEmpty);
+      bridge.setListenMode(ListenMode.intentOnly);
+      bridge.pushMicAudio(pcm);
+      bridge.setListenMode(ListenMode.full);
+      bridge.pushMicAudio(pcm);
+      expect(transport.sentOf('input_audio_buffer.append'), hasLength(2));
+    });
+  });
+
+  group('事件映射', () {
+    test('用户整句转写 → UserTranscript', () async {
+      transport.emit('conversation.item.input_audio_transcription.delta',
+          {'item_id': 'i1', 'text': '今'});
+      transport.emit('conversation.item.input_audio_transcription.completed',
+          {'item_id': 'i1', 'transcript': ' 今天练什么 '});
+      await pump();
+      expect(events.whereType<UserTranscript>().single.text, '今天练什么');
+    });
+
+    test('用户开口：停下教练、清播放、注入「只听到哪」，不发 response.cancel',
+        () async {
+      transport.replyAudio('好的，我们开始。先做第一组。然后休息。', halfSecond());
+      clock = 100; // 播了 100ms
+      transport.emit('input_audio_buffer.speech_started');
+      await pump();
+      expect(events.whereType<UserSpeechStart>(), hasLength(1));
+      expect(sink.flushed, greaterThanOrEqualTo(1));
+      expect(transport.sentOf('response.cancel'), isEmpty,
+          reason: '用户插话由服务端取消回复，App 不发 cancel');
+      final note = (systemNotes(transport).single['content'] as List)
+          .single['text'] as String;
+      expect(note, contains('「好的」'));
+      expect(note, contains('不要复述'));
+      // 服务端取消的回复：不会再发音频结束事件。
+      transport.emit('response.done', replyCancelled);
+      await pump();
+      expect(events.whereType<CoachAudioEnd>(), isEmpty);
+    });
+
+    test('回复已经播完才开口：不注入', () async {
+      transport.replyAudio('好的，我们开始。', halfSecond());
+      clock = 1000;
+      transport.emit('input_audio_buffer.speech_started');
+      await pump();
+      expect(systemNotes(transport), isEmpty);
+      expect(sink.flushed, 0);
+    });
+
+    test('生成中被打断：用已到的字幕算「只听到哪」', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '好的，我们开始。'});
+      transport.emit('response.audio.delta', audioDelta(halfSecond()));
+      clock = 250;
+      transport.emit('input_audio_buffer.speech_started');
+      await pump();
+      final note = (systemNotes(transport).single['content'] as List)
+          .single['text'] as String;
+      expect(note, contains('「好的」'));
+    });
+
+    test('turn_invalid 和环境音转写：不清播放、不发 UserTranscript', () async {
+      transport.replyAudio('好。', halfSecond());
+      transport.emit('input_audio_buffer.speech_stopped', {'reason': 'turn_invalid'});
+      transport.emit('conversation.item.ambient_audio_transcription.delta',
+          {'text': '嗯'});
+      transport.emit('conversation.item.ambient_audio_transcription.completed',
+          {'transcript': '嗯'});
+      transport.emit('input_audio_buffer.speech_stopped', {'reason': 'end_of_turn'});
+      await pump();
+      expect(events.whereType<UserTranscript>(), isEmpty);
+      expect(events.whereType<UserSpeechStart>(), isEmpty);
+      expect(sink.flushed, 0);
+      expect(systemNotes(transport), isEmpty);
+    });
+
+    test('只取转写（intentOnly）：服务端一开始回复就取消，音频不播', () async {
+      bridge.setListenMode(ListenMode.intentOnly);
+      transport.emit('input_audio_buffer.speech_started');
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '不该说'});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      expect(sink.written, 0);
+      expect(events.whereType<CoachTranscript>(), isEmpty);
+      transport.emit('response.done', replyCancelled);
+      await pump();
+      expect(events.whereType<CoachAudioEnd>(), isEmpty);
+    });
+
+    test('用户插话后在途的字幕/工具调用到达：仍然不发 response.cancel', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '好的，我们开始。'});
+      transport.emit('response.audio.delta', audioDelta(halfSecond()));
+      clock = 250;
+      transport.emit('input_audio_buffer.speech_started');
+      // 服务端取消前还在途的事件。
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '先做第一组。'});
+      transport.emit('response.output_item.done', {
+        'item': {
+          'type': 'function_call',
+          'call_id': 'c1',
+          'name': 'start_set',
+          'arguments': '{}',
+        },
       });
       await pump();
-      expect(transport.count('response.create'), 2);
-    },
-  );
-
-  test('a plain rep while she is speaking is only added as context', () {
-    bridge.sendObservation('手肘放低一点', respond: true);
-    bridge.sendObservation('第8次', respond: true);
-    expect(transport.count('response.cancel'), 0, reason: '不切断她正在说的话');
-    expect(transport.count('response.create'), 1);
-    final items = transport.sent
-        .where((e) => e['type'] == 'conversation.item.create')
-        .toList();
-    expect(items, hasLength(2), reason: '这一下的事实还是进了上下文');
-    expect(sink.flushed, 0);
-  });
-
-  test('safety speech is not interrupted by counting', () {
-    bridge.sendObservation(
-      '疼',
-      respond: true,
-      priority: ObservationPriority.safety,
-    );
-    bridge.sendObservation('七', respond: true);
-    expect(transport.count('response.cancel'), 0);
-    expect(transport.count('response.create'), 1);
-  });
-
-  test('audio is written and latency recorded', () async {
-    bridge.sendObservation('七', respond: true);
-    transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-    await pump();
-    expect(sink.written, 1);
-    expect(bridge.latency.records.last.t4, isNotNull);
-    expect(events.whereType<CoachAudioStart>(), hasLength(1));
-  });
-
-  test('expired observation is cancelled and not played', () async {
-    bridge.sendObservation(
-      '七',
-      respond: true,
-      expiresAt: DateTime.now().subtract(const Duration(seconds: 1)),
-    );
-    transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-    await pump();
-    expect(sink.written, 0);
-    expect(transport.count('response.cancel'), 1);
-    expect(bridge.latency.records.last.expired, isTrue);
-  });
-
-  test('leaked transcript cancels speech and is not forwarded', () async {
-    bridge.sendObservation('七', respond: true);
-    transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-    transport.push({
-      'type': 'response.audio_transcript.delta',
-      'delta': '[观察] 第7次',
+      expect(transport.sentOf('response.cancel'), isEmpty);
     });
-    await pump();
-    transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-    transport.push({'type': 'response.done'});
-    await pump();
-    expect(events.whereType<LeakDetected>(), hasLength(1));
-    expect(events.whereType<CoachTranscript>(), isEmpty);
-    expect(transport.count('response.cancel'), 1);
-    expect(sink.written, 1); // 泄露后的音频不再写入
-  });
 
-  test('tool call event is parsed', () async {
-    transport.push({
-      'type': 'response.function_call_arguments.done',
-      'call_id': 'c1',
-      'name': 'start_set',
-      'arguments': '{"a":1}',
+    test('已丢弃的回复不再走泄露拦截：不重复取消、不补发', () async {
+      bridge.setListenMode(ListenMode.intentOnly);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '[观察] 系统日志如下'});
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      expect(events.whereType<LeakDetected>(), isEmpty);
     });
-    await pump();
-    final call = events.whereType<ToolCallEvent>().single.call;
-    expect(call.callId, 'c1');
-    expect(call.name, 'start_set');
-    expect(call.arguments['a'], 1);
-  });
 
-  test('cancelled response.done does not release the new request', () async {
-    bridge.sendObservation('a', respond: true);
-    bridge.sendObservation('b', respond: true); // 取消 a，占用槽
-    transport.push({
-      'type': 'response.done',
-      'response': {'status': 'cancelled'},
+    test('触发后还没开始就被丢弃：这条回复只发一次 response.cancel', () async {
+      bridge.sendObservation('第 1 次', respond: true);
+      bridge.cancelCurrentResponse();
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '[观察] 系统日志如下'});
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
     });
-    await pump();
-    // b 的音频仍然应该被播放。
-    transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-    await pump();
-    expect(sink.written, 1);
-    expect(events.whereType<CoachAudioEnd>(), isEmpty);
-  });
 
-  group('the voice channel never wedges and never talks over itself', () {
-    test('a reply the server refuses frees the slot at once', () async {
-      bridge.sendObservation('第7次', respond: true);
-      // 服务端没有开始生成就报错（已有回复在进行 / 限流）：这一条永远不会有 response.done。
-      transport.push({
-        'type': 'error',
-        'error': {'code': 'invalid_value', 'message': 'busy'},
+    test('教练字幕完成 → CoachTranscript（去掉舞台提示）', () async {
+      transport.replyText('[说话] 嗯，对……');
+      await pump();
+      expect(events.whereType<CoachTranscript>().single.text, '嗯，对……');
+    });
+
+    test('音频首包 → CoachAudioStart；播完 → CoachAudioEnd 带同一 responseId',
+        () async {
+      transport.replyAudio('好。', frame());
+      await pump();
+      expect(events.whereType<CoachAudioStart>().single.responseId, 'r1');
+      clock = 50;
+      await waitMs(30);
+      final end = events.whereType<CoachAudioEnd>().single;
+      expect(end.responseId, 'r1');
+    });
+
+    test('空回复（只有文字没有音频）不发音频起止事件', () async {
+      transport.replyText('好的。');
+      await pump();
+      expect(events.whereType<CoachAudioStart>(), isEmpty);
+      expect(events.whereType<CoachAudioEnd>(), isEmpty);
+    });
+
+    test('工具调用 → ToolCallEvent，入参原样带回', () async {
+      transport.emit('response.output_item.done', {
+        'response_id': 'r1',
+        'item': {
+          'type': 'function_call',
+          'call_id': 'call_1',
+          'name': 'start_set',
+          'arguments': '{"reps":12}',
+        },
       });
+      transport.emit('response.done', replyDone);
       await pump();
-      final before = transport.count('response.create');
-      bridge.sendObservation('第8次', respond: true);
-      expect(
-        transport.count('response.create'),
-        before + 1,
-        reason: '槽已经放掉，下一下照常发，不用干等 8 秒',
-      );
+      final call = events.whereType<ToolCallEvent>().single.call;
+      expect(call.callId, 'call_1');
+      expect(call.name, 'start_set');
+      expect(call.arguments, {'reps': 12});
     });
-
-    test(
-      'an error while a reply is really being spoken keeps its slot',
-      () async {
-        bridge.sendObservation('第7次', respond: true);
-        transport.push({
-          'type': 'response.created',
-          'response': {'id': 'r1'},
-        });
-        await pump();
-        transport.push({
-          'type': 'error',
-          'error': {'message': 'Conversation has no active response.'},
-        });
-        await pump();
-        final before = transport.count('response.create');
-        bridge.sendObservation('第8次', respond: true);
-        expect(transport.count('response.create'), before, reason: '她还在说，不抢');
-      },
-    );
-
-    test(
-      'a plain rep waits while earlier speech is still playing out',
-      () async {
-        final clock = [0];
-        final t = FakeTransport();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t,
-          audioSink: FakeSink(),
-          nowMs: () => clock[0],
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        b.sendObservation('第5次', respond: true);
-        t.push({
-          'type': 'response.created',
-          'response': {'id': 'r1'},
-        });
-        // 服务端几十倍实时地发来 3 秒的音频（24kHz 16 位：每毫秒 48 字节）。
-        t.push({
-          'type': 'response.audio.delta',
-          'delta': base64Encode(Uint8List(3000 * 48)),
-        });
-        t.push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-        await pump();
-        final before = t.count('response.create');
-        clock[0] = 1000; // 生成早结束了，手机上还有 2 秒要播
-        b.sendObservation('第6次', respond: true);
-        expect(t.count('response.create'), before, reason: '不排在她的话后面叠延迟');
-        clock[0] = 3500; // 播完了
-        b.sendObservation('第7次', respond: true);
-        expect(t.count('response.create'), before + 1);
-        await b.close();
-      },
-    );
-
-    test(
-      'a late first packet is cancelled without flushing earlier speech',
-      () async {
-        final sink5 = FakeSink();
-        final t = FakeTransport();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t,
-          audioSink: sink5,
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        b.sendObservation(
-          '第7次',
-          respond: true,
-          expiresAt: DateTime.now().subtract(const Duration(seconds: 1)),
-        );
-        t.push({'type': 'response.audio.delta', 'delta': pcm()});
-        await pump();
-        expect(t.count('response.cancel'), 1);
-        expect(sink5.flushed, 0, reason: '播放器里是上一句，不能连它一起掐断');
-        await b.close();
-      },
-    );
-
-    test(
-      'a plain rep is sent at normal priority, the whole no-cut design rests on it',
-      () async {
-        final slot = VoiceSlot();
-        // 平常的一下和他说话（high）的关系：前者不抢后者，后者抢前者。
-        slot.acquire(
-          SlotRequest(
-            id: 1,
-            priority: ObservationPriority.high,
-            createdAt: DateTime(2026),
-          ),
-        );
-        expect(
-          slot.canPreempt(
-            SlotRequest(
-              id: 2,
-              priority: ObservationPriority.normal,
-              createdAt: DateTime(2026),
-            ),
-          ),
-          isFalse,
-        );
-      },
-    );
   });
 
-  group('a tool result waits for the reply that asked for it', () {
-    // 真机实测：调用工具的那条回复还没 response.done 时马上发 response.create，
-    // 服务端报 “Cannot create response while another response is in progress”，
-    // 这次回复丢了，发声槽还被占着。
-    test(
-      'while the reply is still going, the follow-up is held back',
-      () async {
-        bridge.sendObservation('他说暂停', respond: true);
-        transport.push({
-          'type': 'response.created',
-          'response': {'id': 'r1'},
-        });
-        await pump();
-        final before = transport.count('response.create');
-
-        bridge.sendToolResult('c1', {'ok': true});
-        expect(
-          transport.count('response.create'),
-          before,
-          reason: '那条回复还没结束，不能再发 response.create',
-        );
-        expect(
-          transport.sent.last['item']['type'],
-          'function_call_output',
-          reason: '但工具结果本身要先交给服务端',
-        );
-
-        transport.push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-        await pump();
-        expect(
-          transport.count('response.create'),
-          before + 1,
-          reason: '结束以后才让教练接着说',
-        );
-      },
-    );
-
-    test('with nothing going on, it is sent at once', () {
-      bridge.sendToolResult('c1', {'ok': true});
-      expect(transport.count('response.create'), 1);
+  group('错误与重连', () {
+    test('invalid_request_error 不断连接；被拒的触发放掉发声槽', () async {
+      transport.responseError = {
+        'type': 'invalid_request_error',
+        'code': 'response_in_progress',
+        'message': 'Cannot create response while another response is in progress.',
+      };
+      bridge.sendObservation('第 1 次', respond: true);
+      await pump();
+      expect(events.whereType<Disconnected>(), isEmpty);
+      // 槽已放掉：下一次观察能再触发。
+      bridge.sendObservation('第 2 次', respond: true);
+      expect(transport.sentOf('response.create'), hasLength(2));
     });
 
-    test('a silent result never asks for a reply, even later', () async {
-      bridge.sendObservation('七', respond: true);
-      transport.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
-      await pump();
-      final before = transport.count('response.create');
-      bridge.sendToolResult('c1', {'ok': true}, respond: false);
-      transport.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      expect(transport.count('response.create'), before);
-    });
-
-    test('it is sent once, even if the old reply ends twice', () async {
-      bridge.sendObservation('八', respond: true);
-      transport.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
-      await pump();
-      final before = transport.count('response.create');
-      bridge.sendToolResult('c1', {'ok': true});
-      for (var i = 0; i < 2; i++) {
-        transport.push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-      }
-      await pump();
-      expect(transport.count('response.create'), before + 1);
-    });
-
-    test('the wait is forgotten after a reconnect', () async {
-      final transports = [FakeTransport(), FakeTransport()];
-      var n = 0;
+    test('server_error：自动重连一次，回放历史，发 Reconnected', () async {
+      final first = FakeTransport();
+      final second = FakeTransport();
       final b = QwenRealtimeBridge(
-        transportFactory: () async => transports[n++],
+        transportFactory: transportChain(first, second),
         audioSink: FakeSink(),
+        credentialFetch: stubCredential,
       );
+      final got = <BridgeEvent>[];
+      b.events.listen(got.add);
       await b.connect(systemPrompt: 'p', tools: const []);
-      b.sendObservation('七', respond: true);
-      transports[0].push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
+      first.emit('conversation.item.input_audio_transcription.completed',
+          {'transcript': '今天练什么'});
+      first.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '练背'});
+      first.emit('response.done', replyDone);
       await pump();
-      b.sendToolResult('c1', {'ok': true});
-      await b.rollover('p2');
-      // 旧连接上的回复永远等不到结束了：新连接不能带着它的“等待”。
-      b.sendToolResult('c2', {'ok': true});
-      expect(
-        transports[1].count('response.create'),
-        1,
-        reason: '新连接上没有进行中的回复，直接发',
+      first.emit('error', {
+        'error': {'type': 'server_error', 'code': 'internal', 'message': 'boom'},
+      });
+      await waitMs(20);
+      await pump();
+      expect(got.whereType<Reconnected>(), hasLength(1));
+      expect(got.whereType<Disconnected>(), isEmpty);
+      final replayed = second
+          .sentOf('conversation.item.create')
+          .map((m) => (m['item'] as Map)['content'])
+          .toList();
+      expect(replayed, [
+        [
+          {'type': 'input_text', 'text': '今天练什么'},
+        ],
+        [
+          {'type': 'output_text', 'text': '练背'},
+        ],
+      ]);
+      await b.close();
+    });
+
+    test('连接直接断开且重连失败：发 Disconnected', () async {
+      final first = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: ({required credential, required model}) async =>
+            first.closed ? throw StateError('network down') : first,
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
       );
+      final got = <BridgeEvent>[];
+      b.events.listen(got.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      first.drop();
+      await waitMs(20);
+      await pump();
+      expect(got.whereType<Disconnected>(), hasLength(1));
+      expect(got.whereType<Reconnected>(), isEmpty);
+      await b.close();
+    });
+
+    test('重连还没建好就 rollover：过时的通道关掉，只留一条连接', () async {
+      final first = FakeTransport();
+      final second = FakeTransport();
+      final third = FakeTransport();
+      final gate = Completer<void>();
+      var opens = 0;
+      final b = QwenRealtimeBridge(
+        transportFactory: ({required credential, required model}) async {
+          opens++;
+          if (opens == 1) return first;
+          if (opens == 2) {
+            await gate.future;
+            return second;
+          }
+          return third;
+        },
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+      );
+      final got = <BridgeEvent>[];
+      b.events.listen(got.add);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      first.drop(); // 触发重连，第二次建连卡在 gate
+      await pump();
+      await b.rollover('新提示词'); // 第三次建连
+      gate.complete();
+      await waitMs(20);
+      await pump();
+      expect(second.closed, isTrue, reason: '过时的连接要关掉');
+      expect(third.closed, isFalse);
+      expect(got.whereType<Disconnected>(), isEmpty);
       await b.close();
     });
   });
 
-  test('tool result is followed by response.create', () {
-    bridge.sendToolResult('c1', {'ok': true});
-    expect(transport.count('response.create'), 1);
-    final output = transport.sent.firstWhere(
-      (e) => e['type'] == 'conversation.item.create',
-    );
-    expect(output['item']['type'], 'function_call_output');
-    expect(output['item']['call_id'], 'c1');
-  });
+  group('工具结果与泄露防护', () {
+    List<Map<String, Object?>> toolResults() => [
+      for (final m in transport.sentOf('conversation.item.create'))
+        if ((m['item'] as Map)['type'] == 'function_call_output')
+          m['item'] as Map<String, Object?>,
+    ];
 
-  test(
-    'the training bridge keeps server VAD off, the call bridge turns it on',
-    () async {
-      expect(transport.sent.first['session']['turn_detection'], isNull);
-
-      final t2 = FakeTransport();
-      final callBridge = QwenRealtimeBridge(
-        transportFactory: () async => t2,
-        audioSink: FakeSink(),
-        serverVad: true,
-      );
-      await callBridge.connect(systemPrompt: 'p', tools: const []);
-      final vad = t2.sent.first['session']['turn_detection'] as Map;
-      expect(vad['type'], 'server_vad');
-      expect(vad['silence_duration_ms'], greaterThan(0));
-      await callBridge.close();
-    },
-  );
-
-  test(
-    'speech start from the server is surfaced so a call can track silence',
-    () async {
-      transport.push({'type': 'input_audio_buffer.speech_started'});
-      await pump();
-      expect(events.whereType<UserSpeechStart>(), hasLength(1));
-    },
-  );
-
-  test('muted mode drops mic audio', () {
-    bridge.setListenMode(ListenMode.muted);
-    bridge.pushMicAudio(Uint8List(4));
-    expect(transport.count('input_audio_buffer.append'), 0);
-  });
-
-  group('call mode (server VAD)', () {
-    late FakeTransport t2;
-    late FakeSink sink2;
-    late QwenRealtimeBridge call;
-    late List<BridgeEvent> ev;
-
-    setUp(() async {
-      t2 = FakeTransport();
-      sink2 = FakeSink();
-      call = QwenRealtimeBridge(
-        transportFactory: () async => t2,
-        audioSink: sink2,
-        serverVad: true,
-      );
-      ev = [];
-      call.events.listen(ev.add);
-      await call.connect(systemPrompt: 'p', tools: const []);
+    test('记账型结果只写回不触发', () {
+      bridge.sendToolResult('call_1', {'ok': true}, respond: false);
+      expect(toolResults().single['output'], '{"ok":true}');
+      expect(transport.sentOf('response.create'), isEmpty);
     });
 
-    void serverReplies([String id = 'r1']) {
-      t2.push({
-        'type': 'response.created',
-        'response': {'id': id},
-      });
-      t2.push({
-        'type': 'response.audio.delta',
-        'response_id': id,
-        'delta': pcm(),
-      });
-    }
-
-    test('a reply the server starts by itself is played', () async {
-      t2.push({'type': 'input_audio_buffer.speech_started'});
-      serverReplies();
+    test('要回话的结果：空闲时直接触发，忙时等回复结束', () async {
+      bridge.sendToolResult('call_1', {'ok': true});
+      expect(toolResults(), hasLength(1));
+      expect(transport.sentOf('response.create'), hasLength(1));
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      bridge.sendToolResult('call_2', {'ok': true});
+      expect(toolResults(), hasLength(2));
+      expect(transport.sentOf('response.create'), hasLength(1));
+      transport.emit('response.done', replyDone);
       await pump();
-      expect(sink2.written, 1);
-      expect(ev.whereType<CoachAudioStart>(), hasLength(1));
-      t2.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      expect(
-        ev.whereType<CoachAudioEnd>(),
-        hasLength(1),
-        reason: '说完要发结束事件，否则静默计时不会重新开始',
-      );
+      expect(transport.sentOf('response.create'), hasLength(2));
     });
 
-    test('after it ends, the next server reply is played again', () async {
-      serverReplies('r1');
-      t2.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      serverReplies('r2');
-      await pump();
-      expect(sink2.written, 2);
-    });
-
-    test('a reply we asked for is not adopted a second time', () async {
-      call.sendObservation('x', respond: true);
-      t2.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
-      t2.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink2.written, 1);
-      // 槽里的请求被正常释放，下一条服务端回复仍能播放。
-      t2.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      serverReplies('r2');
-      await pump();
-      expect(sink2.written, 2);
-    });
-
-    test(
-      'the user speaking while the coach talks stops her and clears the queue',
-      () async {
-        serverReplies();
-        await pump();
-        expect(sink2.written, 1);
-        final before = sink2.flushed;
-        t2.push({'type': 'input_audio_buffer.speech_started'});
-        await pump();
-        expect(t2.count('response.cancel'), 1);
-        expect(sink2.flushed, before + 1, reason: '手机端已经积压的音频必须清掉');
-        // 服务端确认取消之前还会到的音频包，不能再播。
-        t2.push({
-          'type': 'response.audio.delta',
-          'response_id': 'r1',
-          'delta': pcm(),
-        });
-        await pump();
-        expect(sink2.written, 1);
-      },
-    );
-
-    test(
-      'speaking while nothing is playing does not cancel anything',
-      () async {
-        t2.push({'type': 'input_audio_buffer.speech_started'});
-        await pump();
-        expect(t2.count('response.cancel'), 0);
-        expect(sink2.flushed, 0);
-      },
-    );
-
-    test('a safety reminder is not cut off when the user speaks', () async {
-      call.sendObservation(
-        '疼',
+    test('教练转写出现系统内容：取消回复、发 LeakDetected、补发一次', () async {
+      bridge.sendObservation(
+        '他在跟你说话',
         respond: true,
-        priority: ObservationPriority.safety,
+        priority: ObservationPriority.high,
       );
-      t2.push({
-        'type': 'response.created',
-        'response': {'id': 'r1'},
-      });
-      t2.push({'type': 'response.audio.delta', 'delta': pcm()});
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '[观察] 系统日志如下'});
       await pump();
-      t2.push({'type': 'input_audio_buffer.speech_started'});
+      expect(events.whereType<LeakDetected>().single.kind, 'marker');
+      expect(events.whereType<CoachTranscript>(), isEmpty);
+      transport.emit('response.audio.delta', audioDelta(frame()));
       await pump();
-      expect(t2.count('response.cancel'), 0);
+      expect(sink.written, 0, reason: '被拦的回复不播');
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      transport.emit('response.done', replyCancelled);
+      await pump();
+      expect(transport.sentOf('response.create'), hasLength(2),
+          reason: '他的话要有人回，补发一次');
+    });
+  });
+
+  group('rollover 与静音', () {
+    test('rollover 首选热更新指令', () async {
+      bridge.sendObservation('第 1 次', respond: false);
+      await bridge.rollover('新提示词');
+      expect(transport.sentOf('session.update').last['session'],
+          {'instructions': '新提示词'});
+      expect(transport.closed, isFalse);
     });
 
-    test(
-      'after being interrupted, the reply to what the user said is played',
-      () async {
-        serverReplies('r1');
-        await pump();
-        t2.push({'type': 'input_audio_buffer.speech_started'});
-        t2.push({
-          'type': 'response.done',
-          'response': {'status': 'cancelled'},
-        });
-        serverReplies('r2');
-        await pump();
-        expect(sink2.written, 2);
-      },
-    );
-  });
-
-  group('training mode never takes over a reply it did not ask for', () {
-    test(
-      'a stray response is not played, and speech start does not cancel',
-      () async {
-        transport.push({
-          'type': 'response.created',
-          'response': {'id': 'x'},
-        });
-        transport.push({
-          'type': 'response.audio.delta',
-          'response_id': 'x',
-          'delta': pcm(),
-        });
-        await pump();
-        expect(sink.written, 0);
-        transport.push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-        await pump();
-
-        bridge.sendObservation('七', respond: true);
-        transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-        await pump();
-        expect(sink.written, 1);
-        transport.push({'type': 'input_audio_buffer.speech_started'});
-        await pump();
-        expect(transport.count('response.cancel'), 0, reason: '训练中用户出声不能打断报数');
-      },
-    );
-  });
-
-  group('call audio timing and echo', () {
-    late FakeTransport t3;
-    late FakeSink s3;
-    var clock = 0;
-    late List<BridgeEvent> ev;
-
-    Future<QwenRealtimeBridge> callBridge({bool halfDuplex = false}) async {
-      t3 = FakeTransport();
-      s3 = FakeSink();
-      clock = 0;
-      ev = [];
+    test('热更新被拒：关闭旧连接，用新指令重建并回放历史', () async {
+      final first = FakeTransport();
+      final second = FakeTransport();
       final b = QwenRealtimeBridge(
-        transportFactory: () async => t3,
-        audioSink: s3,
-        serverVad: true,
-        halfDuplex: halfDuplex,
+        transportFactory: transportChain(first, second),
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      b.sendObservation('他做完了第 1 次', respond: false);
+      first.sessionError = {
+        'type': 'invalid_request_error',
+        'message': 'not allowed',
+      };
+      await b.rollover('新提示词');
+      expect(first.closed, isTrue);
+      final session = second.sentOf('session.update').single['session'] as Map;
+      expect(session['instructions'], '新提示词');
+      final replayed = second.sentOf('conversation.item.create').single['item']
+          as Map<String, Object?>;
+      expect((replayed['content'] as List).single['text'], '他做完了第 1 次');
+      await b.close();
+    });
+
+    test('教练静音：普通回复不出声，取消后恢复', () async {
+      bridge.setOutputMuted(true);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(sink.written, 0);
+      bridge.setOutputMuted(false);
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(sink.written, 1);
+    });
+
+    test('静音不打断正在说的安全提醒', () async {
+      bridge.sendObservation('先停下休息', respond: true, priority: ObservationPriority.safety);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      bridge.setOutputMuted(true);
+      expect(sink.flushed, 0);
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(sink.written, 2, reason: '安全提醒照常播');
+    });
+  });
+
+  group('响应生命周期以服务端为准', () {
+    /// 短 cancelWait 的桥：让「等旧回复结束」的到期路径在测试里真的走到。
+    QwenRealtimeBridge shortWait(
+      FakeTransport t, {
+      Duration cancelWait = const Duration(milliseconds: 20),
+    }) {
+      final b = QwenRealtimeBridge(
+        transportFactory: transportFor(t),
+        audioSink: sink,
+        credentialFetch: stubCredential,
+        cancelWait: cancelWait,
         nowMs: () => clock,
       );
-      b.events.listen(ev.add);
-      await b.connect(systemPrompt: 'p', tools: const []);
+      addTearDown(b.close);
       return b;
     }
 
-    // 24kHz 16 位单声道：1 秒 = 48000 字节。
-    String seconds(double s) => base64Encode(Uint8List((48000 * s).round()));
-
-    test(
-      '"finished speaking" waits until the audio has actually played',
-      () async {
-        final b = await callBridge();
-        t3.push({'type': 'response.created'});
-        t3.push({'type': 'response.audio.delta', 'delta': seconds(2)});
-        t3.push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-        await pump();
-        expect(
-          ev.whereType<CoachAudioEnd>(),
-          isEmpty,
-          reason: '服务端发完了，手机还要再播 2 秒',
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 2100));
-        expect(ev.whereType<CoachAudioEnd>(), hasLength(1));
-        await b.close();
-      },
-    );
-
-    test('the training bridge keeps the old timing', () async {
-      transport.push({'type': 'response.audio.delta', 'delta': seconds(2)});
-      bridge.sendObservation('七', respond: true);
-      transport.push({'type': 'response.audio.delta', 'delta': seconds(2)});
-      transport.push({'type': 'response.done'});
-      await pump();
-      expect(events.whereType<CoachAudioEnd>(), hasLength(1));
-    });
-
-    test(
-      'by default the mic keeps flowing while she talks, so he can interrupt',
-      () async {
-        final b = await callBridge();
-        t3.push({'type': 'response.created'});
-        t3.push({'type': 'response.audio.delta', 'delta': seconds(3)});
-        await pump();
-        b.pushMicAudio(Uint8List(320));
-        expect(t3.count('input_audio_buffer.append'), 1);
-        await b.close();
-      },
-    );
-
-    test(
-      'half-duplex fallback holds the mic while she is audible, then resumes',
-      () async {
-        final b = await callBridge(halfDuplex: true);
-        t3.push({'type': 'response.created'});
-        t3.push({'type': 'response.audio.delta', 'delta': seconds(1)});
-        await pump();
-        b.pushMicAudio(Uint8List(320));
-        expect(t3.count('input_audio_buffer.append'), 0, reason: '她的声音还在播');
-        clock = 1300; // 播完 1 秒，再过 0.3 秒，还在余音里
-        b.pushMicAudio(Uint8List(320));
-        expect(t3.count('input_audio_buffer.append'), 0);
-        clock = 1500; // 过了余音
-        b.pushMicAudio(Uint8List(320));
-        expect(t3.count('input_audio_buffer.append'), 1);
-        await b.close();
-      },
-    );
-
-    test('back-to-back chunks add up, they do not overlap', () async {
-      final b = await callBridge(halfDuplex: true);
-      t3.push({'type': 'response.created'});
-      t3.push({'type': 'response.audio.delta', 'delta': seconds(1)});
-      t3.push({'type': 'response.audio.delta', 'delta': seconds(1)});
-      await pump();
-      clock = 2300;
-      b.pushMicAudio(Uint8List(320));
-      expect(t3.count('input_audio_buffer.append'), 0, reason: '两段一共 2 秒');
-      clock = 2500;
-      b.pushMicAudio(Uint8List(320));
-      expect(t3.count('input_audio_buffer.append'), 1);
-      await b.close();
-    });
-
-    test('cancelling her reply reopens the mic at once', () async {
-      final b = await callBridge(halfDuplex: true);
-      t3.push({'type': 'response.created'});
-      t3.push({'type': 'response.audio.delta', 'delta': seconds(5)});
-      await pump();
-      b.cancelCurrentResponse();
-      b.pushMicAudio(Uint8List(320));
-      expect(t3.count('input_audio_buffer.append'), 1);
-      await b.close();
-    });
-  });
-
-  group('stage cues the model makes up', () {
-    test('bracketed cues are removed, normal text kept', () {
-      expect(stripStageCues('[说话] 嗯，对，挂断后就会生效。'), '嗯，对，挂断后就会生效。');
-      expect(stripStageCues('好嘞（笑）那待会儿见'), '好嘞那待会儿见');
-      expect(stripStageCues('【停顿】拜拜'), '拜拜');
-      expect(stripStageCues('今天练胸，大概 34 分钟'), '今天练胸，大概 34 分钟');
-    });
-
-    test('a long bracket is not treated as a cue', () {
-      const long = '（这一段比较长的括号说明不是舞台提示）';
-      expect(stripStageCues(long), long);
-    });
-
-    test(
-      'a server-started reply that leaked is redone once per user turn',
-      () async {
-        final t2 = FakeTransport();
-        final ev = <BridgeEvent>[];
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t2,
-          audioSink: FakeSink(),
-          serverVad: true,
-        );
-        b.events.listen(ev.add);
-        await b.connect(systemPrompt: 'p', tools: const []);
-        void leak() {
-          t2.push({
-            'type': 'response.created',
-            'response': {'id': 'r'},
-          });
-          t2.push({
-            'type': 'response.audio_transcript.delta',
-            'delta': '[观察] 他刚',
-          });
-        }
-
-        t2.push({'type': 'input_audio_buffer.speech_started'});
-        leak();
-        await pump();
-        expect(ev.whereType<LeakDetected>(), hasLength(1));
-        expect(t2.count('response.create'), 0, reason: '取消的这条还没结束，不能马上再要一条');
-        t2.push({
-          'type': 'response.done',
-          'response': {'status': 'cancelled'},
-        });
-        await pump();
-        expect(t2.count('response.create'), 1, reason: '他的话没人回，补一条');
-
-        // 补的这条又泄露：同一句话不再补第二次。
-        leak();
-        await pump();
-        t2.push({
-          'type': 'response.done',
-          'response': {'status': 'cancelled'},
-        });
-        await pump();
-        expect(t2.count('response.create'), 1);
-
-        // 他再开口说话，又有一次补的机会。
-        t2.push({'type': 'input_audio_buffer.speech_started'});
-        leak();
-        await pump();
-        t2.push({
-          'type': 'response.done',
-          'response': {'status': 'cancelled'},
-        });
-        await pump();
-        expect(t2.count('response.create'), 2);
-      },
-    );
-
-    test('the coach transcript never carries the cue', () async {
-      final t4 = FakeTransport();
-      final ev = <BridgeEvent>[];
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t4,
-        audioSink: FakeSink(),
-        serverVad: true,
-      );
-      b.events.listen(ev.add);
-      await b.connect(systemPrompt: 'p', tools: const []);
-      t4.push({'type': 'response.created'});
-      t4.push({'type': 'response.audio.delta', 'delta': pcm()});
-      t4.push({
-        'type': 'response.audio_transcript.delta',
-        'delta': '[说话] 嗯，好，拜拜！',
-      });
-      t4.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      expect(ev.whereType<CoachTranscript>().single.text, '嗯，好，拜拜！');
-      expect(ev.whereType<LeakDetected>(), isEmpty, reason: '不要因此掐掉她的结束语');
-      await b.close();
-    });
-  });
-
-  // 一段固定音量的 PCM16（100ms @16k）。
-  Uint8List tone(int level) {
-    final b = ByteData(3200);
-    for (var i = 0; i < 1600; i++) {
-      b.setInt16(i * 2, i.isEven ? level : -level, Endian.little);
-    }
-    return b.buffer.asUint8List();
-  }
-
-  group('training page hears him', () {
-    // 训练页关了服务端 VAD，以前音频只追加不提交，他说什么教练都听不到。
-    test(
-      'a spoken sentence is committed for transcription, without asking her to reply',
-      () async {
-        var clock = 0;
-        final t5 = FakeTransport();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t5,
-          audioSink: FakeSink(),
-          nowMs: () => clock,
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        for (var i = 0; i < 8; i++) {
-          b.pushMicAudio(tone(3000));
-          clock += 100;
-        }
-        for (var i = 0; i < 7; i++) {
-          b.pushMicAudio(tone(0));
-          clock += 100;
-        }
-        expect(t5.count('input_audio_buffer.commit'), 1);
-        expect(t5.count('response.create'), 0, reason: '什么时候开口由教练会话决定');
-        await b.close();
-      },
-    );
-
-    test('a short bang is not speech', () async {
-      var clock = 0;
-      final t5 = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t5,
-        audioSink: FakeSink(),
-        nowMs: () => clock,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.pushMicAudio(tone(6000));
-      clock += 100;
-      for (var i = 0; i < 8; i++) {
-        b.pushMicAudio(tone(0));
-        clock += 100;
-      }
-      expect(t5.count('input_audio_buffer.commit'), 0);
-      expect(t5.count('input_audio_buffer.clear'), 1);
-      await b.close();
-    });
-
-    test('quiet background never commits', () async {
-      var clock = 0;
-      final t5 = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t5,
-        audioSink: FakeSink(),
-        nowMs: () => clock,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      for (var i = 0; i < 30; i++) {
-        b.pushMicAudio(tone(400));
-        clock += 100;
-      }
-      expect(t5.count('input_audio_buffer.commit'), 0);
-      await b.close();
-    });
-  });
-
-  group('a one-word complaint is still heard', () {
-    test('a word of about 300 ms is committed, not thrown away', () async {
-      var clock = 0;
-      final t = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: FakeSink(),
-        nowMs: () => clock,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      // 「疼」：三片 100ms 的响声，之后安静。
-      for (var i = 0; i < 3; i++) {
-        b.pushMicAudio(tone(3000));
-        clock += 100;
-      }
-      for (var i = 0; i < 8; i++) {
-        b.pushMicAudio(tone(0));
-        clock += 100;
-      }
-      expect(t.count('input_audio_buffer.commit'), 1);
-      expect(t.count('input_audio_buffer.clear'), 0);
-      await b.close();
-    });
-
-    test('the duration does not depend on how long each chunk is', () async {
-      // 真机上每片可能不是 100ms。20ms 一片，十三片响声（260ms）要算一句。
-      // 旧算法少算一片，只有 240ms，会被当成一声响动扔掉。
-      var clock = 0;
-      final t = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: FakeSink(),
-        nowMs: () => clock,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      Uint8List small(int level) {
-        final d = ByteData(640); // 20ms
-        for (var i = 0; i < 320; i++) {
-          d.setInt16(i * 2, i.isEven ? level : -level, Endian.little);
-        }
-        return d.buffer.asUint8List();
-      }
-
-      for (var i = 0; i < 13; i++) {
-        b.pushMicAudio(small(3000));
-        clock += 20;
-      }
-      for (var i = 0; i < 40; i++) {
-        b.pushMicAudio(small(0));
-        clock += 20;
-      }
-      expect(t.count('input_audio_buffer.commit'), 1);
-      await b.close();
-    });
-  });
-
-  group('reconnecting', () {
-    test(
-      'a reply left hanging by the old connection no longer blocks new ones',
-      () async {
-        final transports = [FakeTransport(), FakeTransport()];
-        var n = 0;
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => transports[n++],
-          audioSink: FakeSink(),
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        // 安全回复说到一半断线，永远等不到 response.done。
-        b.sendObservation(
-          '疼',
-          respond: true,
-          priority: ObservationPriority.safety,
-        );
-        expect(transports[0].count('response.create'), 1);
-
-        await b.rollover('p2');
-        // 重连后的衔接和报数都要能开口。
-        b.sendObservation(
-          '刚才网络断了一下',
-          respond: true,
-          priority: ObservationPriority.high,
-        );
-        expect(transports[1].count('response.create'), 1);
-        // 衔接说完以后，报数也能开口。
-        transports[1].push({
-          'type': 'response.done',
-          'response': {'status': 'completed'},
-        });
-        await pump();
-        b.sendObservation('七', respond: true);
-        expect(transports[1].count('response.create'), 2);
-        await b.close();
-      },
-    );
-
-    test('a late end-of-response from the old connection is ignored', () async {
-      final transports = [FakeTransport(), FakeTransport()];
-      var n = 0;
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => transports[n++],
-        audioSink: FakeSink(),
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.sendObservation('七', respond: true);
-      await b.rollover('p2');
-      b.sendObservation('八', respond: true, priority: ObservationPriority.high);
-
-      // 旧连接迟到的结束事件不能释放新请求的发声槽。
-      transports[0].push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      b.sendObservation('九', respond: true, priority: ObservationPriority.high);
-      expect(
-        transports[1].count('response.cancel'),
-        1,
-        reason: '新请求还在说，同级的新请求要先取消它，而不是以为槽是空的',
-      );
-      await b.close();
-    });
-
-    test(
-      'mute survives a reconnect: the new connection stays silent',
-      () async {
-        final transports = [FakeTransport(), FakeTransport()];
-        var n = 0;
-        final sink3 = FakeSink();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => transports[n++],
-          audioSink: sink3,
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        b.setOutputMuted(true);
-        await b.rollover('p2');
-        b.sendObservation('七', respond: true);
-        transports[1].push({'type': 'response.audio.delta', 'delta': pcm()});
-        await pump();
-        expect(sink3.written, 0);
-        await b.close();
-      },
-    );
-  });
-
-  group('coach mute silences the voice, not the count', () {
-    test('a normal reply is not played but still ends normally', () async {
-      final t = FakeTransport();
-      final sink4 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: sink4,
-      );
-      final ev = <BridgeEvent>[];
-      b.events.listen(ev.add);
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.outputMuted = true;
-
-      b.sendObservation('七', respond: true);
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
-      t.push({
-        'type': 'response.done',
-        'response': {'status': 'completed'},
-      });
-      await pump();
-      expect(sink4.written, 0, reason: '静音时不播');
-      expect(
-        ev.whereType<CoachAudioEnd>(),
-        hasLength(1),
-        reason: '流程靠「说完」事件往下走，不能因为静音卡住',
-      );
-      await b.close();
-    });
-
-    test('a safety reply is still played while muted', () async {
-      final t = FakeTransport();
-      final sink4 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: sink4,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.outputMuted = true;
-
-      b.sendObservation(
-        '疼',
-        respond: true,
-        priority: ObservationPriority.safety,
-      );
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink4.written, 1);
-      await b.close();
-    });
-
-    test('muting stops what is playing, unless it is a safety reply', () async {
-      final t = FakeTransport();
-      final sink4 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: sink4,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-
-      b.sendObservation('七', respond: true);
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      b.setOutputMuted(true);
-      await pump();
-      expect(sink4.flushed, 1, reason: '静音要把正在播的报数停掉');
-
-      b.setOutputMuted(false);
-      b.sendObservation(
-        '疼',
-        respond: true,
-        priority: ObservationPriority.safety,
-      );
-      // 报数那条取消后才会发安全提醒的 create。
-      t.push({
-        'type': 'response.done',
-        'response': {'status': 'cancelled'},
-      });
-      await pump();
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      final flushedBefore = sink4.flushed;
-      b.setOutputMuted(true);
-      await pump();
-      expect(sink4.flushed, flushedBefore, reason: '安全提醒正在说，按静音不能把它掐掉');
-      await b.close();
-    });
-
-    test('unmuting plays again', () async {
-      final t = FakeTransport();
-      final sink4 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: sink4,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      b.outputMuted = true;
-      b.outputMuted = false;
-      b.sendObservation('七', respond: true);
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink4.written, 1);
-      await b.close();
-    });
-  });
-
-  group('the server buffer never reaches its 30 second limit', () {
-    Future<(QwenRealtimeBridge, FakeTransport, void Function(int))> quiet({
-      bool serverVad = false,
-    }) async {
-      var clock = 0;
-      final t7 = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t7,
-        audioSink: FakeSink(),
-        serverVad: serverVad,
-        nowMs: () => clock,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      void silence(int ms) {
-        for (var t = 0; t < ms; t += 100) {
-          b.pushMicAudio(tone(0));
-          clock += 100;
-        }
-      }
-
-      return (b, t7, silence);
-    }
-
-    test('long silence clears the buffer every 10 seconds', () async {
-      final (b, t7, silence) = await quiet();
-      silence(35000);
-      expect(t7.count('input_audio_buffer.clear'), 3);
-      await b.close();
-    });
-
-    test(
-      'nothing is cleared while he is in the middle of a sentence',
-      () async {
-        var clock = 0;
-        final t8 = FakeTransport();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t8,
-          audioSink: FakeSink(),
-          nowMs: () => clock,
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        b.pushMicAudio(tone(0));
-        clock += 9000;
-        for (var i = 0; i < 40; i++) {
-          b.pushMicAudio(tone(3000)); // 说话中，持续 4 秒，跨过 10 秒线
-          clock += 100;
-        }
-        expect(t8.count('input_audio_buffer.clear'), 0);
-        await b.close();
-      },
-    );
-
-    test('a phone call (server side VAD) is left alone', () async {
-      final (b, t7, silence) = await quiet(serverVad: true);
-      silence(35000);
-      expect(t7.count('input_audio_buffer.clear'), 0);
-      await b.close();
-    });
-  });
-
-  group('on speaker he can still cut in by speaking up', () {
-    Future<(QwenRealtimeBridge, FakeTransport, FakeSink)> talking() async {
-      final t6 = FakeTransport();
-      final s6 = FakeSink();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t6,
-        audioSink: s6,
-        serverVad: true,
-        halfDuplex: true,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      t6.push({'type': 'response.created'});
-      t6.push({
-        'type': 'response.audio.delta',
-        'delta': base64Encode(Uint8List(48000 * 5)),
-      });
-      await pump();
-      return (b, t6, s6);
-    }
-
-    test('her echo (quiet) is held back and does not stop her', () async {
-      final (b, t6, _) = await talking();
-      for (var i = 0; i < 10; i++) {
-        b.pushMicAudio(tone(900));
-      }
-      expect(t6.count('input_audio_buffer.append'), 0);
-      expect(t6.count('response.cancel'), 0);
-      await b.close();
-    });
-
-    test(
-      'him speaking up stops her, and his first words are not lost',
-      () async {
-        final (b, t6, s6) = await talking();
-        for (var i = 0; i < 3; i++) {
-          b.pushMicAudio(tone(4000));
-        }
-        expect(t6.count('response.cancel'), 1);
-        expect(s6.flushed, greaterThanOrEqualTo(1));
-        expect(t6.count('input_audio_buffer.append'), 3, reason: '插话开头的几帧要补发');
-        b.pushMicAudio(tone(4000));
-        expect(t6.count('input_audio_buffer.append'), 4, reason: '之后正常收音');
-        await b.close();
-      },
-    );
-
-    test('a single loud bump is not an interruption', () async {
-      final (b, t6, _) = await talking();
-      b.pushMicAudio(tone(6000));
-      b.pushMicAudio(tone(500));
-      b.pushMicAudio(tone(6000));
-      expect(t6.count('response.cancel'), 0);
-      await b.close();
-    });
-  });
-
-  group('observations in the session history carry no markers', () {
-    // 取出写进会话历史的那条用户消息的文本。
-    List<String> historyTexts(FakeTransport t) => [
-      for (final e in t.sent)
-        if (e['type'] == 'conversation.item.create' &&
-            (e['item'] as Map)['type'] == 'message')
-          (((e['item'] as Map)['content'] as List).first as Map)['text']
-              as String,
+    List<Map<String, Object?>> toolResults(FakeTransport t) => [
+      for (final m in t.sentOf('conversation.item.create'))
+        if ((m['item'] as Map)['type'] == 'function_call_output')
+          m['item'] as Map<String, Object?>,
     ];
 
-    test('the observation marker is removed from the history text', () {
-      bridge.sendObservation('[观察] 第7次，节奏稳', respond: false);
-      final texts = historyTexts(transport);
-      expect(texts, hasLength(1));
-      expect(texts.single, '第7次，节奏稳');
-      expect(texts.single, isNot(contains('[观察]')));
-    });
-
-    test('the respond marker becomes a plain "your turn" lead-in', () {
-      bridge.sendObservation('[需要回应] 他说：开始吧', respond: true);
-      final texts = historyTexts(transport);
-      expect(texts.single, '你的回合：他说：开始吧');
-      expect(texts.single, isNot(contains('[需要回应]')));
-      expect(texts.single, isNot(contains('[')));
-    });
-
-    test('both markers in one text are handled', () {
-      bridge.sendObservation('[观察] 他停了\n[需要回应] 该你开口了', respond: false);
-      final text = historyTexts(transport).single;
-      expect(text, isNot(contains('[观察]')));
-      expect(text, isNot(contains('[需要回应]')));
-      expect(text, contains('你的回合：该你开口了'));
-    });
-  });
-
-  group('training: a leaked reply to him is redone, counting is not', () {
-    const leakText = '[观察] 他刚说';
-
-    // 让当前这条回复开口就念出系统标记，然后服务端把它报成已取消。
-    Future<void> leakAndCancel() async {
-      transport.push({
-        'type': 'response.created',
-        'response': {'id': 'r'},
-      });
-      transport.push({
-        'type': 'response.audio_transcript.delta',
-        'delta': leakText,
-      });
-      await pump();
-    }
-
-    Future<void> cancelledDone() async {
-      transport.push({
-        'type': 'response.done',
-        'response': {'status': 'cancelled'},
-      });
-      await pump();
-    }
-
-    test('a high priority reply is redone once its cancel has ended', () async {
-      bridge.sendObservation(
-        '[需要回应] 他说：开始吧',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      expect(transport.count('response.create'), 1);
-      await leakAndCancel();
-      expect(events.whereType<LeakDetected>(), hasLength(1));
-      expect(
-        transport.count('response.create'),
-        1,
-        reason: '取消的这条还没结束，不能马上再要一条',
-      );
-      await cancelledDone();
-      expect(transport.count('response.create'), 2, reason: '他的话没人回，补一条');
-    });
-
-    test(
-      'the redo keeps the length cap of the reply that was caught',
-      () async {
-        bridge.sendObservation(
-          '[需要回应] 休息快结束了',
-          respond: true,
-          priority: ObservationPriority.high,
-          maxOutputTokens: 40,
-        );
-        await leakAndCancel();
-        await cancelledDone();
-        final creates = transport.sent
-            .where((m) => m['type'] == 'response.create')
-            .toList();
-        expect(creates, hasLength(2));
-        expect(creates.last['response'], {'max_output_tokens': 40});
-      },
-    );
-
-    test('a safety reply that leaked is redone as a safety reply', () async {
-      bridge.sendObservation(
-        '[需要回应] 他说疼',
-        respond: true,
-        priority: ObservationPriority.safety,
-      );
-      await leakAndCancel();
-      await cancelledDone();
-      expect(transport.count('response.create'), 2);
-      // 补发的还是安全回复：静音时也要让他听到。
-      bridge.setOutputMuted(true);
-      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink.written, 1);
-    });
-
-    test('a counting turn waits while the redo is pending', () async {
-      bridge.sendObservation(
-        '[需要回应] 他说：开始吧',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      await leakAndCancel();
-      // 取消的那条还没结束，补发在等：这时来的报数只进上下文，不再 create。
-      bridge.sendObservation('[观察] 第7次', respond: true);
-      expect(transport.count('response.create'), 1);
-      await cancelledDone();
-      expect(transport.count('response.create'), 2, reason: '只有补发的那一条');
-    });
-
-    test('a normal priority rep that leaked is not redone', () async {
-      bridge.sendObservation('[观察] 第7次', respond: true);
-      expect(transport.count('response.create'), 1);
-      await leakAndCancel();
-      await cancelledDone();
-      expect(events.whereType<LeakDetected>(), hasLength(1));
-      expect(transport.count('response.create'), 1, reason: '报数过期就过期，不补');
-    });
-
-    test('the same user turn gets at most one redo', () async {
-      bridge.sendObservation(
-        '[需要回应] 他说：开始吧',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      await leakAndCancel();
-      await cancelledDone();
-      expect(transport.count('response.create'), 2);
-
-      // 补的这条又泄露：同一句话不再补第二次。
-      await leakAndCancel();
-      await cancelledDone();
-      expect(events.whereType<LeakDetected>(), hasLength(2));
-      expect(transport.count('response.create'), 2);
-    });
-
-    test('a new user transcript allows another redo', () async {
-      bridge.sendObservation(
-        '[需要回应] 他说：开始吧',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      await leakAndCancel();
-      await cancelledDone();
-      await leakAndCancel();
-      await cancelledDone();
-      expect(transport.count('response.create'), 2);
-
-      // 他又说了一句，要一个新的高优先级回合。
-      transport.push({
-        'type': 'conversation.item.input_audio_transcription.completed',
-        'transcript': '开始吧',
-      });
-      await pump();
-      bridge.sendObservation(
-        '[需要回应] 他说：开始吧',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      expect(transport.count('response.create'), 3);
-      await leakAndCancel();
-      await cancelledDone();
-      expect(transport.count('response.create'), 4, reason: '新的一句话，又有一次补的机会');
-    });
-
-    test(
-      'a new request that wants an answer gets its own redo chance',
-      () async {
-        bridge.sendObservation(
-          '[需要回应] 他说：开始吧',
-          respond: true,
-          priority: ObservationPriority.high,
-        );
-        await leakAndCancel();
-        await cancelledDone();
-        await leakAndCancel();
-        await cancelledDone();
-        expect(transport.count('response.create'), 2);
-
-        transport.push({
-          'type': 'conversation.item.input_audio_transcription.completed',
-          'transcript': '  ',
-        });
-        await pump();
-        bridge.sendObservation(
-          '[需要回应] 他没出声',
-          respond: true,
-          priority: ObservationPriority.high,
-        );
-        await leakAndCancel();
-        await cancelledDone();
-        expect(
-          transport.count('response.create'),
-          4,
-          reason: '休息提醒、收尾这类回合之间没有用户转写，新请求自己重新算补发机会',
-        );
-      },
-    );
-  });
-
-  group('server errors, cancel and replacing a reply', () {
-    void created() => transport.push({
-      'type': 'response.created',
-      'response': {'id': 'r1'},
-    });
-    void done(String status) => transport.push({
-      'type': 'response.done',
-      'response': {'status': status},
-    });
-
-    test('cancel is only sent while a reply is in progress', () async {
-      bridge.cancelCurrentResponse();
-      expect(transport.count('response.cancel'), 0, reason: '没有回复在进行');
-      bridge.sendObservation('七', respond: true);
-      created();
-      await pump();
-      bridge.cancelCurrentResponse();
-      expect(transport.count('response.cancel'), 1);
-      done('cancelled');
-      await pump();
-      bridge.cancelCurrentResponse();
-      expect(transport.count('response.cancel'), 1, reason: '已经结束，不再发');
-    });
-
-    test(
-      'a late error about the cancel does not free the new request',
-      () async {
-        bridge.sendObservation('a', respond: true);
-        created();
-        await pump();
-        bridge.sendObservation(
-          'b',
-          respond: true,
-          priority: ObservationPriority.high,
-        );
-        done('cancelled');
-        await pump();
-        expect(transport.count('response.create'), 2);
-        // 迟到的 “没有进行中的回复” 报错：不是这条新请求被拒绝。
-        transport.push({
-          'type': 'error',
-          'error': {'message': 'Conversation has no active response.'},
-        });
-        await pump();
-        transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-        await pump();
-        expect(sink.written, 1, reason: '新请求的槽还在，声音照常播');
-      },
-    );
-
-    test('an error with no create in flight frees nothing', () async {
-      bridge.sendObservation('a', respond: true);
-      created();
-      await pump();
-      transport.push({
-        'type': 'error',
-        'error': {'message': 'Audio buffer is too small'},
-      });
-      await pump();
-      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink.written, 1);
-    });
-
-    test('a replacing request waits for the cancelled reply to end', () async {
-      bridge.sendObservation('a', respond: true);
-      created();
-      await pump();
-      bridge.sendObservation(
-        'b',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      expect(transport.count('response.create'), 1);
-      done('cancelled');
-      await pump();
-      expect(transport.count('response.create'), 2);
-      // 补发的回复自己占着槽。
-      transport.push({'type': 'response.audio.delta', 'delta': pcm()});
-      await pump();
-      expect(sink.written, 1);
-    });
-
-    test(
-      'safety replaces a reply that is not finished, and is not displaced',
-      () async {
-        bridge.sendObservation('a', respond: true);
-        created();
-        await pump();
-        bridge.sendObservation(
-          '疼',
-          respond: true,
-          priority: ObservationPriority.safety,
-        );
-        expect(transport.count('response.cancel'), 1);
-        // 等取消结束期间来了一条回应他的请求：不能把安全提醒顶掉。
-        bridge.sendObservation(
-          '他说话了',
-          respond: true,
-          priority: ObservationPriority.high,
-        );
-        done('cancelled');
-        await pump();
-        expect(transport.count('response.create'), 2, reason: '只补发安全提醒');
-      },
-    );
-
-    test(
-      'a cancelled reply that never ends does not block safety for ever',
-      () async {
-        final t = FakeTransport();
-        final b = QwenRealtimeBridge(
-          transportFactory: () async => t,
-          audioSink: FakeSink(),
-          cancelWait: const Duration(milliseconds: 20),
-        );
-        await b.connect(systemPrompt: 'p', tools: const []);
-        b.sendObservation('a', respond: true);
-        t.push({
-          'type': 'response.created',
-          'response': {'id': 'r1'},
-        });
-        await pump();
-        b.sendObservation(
-          '疼',
-          respond: true,
-          priority: ObservationPriority.safety,
-        );
-        expect(t.count('response.create'), 1);
-        await Future<void>.delayed(const Duration(milliseconds: 60));
-        expect(t.count('response.create'), 2);
-        await b.close();
-      },
-    );
-
-    test('a refused create lets the waiting reply go', () async {
-      bridge.sendObservation('a', respond: true);
-      bridge.sendObservation(
-        'b',
-        respond: true,
-        priority: ObservationPriority.high,
-      );
-      expect(transport.count('response.create'), 1, reason: '第一条还没被确认');
-      transport.push({
-        'type': 'error',
-        'error': {'message': 'Cannot create response'},
-      });
-      await pump();
-      expect(transport.count('response.create'), 2);
-    });
-
-    test('a tool reply never displaces a safety request', () async {
-      bridge.sendObservation(
-        '疼',
-        respond: true,
-        priority: ObservationPriority.safety,
-      );
-      // 安全提醒的 create 还没被确认：工具结果的回复要等它结束，而不是直接 create。
-      bridge.sendToolResult('c1', {'ok': true});
-      expect(transport.count('response.create'), 1);
-      created();
-      done('completed');
-      await pump();
-      expect(transport.count('response.create'), 2);
-    });
-  });
-
-  group('a broken socket', () {
-    test('mic audio does not throw and disconnect is reported once', () async {
-      final t = ThrowingTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: FakeSink(),
-      );
-      final ev = <BridgeEvent>[];
-      b.events.listen(ev.add);
-      await b.connect(systemPrompt: 'p', tools: const []);
-      t.broken = true;
-      for (var i = 0; i < 5; i++) {
-        b.pushMicAudio(Uint8List(3200));
-      }
-      await pump();
-      expect(t.attempts, 1, reason: '失败后不再往死通道写');
-      expect(ev.whereType<Disconnected>(), hasLength(1));
-      await b.close();
-    });
-
-    test('a closed connection stops further writes', () async {
+    test('工具续答与新观察抢占重叠：旧回复 done 前不发第二条 create，done 后只发一条',
+        () async {
       final t = FakeTransport();
-      final b = QwenRealtimeBridge(
-        transportFactory: () async => t,
-        audioSink: FakeSink(),
-      );
-      final ev = <BridgeEvent>[];
-      b.events.listen(ev.add);
+      final b = shortWait(t);
       await b.connect(systemPrompt: 'p', tools: const []);
-      await t.incoming.close();
-      await pump();
-      b.pushMicAudio(Uint8List(3200));
-      expect(t.count('input_audio_buffer.append'), 0);
-      expect(ev.whereType<Disconnected>(), hasLength(1));
-      await b.close();
-    });
-
-    test('rollover with a failing factory keeps the old connection', () async {
-      final t = FakeTransport();
-      var n = 0;
-      final b = QwenRealtimeBridge(
-        transportFactory: () async {
-          if (n++ == 0) return t;
-          throw StateError('no network');
+      b.sendObservation('第 1 次', respond: true);
+      expect(t.sentOf('response.create'), hasLength(1));
+      t.emit('response.created', {'response': {'id': 'r1'}});
+      t.emit('response.output_item.done', {
+        'response_id': 'r1',
+        'item': {
+          'type': 'function_call',
+          'call_id': 'c1',
+          'name': 'start_set',
+          'arguments': '{}',
         },
-        audioSink: FakeSink(),
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      await expectLater(b.rollover('p2'), throwsStateError);
-      b.sendObservation('x', respond: true);
-      expect(t.count('response.create'), 1, reason: '旧连接还能用');
-      // 旧连接的事件仍然被处理。
-      t.push({'type': 'response.audio.delta', 'delta': pcm()});
+      });
+      b.sendToolResult('c1', {'ok': true});
+      expect(toolResults(t), hasLength(1), reason: '工具结果立即写回');
+      b.sendObservation('他在跟你说话', respond: true, priority: ObservationPriority.high);
+      expect(t.sentOf('response.cancel'), hasLength(1));
+      await waitMs(30); // cancelWait 到期，旧回复还没 done
+      expect(t.sentOf('response.create'), hasLength(1),
+          reason: '到期不得越过未结束的回复强发 create');
+      t.emit('response.done', replyCancelled);
       await pump();
-      await b.close();
+      expect(t.sentOf('response.create'), hasLength(2), reason: 'done 后只补一条');
+    });
+
+    test('cancelWait 到期：旧回复 active 时发 cancel 而不是 create，cancelled done 后才补发',
+        () async {
+      final t = FakeTransport();
+      final b = shortWait(t);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      t.emit('response.created', {'response': {'id': 'r1'}});
+      b.sendToolResult('c1', {'ok': true});
+      expect(toolResults(t), hasLength(1));
+      expect(t.sentOf('response.create'), isEmpty);
+      await waitMs(30);
+      expect(t.sentOf('response.cancel'), hasLength(1),
+          reason: '到期先促服务端结束旧回复');
+      expect(t.sentOf('response.create'), isEmpty,
+          reason: '旧回复没结束，不能强发 create');
+      t.emit('response.done', replyCancelled);
+      await pump();
+      expect(t.sentOf('response.create'), hasLength(1));
+    });
+
+    test('cancel 后迟迟没有 done：重建会话再补发，不强发 create', () async {
+      final first = FakeTransport();
+      final second = FakeTransport();
+      final b = QwenRealtimeBridge(
+        transportFactory: transportChain(first, second),
+        audioSink: sink,
+        credentialFetch: stubCredential,
+        cancelWait: const Duration(milliseconds: 20),
+        nowMs: () => clock,
+      );
+      addTearDown(b.close);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      first.emit('response.created', {'response': {'id': 'r1'}});
+      b.sendToolResult('c1', {'ok': true});
+      await waitMs(30); // 到期：cancel
+      expect(first.sentOf('response.cancel'), hasLength(1));
+      await waitMs(40); // 仍没有 done：连接卡住，重建
+      await pump();
+      expect(first.closed, isTrue);
+      expect(first.sentOf('response.create'), isEmpty, reason: '不得强发 create');
+      expect(second.sentOf('response.create'), hasLength(1), reason: '重建后补发');
+    });
+
+    test('cancel 被拒「没有进行中的回复」：当作已结束，等着的回复照常触发', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      bridge.sendToolResult('c1', {'ok': true});
+      bridge.cancelCurrentResponse();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      transport.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'code': 'response_not_found',
+          'message': 'Conversation has no active response',
+        },
+      });
+      await pump();
+      expect(transport.sentOf('response.create'), hasLength(1),
+          reason: '服务端早已结束，阶段回 idle 后补发');
+      expect(events.whereType<Disconnected>(), isEmpty);
+    });
+
+    test('create 被拒：阶段回 idle、丢弃标记清掉，下一条回复照常播', () async {
+      final t = FakeTransport(autoReply: false);
+      final b = shortWait(t);
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
+      await pump();
+      t.emit('session.updated', {'session': {}});
+      await connecting;
+      b.sendObservation('第 1 次', respond: true);
+      b.cancelCurrentResponse(); // creating 阶段被 App 丢弃
+      t.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'code': 'response_in_progress',
+          'message': 'Cannot create response while another response is in progress.',
+        },
+      });
+      await pump();
+      b.sendObservation('第 2 次', respond: true);
+      expect(t.sentOf('response.create'), hasLength(2), reason: '槽已释放，下一条能触发');
+      t.emit('response.created', {'response': {'id': 'r2'}});
+      t.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
+      await pump();
+      expect(sink.written, 1, reason: '被拒的 create 没有回复，丢弃标记不能带到下一条');
+    });
+
+    test('用户插话时刚触发的回复：created 后也不发 cancel，由服务端自己取消', () async {
+      transport.replyAudio('好的。', halfSecond());
+      bridge.sendObservation('第 2 次', respond: true, priority: ObservationPriority.high);
+      expect(transport.sentOf('response.create'), hasLength(1));
+      clock = 100; // 上一条还在播
+      transport.emit('input_audio_buffer.speech_started');
+      transport.emit('response.created', {'response': {'id': 'r2'}});
+      await pump();
+      expect(transport.sentOf('response.cancel'), isEmpty,
+          reason: '用户插话由服务端取消回复，App 不发 cancel');
+      transport.emit('response.done', {'response': {'id': 'r2', 'status': 'cancelled'}});
+      await pump();
+      expect(transport.sentOf('response.cancel'), isEmpty);
+    });
+
+    test('一条回复只发一次 cancel：重复打断、在途事件都不再发', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      bridge.cancelCurrentResponse();
+      bridge.cancelCurrentResponse();
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '还在途'});
+      transport.emit('response.audio.delta', audioDelta(frame()));
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      transport.emit('response.done', replyCancelled);
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+    });
+
+    test('静音只是不出声：不取消服务端生成', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio.delta', audioDelta(halfSecond()));
+      await pump();
+      bridge.setOutputMuted(true);
+      expect(sink.flushed, greaterThanOrEqualTo(1));
+      expect(transport.sentOf('response.cancel'), isEmpty);
+      transport.emit('response.done', replyDone);
+      await pump();
+      expect(transport.sentOf('response.cancel'), isEmpty);
     });
   });
 }

@@ -1,44 +1,87 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:flutter_lina/api/business/workout_session_report_api.dart';
-import 'package:flutter_lina/models/workout_session_report.dart';
+import 'package:flutter_lina/api/v1/report_v1_api.dart';
+import 'package:flutter_lina/app/app_session.dart';
+import 'package:flutter_lina/models/v1/training_report.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/pages/mine/training_records_page.dart';
 
+/// 报告接口还没在后端上线：真机实测返回 HTTP 404。
+class _BrokenReportApi extends ReportV1Api {
+  _BrokenReportApi() : super(LiNaApiClient(baseUrl: 'http://localhost'));
+
+  @override
+  Future<List<TrainingReport>> list() async =>
+      throw const LiNaRequestException('系统接口404异常');
+}
+
+const localReport = TrainingReport(
+  id: 'local-1',
+  date: '2026-11-03',
+  actions: [ReportActionSummary(name: '本机深蹲', sets: 2, reps: 20)],
+  totalSets: 2,
+  totalReps: 20,
+);
+
 void main() {
-  test('训练档案接口按分页 + 时间段传参，并解析 rows/total', () async {
-    final client = _RecordingClient();
-    final api = WorkoutSessionReportApi(client);
-
-    final page = await api.listMine(
-      beginDate: DateTime(2026, 10, 1),
-      endDate: DateTime(2026, 11, 4),
-      pageNum: 2,
-      pageSize: 10,
-    );
-
-    expect(client.requestPath, '/app/business/report/mine');
-    expect(client.requestQuery?['pageNum'], 2);
-    expect(client.requestQuery?['pageSize'], 10);
-    expect(client.requestQuery?['beginDate'], '2026-10-01');
-    expect(client.requestQuery?['endDate'], '2026-11-04');
-
-    expect(page.total, 25);
-    final report = page.rows.single;
-    expect(report.exerciseName, '平板支撑');
-    expect(report.sessionDate, DateTime(2026, 11, 3));
-    expect(report.totalSets, 3);
-    expect(report.completedReps, 30);
-    expect(report.validReps, 28);
-    expect(report.durationSeconds, 320);
-    expect(report.formScore, 86.5);
-    expect(report.recordMode, 'ai_coaching');
-    expect(report.feeling, '刚刚好');
-    expect(report.errorCount, 2);
+  setUp(() {
+    AppSession.current = AppSession()..id = 'u1';
+    SharedPreferences.setMockInitialValues({});
   });
 
-  testWidgets('训练档案页回填列表、切换时间段并分页加载更多', (tester) async {
+  testWidgets('报告接口拿不到时，显示本机的训练记录', (tester) async {
+    _useDesignSize(tester);
+    SharedPreferences.setMockInitialValues({
+      'lina_training_reports_v1_u1': jsonEncode([localReport.toJson()]),
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TrainingRecordsPage(
+          api: _BrokenReportApi(),
+          now: DateTime(2026, 11, 4),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('共 1 条记录'), findsOneWidget);
+    expect(find.text('系统接口404异常'), findsNothing);
+  });
+
+  testWidgets('服务端有的记录不因为本机也存了一份而重复', (tester) async {
+    _useDesignSize(tester);
+    SharedPreferences.setMockInitialValues({
+      'lina_training_reports_v1_u1': jsonEncode([
+        localReport.toJson(),
+        // r1 是服务端那一条的同 id 复制。
+        TrainingReport(
+          id: 'r1',
+          date: '2026-11-03',
+          totalSets: 3,
+          totalReps: 36,
+        ).toJson(),
+      ]),
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TrainingRecordsPage(
+          api: _FakeReportApi(),
+          now: DateTime(2026, 11, 4),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('共 4 条记录'), findsOneWidget);
+  });
+
+  testWidgets('训练档案页展示报告列表，时间段在本机筛选', (tester) async {
     _useDesignSize(tester);
 
     final api = _FakeReportApi();
@@ -51,144 +94,101 @@ void main() {
 
     expect(find.text('训练档案'), findsOneWidget);
     expect(find.text('全部时间'), findsOneWidget);
-    expect(find.text('共 25 条记录'), findsOneWidget);
+    expect(find.text('共 3 条记录'), findsOneWidget);
     // 时间段只保留近 7 天 / 近 30 天
     expect(find.text('近 7 天'), findsOneWidget);
     expect(find.text('近 30 天'), findsOneWidget);
-    expect(find.text('全部'), findsNothing);
     expect(find.text('近 90 天'), findsNothing);
-    expect(api.requestedPages, [1]);
+    expect(api.listCalls, 1);
 
     // 时间段展示区只读：点它不会弹日期选择器
     await tester.tap(find.text('全部时间'));
     await tester.pumpAndSettle();
     expect(find.text('选择训练时间段'), findsNothing);
-    expect(api.requests.length, 1);
+    expect(api.listCalls, 1);
 
-    // 近 7 天 = 2026-10-29 ~ 2026-11-04
+    // 近 7 天 = 2026-10-29 ~ 2026-11-04：本机过滤，不再请求接口
     await tester.tap(find.text('近 7 天'));
     await tester.pumpAndSettle();
-    expect(api.requests.last.begin, DateTime(2026, 10, 29));
-    expect(api.requests.last.end, DateTime(2026, 11, 4));
     expect(find.text('2026-10-29 ~ 2026-11-04'), findsOneWidget);
+    expect(find.text('共 2 条记录'), findsOneWidget);
+    expect(api.listCalls, 1);
 
     // 近 30 天 = 2026-10-06 ~ 2026-11-04
     await tester.tap(find.text('近 30 天'));
     await tester.pumpAndSettle();
-    expect(api.requests.last.begin, DateTime(2026, 10, 6));
-    expect(api.requests.last.end, DateTime(2026, 11, 4));
+    expect(find.text('2026-10-06 ~ 2026-11-04'), findsOneWidget);
+    expect(find.text('共 2 条记录'), findsOneWidget);
 
     // 重置回全部时间
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
-    expect(api.requests.last.begin, isNull);
-    expect(api.requests.last.end, isNull);
     expect(find.text('全部时间'), findsOneWidget);
+    expect(find.text('共 3 条记录'), findsOneWidget);
 
     // 列表在页面下半部分，需要滚动才能看到
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -600));
+    await tester.dragUntilVisible(
+      find.text('徒手深蹲'),
+      find.byType(CustomScrollView),
+      const Offset(0, -300),
+    );
     await tester.pumpAndSettle();
-    expect(find.text('动作 1'), findsOneWidget);
+    expect(find.text('3 组 · 36 次'), findsOneWidget);
+    expect(find.text('错误 2 次'), findsOneWidget);
+    await tester.dragUntilVisible(
+      find.text('箭步蹲'),
+      find.byType(CustomScrollView),
+      const Offset(0, -300),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('箭步蹲'), findsOneWidget);
 
-    // 分页：滑到底部自动加载第二页
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -4000));
+    // 再筛近 7 天：9 月的记录被过滤掉
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, 3000));
     await tester.pumpAndSettle();
-    expect(api.requestedPages.where((page) => page == 2).length, 1);
-
-    await tester.drag(find.byType(CustomScrollView), const Offset(0, -4000));
+    await tester.tap(find.text('近 7 天'));
     await tester.pumpAndSettle();
-    expect(find.text('没有更多了'), findsOneWidget);
-    expect(find.text('动作 25'), findsOneWidget);
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -3000));
+    await tester.pumpAndSettle();
+    expect(find.text('箭步蹲'), findsNothing);
+    expect(find.text('没有更多了'), findsNothing, reason: '新接口一次拉全量，没有分页');
     expect(tester.takeException(), isNull);
   });
 }
 
-class _RecordingClient extends LiNaApiClient {
-  _RecordingClient() : super(baseUrl: 'http://localhost');
-
-  String? requestPath;
-  Map<String, Object?>? requestQuery;
-
-  @override
-  Future<Map<String, dynamic>> get(
-    String path, {
-    Map<String, Object?>? queryParameters,
-    bool useToken = true,
-    Duration? timeout,
-  }) async {
-    requestPath = path;
-    requestQuery = queryParameters;
-    return {
-      'total': 25,
-      'rows': [
-        {
-          'id': 1,
-          'exerciseId': 3,
-          'exerciseName': '平板支撑',
-          'sessionDate': '2026-11-03',
-          'totalSets': 3,
-          'targetReps': 10,
-          'completedReps': 30,
-          'validReps': 28,
-          'durationSeconds': 320,
-          'recordMode': 'ai_coaching',
-          'formScore': 86.5,
-          'feeling': '刚刚好',
-          'errorCount': 2,
-          'note': '核心收紧',
-          'createdAt': '2026-11-03 10:20:30',
-        },
-      ],
-    };
-  }
-}
-
-class _FakeReportApi extends WorkoutSessionReportApi {
+class _FakeReportApi extends ReportV1Api {
   _FakeReportApi() : super(LiNaApiClient(baseUrl: 'http://localhost'));
 
-  final List<int> requestedPages = [];
-  final List<({DateTime? begin, DateTime? end})> requests = [];
+  int listCalls = 0;
 
   @override
-  Future<WorkoutReportPage> listMine({
-    DateTime? beginDate,
-    DateTime? endDate,
-    String? recordMode,
-    int pageNum = 1,
-    int pageSize = 20,
-  }) async {
-    requestedPages.add(pageNum);
-    requests.add((begin: beginDate, end: endDate));
-    if (pageNum == 1) {
-      return WorkoutReportPage(
-        rows: [for (var i = 1; i <= 20; i++) _report(i)],
-        total: 25,
-      );
-    }
-    return WorkoutReportPage(
-      rows: [for (var i = 21; i <= 25; i++) _report(i)],
-      total: 25,
-    );
+  Future<List<TrainingReport>> list() async {
+    listCalls++;
+    return const [
+      TrainingReport(
+        id: 'r1',
+        date: '2026-11-03',
+        actions: [ReportActionSummary(name: '徒手深蹲', sets: 3, reps: 36)],
+        totalSets: 3,
+        totalReps: 36,
+        errorCount: 2,
+      ),
+      TrainingReport(
+        id: 'r2',
+        date: '2026-10-30',
+        actions: [ReportActionSummary(name: '平板支撑', sets: 2, reps: 20)],
+        totalSets: 2,
+        totalReps: 20,
+      ),
+      TrainingReport(
+        id: 'r3',
+        date: '2026-09-15',
+        actions: [ReportActionSummary(name: '箭步蹲', sets: 1, reps: 12)],
+        totalSets: 1,
+        totalReps: 12,
+      ),
+    ];
   }
-}
-
-WorkoutSessionReport _report(int index) {
-  return WorkoutSessionReport(
-    id: index,
-    exerciseId: 1,
-    sessionDate: DateTime(2026, 11, 3),
-    totalSets: 3,
-    targetReps: 10,
-    completedReps: 30,
-    validReps: 28,
-    durationSeconds: 320,
-    recordMode: index.isOdd ? 'ai_coaching' : 'manual',
-    formScore: 86,
-    feeling: '刚刚好',
-    errorCount: 2,
-    note: '核心收紧',
-    exerciseName: '动作 $index',
-  );
 }
 
 /// 设计稿是 390 × 844，按 3 倍屏换算成物理像素。

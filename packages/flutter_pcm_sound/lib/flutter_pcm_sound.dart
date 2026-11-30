@@ -1,6 +1,6 @@
 import 'dart:math' as math;
 import 'dart:async';
-import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 enum LogLevel {
@@ -19,7 +19,7 @@ enum IosAudioCategory {
 }
 
 class FlutterPcmSound {
-  static const MethodChannel _channel = const MethodChannel('flutter_pcm_sound/methods');
+  static const MethodChannel _channel = MethodChannel('flutter_pcm_sound/methods');
 
   static Function(int)? onFeedSamplesCallback;
 
@@ -87,6 +87,11 @@ class FlutterPcmSound {
     }
   }
 
+  /// 丢弃所有还没播的样本；播放通道保持可用。
+  static Future<void> clear() async {
+    return await _invokeMethod('clear');
+  }
+
   /// release all audio resources
   static Future<void> release() async {
     return await _invokeMethod('release');
@@ -105,7 +110,7 @@ class FlutterPcmSound {
       } else if (arguments != null) {
         args = arguments.toString();
       }
-      print("[PCM] invoke: $method $args");
+      debugPrint("[PCM] invoke: $method $args");
     }
     return await _channel.invokeMethod(method, arguments);
   }
@@ -114,7 +119,7 @@ class FlutterPcmSound {
     if (_logLevel.index >= LogLevel.standard.index) {
       String func = '[[ ${call.method} ]]';
       String args = call.arguments.toString();
-      print("[PCM] $func $args");
+      debugPrint("[PCM] $func $args");
     }
     switch (call.method) {
       case 'OnFeedSamples':
@@ -125,7 +130,7 @@ class FlutterPcmSound {
         }
         break;
       default:
-        print('Method not implemented');
+        debugPrint('Method not implemented');
     }
   }
 }
@@ -154,12 +159,12 @@ class PcmArrayInt16 {
 
   int get count => bytes.lengthInBytes ~/ 2;
 
-  operator [](int idx) {
+  int operator [](int idx) {
     int vv = bytes.getInt16(idx * 2, Endian.host);
     return vv;
   }
 
-  operator []=(int idx, int value) {
+  void operator []=(int idx, int value) {
     return bytes.setInt16(idx * 2, value, Endian.host);
   }
 }

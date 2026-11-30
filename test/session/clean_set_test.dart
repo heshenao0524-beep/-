@@ -1,5 +1,7 @@
 import 'package:flutter_lina/coach/session_flow.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
+import 'package:flutter_lina/coach/training_state.dart';
+import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/pages/session/review_summary.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -15,10 +17,13 @@ SetResult set({
   targetReps: target,
   errors: flawed.isEmpty ? {} : {'塌腕': flawed},
   stoppedEarly: early,
-  forcedReview: forced,
+  forcedPause: forced,
 );
 
 void main() {
+  // SessionFlow 的快照同步会摸 SharedPreferences，需要测试绑定。
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('isCleanSet', () {
     test(
       'full set without problems is clean',
@@ -37,7 +42,7 @@ void main() {
       expect(isCleanSet(set(reps: 9)), isFalse);
     });
 
-    test('giving up or a forced review is not clean', () {
+    test('giving up or a forced pause is not clean', () {
       expect(isCleanSet(set(early: true)), isFalse);
       expect(isCleanSet(set(forced: true)), isFalse);
     });
@@ -48,18 +53,29 @@ void main() {
   });
 
   group('flow restInPlace', () {
-    SessionFlow flow({int sets = 2}) => SessionFlow(
-      exercises: [
-        PlannedExercise(
-          name: 'a',
-          code: 'a',
-          sets: sets,
-          reps: 12,
-          restSeconds: 45,
-        ),
-      ],
-      clock: () => Duration.zero,
-    )..startFromDemo();
+    /// 走完准备阶段到组中：状态机是唯一来源，流程注入同一个实例。
+    SessionFlow flow({int sets = 2}) {
+      final machine = TrainingStateMachine();
+      final f = SessionFlow(
+        machine: machine,
+        exercises: [
+          PlannedExercise(
+            name: 'a',
+            code: 'a',
+            sets: sets,
+            reps: 12,
+            restSeconds: 45,
+          ),
+        ],
+        clock: () => Duration.zero,
+      );
+      machine
+        ..go(TrainingState.prepareCameraGuide)
+        ..go(TrainingState.prepareReadyCheck)
+        ..go(TrainingState.prepareCountdown)
+        ..go(TrainingState.guiding);
+      return f;
+    }
 
     test('is on after a clean set when there is a next set', () {
       final f = flow()..finishSet(set(), restInPlace: true);

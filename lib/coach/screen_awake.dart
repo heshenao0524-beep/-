@@ -18,8 +18,8 @@ class PluginWakelock implements WakelockBackend {
 
 /// 训练期间保持屏幕常亮：用户组中不看手机，锁屏会让相机停止。
 ///
-/// 有会话的状态常亮；没有会话（演示页、机位页之外的 noSession）和结束后释放。
-/// 暂停时也保持常亮，因为暂停后用户很快会继续。
+/// completed 之外的状态都常亮（准备、倒计时、休息、暂停都很快会继续）；
+/// 训练结束后释放。
 class ScreenAwake {
   ScreenAwake({WakelockBackend? backend})
     : _backend = backend ?? PluginWakelock();
@@ -35,7 +35,7 @@ class ScreenAwake {
 
   /// 根据当前训练状态更新。幂等；多次快速调用只有最后一次的状态生效。
   Future<void> update(TrainingState state) {
-    _want = state != TrainingState.noSession && state != TrainingState.closing;
+    _want = state != TrainingState.completed;
     return _apply();
   }
 

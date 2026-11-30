@@ -20,10 +20,10 @@ import '../../memory/memory_service.dart';
 import '../../memory/prefs_key_value_store.dart';
 import '../../memory/profile_loader.dart';
 import '../call/call_page.dart';
-import '../../voice/qwen_realtime_client.dart';
 import '../../voice/realtime/audio_sink.dart';
 import '../../voice/realtime/pcm_player_sink.dart';
-import '../../voice/realtime/qwen_realtime_bridge.dart';
+import '../../voice/realtime/realtime_chat_client.dart';
+import '../../voice/realtime/realtime_bridge.dart';
 
 /// AI 教练：对话式入口，参考商用设计稿的 coach 页面，
 /// 配色与首页一致（深色 Hero + 薄荷绿点缀）。
@@ -58,8 +58,8 @@ class AiCoachPage extends StatefulWidget {
   /// 档案加载器。默认读后端；测试传入替身。
   final ProfileLoader? profileLoader;
 
-  /// 创建千问客户端。默认连真实服务；测试传入假的。
-  final QwenRealtimeClient Function({
+  /// 创建对话客户端。默认连真实服务；测试传入假的。
+  final RealtimeChatClient Function({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
@@ -117,8 +117,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
-  QwenRealtimeClient? _clientInstance;
-  Future<QwenRealtimeClient>? _clientFuture;
+  RealtimeChatClient? _clientInstance;
+  Future<RealtimeChatClient>? _clientFuture;
   AudioSink? _sinkInstance;
 
   /// 语音提问的回复用 Lina 本人的声音（千问，和训练、电话同一个音色）。
@@ -269,7 +269,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 取客户端。没有就新建：先读档案和记忆，拼好提示词，再连千问。
   /// 已有的客户端，如果记忆在外面被改过（训练、通话写了新摘要），丢掉重建，
   /// 让教练带着最新的记忆说话。档案或记忆读取失败只是少一部分信息，聊天照常。
-  Future<QwenRealtimeClient> _getClient() async {
+  Future<RealtimeChatClient> _getClient() async {
     if (_clientFuture != null) {
       final now = await _memoryMark();
       final built = _builtMemoryMark;
@@ -281,7 +281,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
     return _clientFuture ??= _buildClient();
   }
 
-  Future<QwenRealtimeClient> _buildClient() async {
+  Future<RealtimeChatClient> _buildClient() async {
     // context 只能在第一个 await 之前用，所以先取名字再读别的。
     String? fallback;
     try {
@@ -301,7 +301,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
     } catch (_) {}
 
     final prompt = buildChatPrompt(profile: profile, memory: memory);
-    final voice = AiCoachPage.clientVoice(QwenRealtimeBridge.coachVoiceDefault);
+    final voice = AiCoachPage.clientVoice(coachVoiceDefault);
     final factory = widget.clientFactory;
     final client = factory != null
         ? factory(
@@ -310,7 +310,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
             onToolCall: _onToolCall,
             voice: voice,
           )
-        : QwenRealtimeClient(
+        : RealtimeChatClient(
             instructions: prompt,
             tools: _chatTools,
             onToolCall: _onToolCall,
@@ -503,12 +503,13 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
     try {
       final stream = await recorder.startStream(
+        // 按住说话期间没有播放，不需要回声消除：录音用默认音源（DEFAULT），
+        // 不走语音通话通道、不开系统 AEC/降噪以免损伤音质。
+        // 16kHz 16bit 单声道推给实时会话。
         const RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
           numChannels: 1,
-          echoCancel: true,
-          noiseSuppress: true,
         ),
       );
       _pcm = BytesBuilder();

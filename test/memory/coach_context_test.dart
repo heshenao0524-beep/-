@@ -12,7 +12,6 @@ CoachContext build({
   profile: profile,
   memory: memory,
   exerciseName: '蝴蝶机夹胸',
-  todayPlan: '蝴蝶机夹胸、坐姿推胸',
   firstExerciseOfDay: firstOfDay,
   targetReps: 12,
   totalSets: 3,
@@ -20,13 +19,13 @@ CoachContext build({
 );
 
 void main() {
-  test('profile and memory reach the prompt', () {
+  test('profile reaches the prompt, memory reaches the opening facts', () {
     final c = build(
       profile: const UserProfile(
         nickname: '小雨',
         goal: '减脂',
         level: '新手',
-        injuries: ['膝盖'],
+        injuries: ['膝盖', '左肩'],
       ),
       memory: const MemorySnapshot(
         preferences: ['组中少说点'],
@@ -36,12 +35,16 @@ void main() {
       ),
     );
     final text = buildTrainingPrompt(c.prompt);
-    expect(text, contains('小雨'));
-    expect(text, contains('减脂'));
-    expect(text, contains('膝盖'));
-    expect(text, contains('组中少说点'));
-    expect(text, contains('最近膝盖不舒服（3 天前）'));
-    expect(text, contains('上次夹胸最后一组塌腕明显'));
+    // 模板变量只填档案里拿得到的事实。
+    expect(text, contains('训练目标：减脂'));
+    expect(text, contains('经验等级：新手'));
+    expect(text, contains('伤病注意：膝盖、左肩'));
+    expect(text, contains('动作：蝴蝶机夹胸'));
+    expect(text, contains('第 1/3 组，第 0 次'));
+    // 名字、身体近况走开场事实（askReady 观察），不在提示词里编。
+    expect(c.facts.nickname, '小雨');
+    expect(c.facts.bodyStatusNote, '最近膝盖不舒服（3 天前）');
+    expect(c.facts.partOfDay, '晚上');
   });
 
   test('the opening carries last time and body status', () {
@@ -60,20 +63,21 @@ void main() {
   test('missing information stays missing, nothing is invented', () {
     final c = build();
     final text = buildTrainingPrompt(c.prompt);
-    expect(text, contains('未提供名字'));
-    expect(text, contains('目标：未知'));
-    expect(text, contains('伤病史：无'));
+    expect(text, contains('训练目标：无'));
+    expect(text, contains('经验等级：无'));
+    expect(text, contains('伤病注意：无'));
+    expect(text, contains('性别：无'));
     expect(c.facts.lastTimeNote, isNull);
     expect(c.facts.nickname, isNull);
     expect(c.facts.bodyStatusNote, isNull);
   });
 
   test('first-time guidance follows the memory, not the profile', () {
-    expect(build().prompt.firstTime, isTrue);
+    expect(build().facts.firstTimeUser, isTrue);
     expect(
       build(
         memory: const MemorySnapshot(firstTimeUser: false),
-      ).prompt.firstTime,
+      ).facts.firstTimeUser,
       isFalse,
     );
   });
@@ -82,14 +86,15 @@ void main() {
     'with memory switched off the coach knows nothing and gives no first-time guide',
     () {
       final c = build(
-        profile: const UserProfile(nickname: '小雨'),
+        profile: const UserProfile(nickname: '小雨', goal: '减脂'),
         memory: const MemorySnapshot(enabled: false, firstTimeUser: false),
       );
       final text = buildTrainingPrompt(c.prompt);
-      expect(text, contains('小雨'), reason: '档案不是记忆，仍然可用');
-      expect(c.prompt.preferences, isEmpty);
+      expect(text, contains('减脂'), reason: '档案不是记忆，仍然可用');
+      expect(c.facts.nickname, '小雨');
       expect(c.facts.lastTimeNote, isNull);
-      expect(c.prompt.firstTime, isFalse);
+      expect(c.facts.bodyStatusNote, isNull);
+      expect(c.facts.firstTimeUser, isFalse);
     },
   );
 
@@ -103,5 +108,16 @@ void main() {
     );
     expect(c.facts.firstExerciseOfDay, isFalse);
     expect(c.facts.lastTimeNote, '昨天，做了3组');
+  });
+
+  test('the current exercise growth profile is carried for observations', () {
+    final c = build(
+      memory: const MemorySnapshot(
+        thisExerciseGrowth: '蝴蝶机夹胸：塌腕已经改好了',
+        firstTimeUser: false,
+      ),
+    );
+    expect(c.exerciseGrowth, '蝴蝶机夹胸：塌腕已经改好了');
+    expect(build().exerciseGrowth, isNull);
   });
 }

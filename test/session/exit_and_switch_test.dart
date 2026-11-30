@@ -12,9 +12,12 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
-import 'multi_exercise_day_test.dart' show FakeBridge, NoMic, Obs, StubProfile;
+import 'multi_exercise_day_test.dart'
+    show FakeBridge, NoMic, NoTts, Obs, StubProfile;
 
 const _ex1 = PlannedExercise(
   name: '蝴蝶机夹胸',
@@ -49,10 +52,10 @@ void main() {
         required prompt,
         required facts,
         required link,
-        transportFactory,
         bridgeOverride,
         tone,
         mic,
+        machine,
       }) => CoachRuntime.start(
         action: action,
         prompt: prompt,
@@ -60,6 +63,11 @@ void main() {
         link: link,
         bridgeOverride: bridge,
         mic: NoMic(),
+        machine: machine,
+        localSpeech: TrainingSpeech(
+          engine: NoTts(),
+          cooldown: const Duration(milliseconds: 1500),
+        ),
       );
 
   Future<void> pumpAsync(WidgetTester t) async {
@@ -69,6 +77,16 @@ void main() {
       );
       await t.pump();
     }
+  }
+
+  /// 走完准备阶段：机位引导 → 准备好了吗 → 3-2-1 倒计时 → guiding。
+  Future<void> throughPrepare(WidgetTester t) async {
+    await t.tap(find.text('摆好了，开始'));
+    await pumpAsync(t);
+    await t.tap(find.text('准备好了'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
   }
 
   /// 首页 -> 训练页（push），这样能验证真的退回首页。
@@ -130,6 +148,8 @@ void main() {
   }
 
   setUp(() {
+    // 快照同步会摸 SharedPreferences，提供内存替身，避免插件缺失异常。
+    SharedPreferences.setMockInitialValues({});
     rootBundle.clear();
     memory = MemoryService(
       store: LocalMemoryStore(MemoryKeyValueStore()),
@@ -149,6 +169,7 @@ void main() {
     await open(t, [_ex1]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     await t.tap(find.byIcon(Icons.close));
     await t.pumpAndSettle();
     expect(find.text('要退出今天的训练吗？'), findsOneWidget);
@@ -198,6 +219,7 @@ void main() {
     await open(t, [_ex1]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     await endSet(t, _ex1.reps);
     await t.tap(find.text('完成训练'));
@@ -231,6 +253,7 @@ void main() {
     );
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     expect(find.text(kExerciseUnsupportedLabel), findsNothing);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     await endSet(t, _ex1.reps);
@@ -239,6 +262,7 @@ void main() {
 
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     expect(find.text(kExerciseUnsupportedLabel), findsOneWidget);
     expect(
       t.widget<Text>(find.byKey(const ValueKey('live-link'))).data,
@@ -253,6 +277,7 @@ void main() {
     await t.pump();
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     expect(find.text(kExerciseUnsupportedLabel), findsNothing);
     final link = embedded!.runtime()!.link.value;
     expect(link, CoachLink.ready);
@@ -272,6 +297,7 @@ void main() {
     await open(t, [_ex1]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     await endSet(t, _ex1.reps);
     await t.tap(find.text('完成训练'));
@@ -286,6 +312,7 @@ void main() {
     expect(TrainingActivity.inProgress.value, isTrue);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     await endSet(t, _ex1.reps);
     expect(TrainingActivity.inProgress.value, isTrue);
@@ -321,11 +348,11 @@ void main() {
     await t.tap(find.byIcon(Icons.close));
     await t.pumpAndSettle();
     expect(find.text('要退出今天的训练吗？'), findsOneWidget);
-    call('finish_training', {'early': true});
+    call('end_session');
     await pumpAsync(t);
     bridge.controller.add(const UserTranscript('嗯，结束吧'));
     await pumpAsync(t);
-    call('finish_training', {'early': true});
+    call('end_session');
     await pumpAsync(t);
     expect(farewells(), hasLength(1));
     bridge.controller.add(const CoachAudioStart('fw'));
@@ -346,6 +373,7 @@ void main() {
     await open(t, [_ex1]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     embedded!.onCount(7);
     embedded!.onSetStopped('worker_timeout', 7);
@@ -402,17 +430,17 @@ void main() {
     expect(find.byType(SessionPage), findsNothing);
   });
 
-  testWidgets('farewell: finish_training sends it once with early flag', (
+  testWidgets('farewell: end_session sends it once with early flag', (
     t,
   ) async {
     await open(t, [_ex1, _ex2]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    call('finish_training', {'early': true});
+    call('end_session');
     await pumpAsync(t);
     bridge.controller.add(const UserTranscript('嗯，结束吧'));
     await pumpAsync(t);
-    call('finish_training', {'early': true});
+    call('end_session');
     await pumpAsync(t);
     expect(find.text('今天的训练完成了'), findsOneWidget);
     expect(farewells(), hasLength(1));
@@ -439,10 +467,10 @@ void main() {
             required prompt,
             required facts,
             required link,
-            transportFactory,
             bridgeOverride,
             tone,
             mic,
+            machine,
           }) async {
             link.value = CoachLink.unavailable;
             return null;
@@ -450,6 +478,7 @@ void main() {
     );
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.onCount(_ex1.reps);
     embedded!.onSetStopped('user_stop', _ex1.reps);
     await pumpAsync(t);
@@ -468,7 +497,9 @@ void main() {
     await open(t, [_ex1, _ex2]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    call('record_weight', {'kg': 20});
+    await throughPrepare(t);
+    // 重量在做组时报（askReady 会清掉上一个动作的重量）。
+    call('adjust_weight', {'kg': 20});
     await pumpAsync(t);
     embedded!.runtime()!.onSetStarted(_ex1.reps);
     await endSet(t, _ex1.reps);
@@ -476,6 +507,7 @@ void main() {
     await t.pump();
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await throughPrepare(t);
     embedded!.runtime()!.onSetStarted(_ex2.reps);
     await endSet(t, _ex2.reps);
     await t.runAsync(

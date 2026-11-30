@@ -4,8 +4,15 @@ import 'package:flutter/services.dart';
 import '../../app/app_session.dart';
 import '../../call/reminder_planner.dart';
 import '../../call/reminder_settings_store.dart';
+import '../../memory/memory_provider.dart';
+import '../../memory/prefs_key_value_store.dart';
+import '../../models/v1/lina_settings.dart';
 
 /// 提醒来电设置：开关、提前多久、免打扰时段。保存后立即生效（宿主会重排提醒）。
+///
+/// 开关与提前量即契约设置 `LinaSettings.reminder_call_enabled /
+/// reminder_advance_minutes`（PUT /api/v1/user/settings），保存后镜像到本机
+/// 存储供提醒宿主使用；免打扰时段不在契约内，仍只存本机。
 class ReminderSettingsPage extends StatefulWidget {
   const ReminderSettingsPage({
     super.key,
@@ -14,6 +21,8 @@ class ReminderSettingsPage extends StatefulWidget {
     this.permissionStatus,
     this.openSystemSettings,
     this.requestPermission,
+    this.settingsLoader,
+    this.settingsSaver,
   });
 
   /// 设置存储。默认存本机；测试可注入。
@@ -31,6 +40,12 @@ class ReminderSettingsPage extends StatefulWidget {
   /// 用户打开提醒时请求通知权限（弹系统授权框）。返回是否已授权。
   final Future<bool> Function()? requestPermission;
 
+  /// 设置读取；默认走 [MemoryProvider.loadSettings]（本机优先）。
+  final Future<LinaSettings> Function()? settingsLoader;
+
+  /// 设置保存；默认走 [MemoryProvider.saveSettings]（本机优先）。
+  final Future<void> Function(LinaSettings)? settingsSaver;
+
   @override
   State<ReminderSettingsPage> createState() => _ReminderSettingsPageState();
 }
@@ -38,6 +53,7 @@ class ReminderSettingsPage extends StatefulWidget {
 class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
   ReminderSettingsStore? _store;
   ReminderSettings _s = const ReminderSettings();
+  LinaSettings _settings = const LinaSettings();
   bool _loading = true;
   bool? _permitted;
   String? _error;
@@ -56,7 +72,31 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
 
   Future<void> _load() async {
     try {
-      final s = await _store!.load();
+      final local = await _store!.load();
+      LinaSettings? contract;
+      try {
+        contract = await (widget.settingsLoader ?? MemoryProvider.loadSettings)();
+      } catch (_) {
+        contract = null; // 拉取失败：沿用本机值，不用默认值覆盖用户的选择
+      }
+      var merged = local;
+      if (contract != null) {
+        contract = await _migrateLocal(contract, local);
+        // 契约值镜像到本机：提醒宿主读本机存储并据此重排。
+        merged = local.copyWith(
+          enabled: contract.reminderCallEnabled,
+          leadTime: Duration(minutes: contract.reminderAdvanceMinutes),
+        );
+        if (merged != local) await _store!.save(merged);
+      }
+      final settings =
+          contract ??
+          LinaSettings(
+            memoryEnabled: MemoryProvider.settings.memoryEnabled,
+            videoConsent: MemoryProvider.settings.videoConsent,
+            reminderCallEnabled: local.enabled,
+            reminderAdvanceMinutes: local.leadTime.inMinutes,
+          );
       bool? p;
       final check = widget.permissionStatus;
       if (check != null) {
@@ -66,7 +106,8 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       }
       if (!mounted) return;
       setState(() {
-        _s = s;
+        _s = merged;
+        _settings = settings;
         _permitted = p;
         _loading = false;
       });
@@ -79,7 +120,81 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
     }
   }
 
-  /// 先更新界面，再保存；保存失败回滚并提示。
+  Future<void> _saveSettings(LinaSettings next) async {
+    final saver = widget.settingsSaver;
+    if (saver != null) {
+      await saver(next);
+      return;
+    }
+    await MemoryProvider.saveSettings(next);
+  }
+
+  /// 一次性迁移：本机保存过旧的提醒设置时，把开关 / 提前量带到契约设置，
+  /// 避免两套开关不一致。迁移后以契约设置为准。
+  Future<LinaSettings> _migrateLocal(
+    LinaSettings contract,
+    ReminderSettings local,
+  ) async {
+    try {
+      final kv = PrefsKeyValueStore();
+      final flagKey = 'lina_reminder_contract_v1_${_store!.userId}';
+      if (await kv.read(flagKey) != null) return contract;
+      if (!await _store!.hasSavedRecord()) return contract;
+      var next = contract;
+      if (local.enabled != contract.reminderCallEnabled ||
+          local.leadTime.inMinutes != contract.reminderAdvanceMinutes) {
+        next = _withReminder(
+          contract,
+          enabled: local.enabled,
+          minutes: local.leadTime.inMinutes,
+        );
+        await _saveSettings(next);
+      }
+      await kv.write(flagKey, '1');
+      return next;
+    } catch (_) {
+      // 迁移失败不阻断页面，下次进入再试。
+      return contract;
+    }
+  }
+
+  static LinaSettings _withReminder(
+    LinaSettings s, {
+    bool? enabled,
+    int? minutes,
+  }) => LinaSettings(
+    memoryEnabled: s.memoryEnabled,
+    videoConsent: s.videoConsent,
+    reminderCallEnabled: enabled ?? s.reminderCallEnabled,
+    reminderAdvanceMinutes: minutes ?? s.reminderAdvanceMinutes,
+  );
+
+  /// 契约设置：先更新界面，再保存并镜像到本机；失败回滚并提示。
+  Future<void> _applyContract(LinaSettings next) async {
+    final before = _settings;
+    setState(() {
+      _settings = next;
+      _error = null;
+    });
+    try {
+      await _saveSettings(next);
+      final local = await _store!.load();
+      final mirrored = local.copyWith(
+        enabled: next.reminderCallEnabled,
+        leadTime: Duration(minutes: next.reminderAdvanceMinutes),
+      );
+      await _store!.save(mirrored);
+      if (mounted) setState(() => _s = mirrored);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _settings = before;
+        _error = '这次没存上，再试一次';
+      });
+    }
+  }
+
+  /// 免打扰时段只存本机。先更新界面，再保存；保存失败回滚并提示。
   Future<void> _apply(ReminderSettings next) async {
     final before = _s;
     setState(() {
@@ -100,7 +215,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
   /// 打开提醒时才请求权限，不在启动时打扰用户。没授权也照样保存设置，
   /// 只是在页面上提示去系统设置里开启。
   Future<void> _onSwitch(bool v) async {
-    await _apply(_s.copyWith(enabled: v));
+    await _applyContract(_withReminder(_settings, enabled: v));
     final ask = widget.requestPermission;
     if (!v || ask == null) return;
     bool ok;
@@ -180,7 +295,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
     if (_permitted == false) _permissionBanner(),
     _card([
       _switchRow(),
-      if (_s.enabled) ...[
+      if (_settings.reminderCallEnabled) ...[
         const Divider(height: 1, color: _line),
         _leadRow(),
         const Divider(height: 1, color: _line),
@@ -190,7 +305,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
     Padding(
       padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
       child: Text(
-        _s.enabled
+        _settings.reminderCallEnabled
             ? '到点前 Lina 会给你打个电话提醒训练。只提醒设置了具体时间的训练，已经练过的当天不再打，'
                   '没接到不会重拨。'
             : '提醒已关闭，不会再给你打提醒电话。',
@@ -235,7 +350,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
         ),
         Switch(
           key: const ValueKey('reminder-switch'),
-          value: _s.enabled,
+          value: _settings.reminderCallEnabled,
           onChanged: _onSwitch,
           activeThumbColor: Colors.white,
           activeTrackColor: const Color(0xFF34C759),
@@ -259,9 +374,9 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
               ChoiceChip(
                 key: ValueKey('lead-$m'),
                 label: Text('$m 分钟'),
-                selected: _s.leadTime.inMinutes == m,
+                selected: _settings.reminderAdvanceMinutes == m,
                 onSelected: (_) =>
-                    _apply(_s.copyWith(leadTime: Duration(minutes: m))),
+                    _applyContract(_withReminder(_settings, minutes: m)),
               ),
           ],
         ),

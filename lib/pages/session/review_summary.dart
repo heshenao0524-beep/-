@@ -1,11 +1,11 @@
 import '../../coach/session_plan.dart';
 
-/// 这一组做得很好：做满目标次数，有问题的次数不超过一成，没被强制复盘、没中途放弃。
+/// 这一组做得很好：做满目标次数，有问题的次数不超过一成，没被强制暂停、没中途放弃。
 ///
 /// 做得好就不打断他：留在训练画面休息，教练夸一句；
 /// 问题多才进复盘页，坐下来看哪里要改。
 bool isCleanSet(SetResult r) {
-  if (!r.completed || r.stoppedEarly || r.forcedReview || r.reps <= 0) {
+  if (!r.completed || r.stoppedEarly || r.forcedPause || r.reps <= 0) {
     return false;
   }
   return r.repsWithErrors * 10 <= r.reps;

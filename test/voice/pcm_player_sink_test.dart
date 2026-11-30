@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 class FakeEngine implements PcmEngine {
   final log = <String>[];
+  final fadeBytes = <List<int>>[];
   Completer<void>? gate;
 
   @override
@@ -18,10 +19,18 @@ class FakeEngine implements PcmEngine {
     final g = gate;
     if (g != null) await g.future;
     log.add('feed:${pcm16.length}');
+    final data = ByteData.sublistView(pcm16);
+    fadeBytes.add([
+      for (var i = 0; i + 1 < pcm16.length; i += 2)
+        data.getInt16(i, Endian.little),
+    ]);
   }
 
   @override
   Future<void> reset() async => log.add('reset');
+
+  @override
+  Future<void> clear() async => log.add('clear');
 
   @override
   Future<void> release() async => log.add('release');
@@ -55,32 +64,40 @@ void main() {
     sink.write(bytes(4)); // 卡在 feed 里
     sink.write(bytes(8)); // 排队中
     await settle();
-    await sink.flush();
+    // flush 排在送入队列后面，先放行卡住的 feed 才能等到 flush。
+    final flushing = sink.flush();
     engine.gate!.complete();
+    await flushing;
     await settle();
     expect(engine.log, isNot(contains('feed:8')));
-    expect(engine.log, contains('reset'));
+    expect(engine.log, contains('clear'));
   });
 
-  test(
-    'audio written after flush plays and re-initialises the engine',
-    () async {
-      final engine = FakeEngine();
-      final sink = PcmPlayerSink(engine: engine);
-      sink.write(bytes(4));
-      await settle();
-      await sink.flush();
-      sink.write(bytes(6));
-      await settle();
-      expect(engine.log, [
-        'setup:24000:1',
-        'feed:4',
-        'reset',
-        'setup:24000:1',
-        'feed:6',
-      ]);
-    },
-  );
+  test('flush clears the buffer and the next write plays without setup again',
+      () async {
+    final engine = FakeEngine();
+    final sink = PcmPlayerSink(engine: engine);
+    sink.write(bytes(4));
+    await settle();
+    await sink.flush();
+    sink.write(bytes(6));
+    await settle();
+    // 清空后引擎还在：不用重新 setup。bytes(4) 全是 0，没有淡出过渡。
+    expect(engine.log, ['setup:24000:1', 'feed:4', 'clear', 'feed:6']);
+  });
+
+  test('flush fades the last sample to silence over 20 ms', () async {
+    final engine = FakeEngine();
+    final sink = PcmPlayerSink(engine: engine);
+    final loud = ByteData(4)..setInt16(2, -8000, Endian.little);
+    sink.write(loud.buffer.asUint8List());
+    await settle();
+    await sink.flush();
+    final fade = engine.log.indexOf('feed:960'); // 20ms × 24kHz × 2 字节
+    expect(fade, greaterThan(engine.log.indexOf('clear')));
+    expect(engine.fadeBytes.last[0], -8000);
+    expect(engine.fadeBytes.last[479], 0);
+  });
 
   test('engine failure does not throw and next write retries setup', () async {
     final engine = _FailOnceEngine();

@@ -37,7 +37,14 @@ class YOLOViewController {
   double _iouThreshold = 0.7;
   int _numItemsThreshold = 30;
   bool _torchEnabled = false;
-  bool _showOverlays = true;
+  // 与原生端默认一致：骨骼线/预测overlay默认关闭（Guiding 禁骨骼线），
+  // 复盘页通过 setShowOverlays(true) 显式开启；init 时会把该状态同步到原生端。
+  bool _showOverlays = false;
+  // 训练录像状态缓存：start/stop 调用与原生 recordingStopped 事件共同维护，
+  // 保证同步 getter [isRecording] 在原生安全停止录像后也能及时归位。
+  bool _isRecording = false;
+  final StreamController<Map<String, dynamic>> _recordingStoppedController =
+      StreamController<Map<String, dynamic>>.broadcast();
   final StreamController<Map<String, dynamic>> _wristController =
       StreamController<Map<String, dynamic>>.broadcast();
 
@@ -58,6 +65,16 @@ class YOLOViewController {
 
   /// Whether native prediction overlays are shown, per the last [setShowOverlays] call.
   bool get showOverlays => _showOverlays;
+
+  /// 是否正在录制训练视频（仅视频、无音频；麦克风归语音 SDK，插件绝不占用）。
+  ///
+  /// 同步缓存值：由 [startRecording]/[stopRecording] 及原生 `recordingStopped` 事件维护。
+  bool get isRecording => _isRecording;
+
+  /// 录像被原生安全停止/异常中断时的事件流（切摄像头、暂停、出错等）。
+  /// 事件字段：`path`（已录文件路径，可能为空）、`reason`（如 `camera_switched`/`camera_paused`/`error`）。
+  Stream<Map<String, dynamic>> get recordingStoppedEvents =>
+      _recordingStoppedController.stream;
 
   /// Emits the native zoom factor whenever it changes (e.g. via pinch).
   Stream<double> get zoomEvents => _zoomController.stream;
@@ -270,6 +287,40 @@ class YOLOViewController {
 
   Future<Uint8List?> captureFrame() => _invoke<Uint8List>('captureFrame');
 
+  /// 开始录制训练视频到 [filePath]（mp4，仅视频、不录音频——麦克风被语音 SDK 占用）。
+  ///
+  /// 成功返回 `true`；已在录制中返回 `false`。失败以 [PlatformException] 抛出，
+  /// 错误码明确可判：`recording_not_supported`（设备不支持三路 use case，已自动降级回
+  /// 识别管线）、`camera_not_ready`、`recording_failed` 等——不会崩溃、不影响识别/计数。
+  /// 视图未挂载时抛 [StateError]。录制中切换摄像头/暂停会被原生安全停止并通过
+  /// [recordingStoppedEvents] 回报已录文件路径。
+  Future<bool> startRecording(String filePath) async {
+    final channel = _methodChannel;
+    if (channel == null) {
+      throw StateError('Recording requires an attached YOLOView');
+    }
+    if (_isRecording) return false;
+    final started = await channel.invokeMethod<bool>('startRecording', {
+      'filePath': filePath,
+    });
+    _isRecording = started == true;
+    return _isRecording;
+  }
+
+  /// 停止录制，返回实际落盘的文件路径；未在录制或收尾出错时返回 `null`。
+  Future<String?> stopRecording() async {
+    final channel = _methodChannel;
+    if (channel == null) {
+      _isRecording = false;
+      return null;
+    }
+    try {
+      return await channel.invokeMethod<String>('stopRecording');
+    } finally {
+      _isRecording = false;
+    }
+  }
+
   /// Routes a typed native event (`zoom`/`lens`/`focus`) to the matching stream.
   ///
   /// Called by `YOLOView` from its event-channel listener; safe to invoke from other native bridges that surface the
@@ -309,6 +360,19 @@ class YOLOViewController {
           _focusController.add(Offset(x, y));
         }
         break;
+      case 'recordingStopped':
+        // 原生安全停止录像（切摄像头/暂停/出错）：同步缓存并转发给业务层。
+        _isRecording = false;
+        if (!_recordingStoppedController.isClosed) {
+          _recordingStoppedController.add(
+            Map<String, dynamic>.fromEntries(
+              event.entries
+                  .where((entry) => entry.key is String)
+                  .map((entry) => MapEntry(entry.key as String, entry.value)),
+            ),
+          );
+        }
+        break;
     }
   }
 
@@ -318,5 +382,6 @@ class YOLOViewController {
     _lensController.close();
     _focusController.close();
     _wristController.close();
+    _recordingStoppedController.close();
   }
 }

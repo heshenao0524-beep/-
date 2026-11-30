@@ -118,7 +118,17 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
                                         details:[error localizedDescription]]);
                 return;
             }
-            
+
+            // 语音通话模式：录音端的系统回声消除才会生效。
+            if ([iosAudioCategory isEqualToString:@"playAndRecord"]) {
+                // 用独立的 error：setActive 成功不保证清空出参，共用会误判激活失败。
+                NSError *modeError = nil;
+                [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeVoiceChat error:&modeError];
+                if (modeError) {
+                    NSLog(@"Error setting AVAudioSession mode: %@", modeError);
+                }
+            }
+
             // Activate the audio session
             [[AVAudioSession sharedInstance] setActive:YES error:&error];
             if (error) {
@@ -254,6 +264,13 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
                 self.mFeedThreshold = [feedThreshold intValue];
             }
 
+            result(@YES);
+        }
+        else if([@"clear" isEqualToString:call.method])
+        {
+            @synchronized (self.mSamples) {
+                [self.mSamples setLength:0];
+            }
             result(@YES);
         }
         else if([@"release" isEqualToString:call.method])

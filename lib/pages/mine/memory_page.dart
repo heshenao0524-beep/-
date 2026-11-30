@@ -1,20 +1,37 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../api/v1/memory_v1_api.dart';
 import '../../app/app_session.dart';
 import '../../app/modal.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
+import '../../memory/prefs_key_value_store.dart';
+import '../../models/v1/lina_settings.dart';
 
 /// 记忆设置页：开关、说明、教练记住的内容（可单条删除、可全部清除）。
 ///
-/// 记忆默认开启。关闭后教练不再保存新内容，也不使用已有内容；已有内容不会被删除，
-/// 重新开启后继续可用。
+/// 开关即契约设置 `LinaSettings.memory_enabled`（PUT /api/v1/user/settings），
+/// 全 App 的记忆读写共用这一份。关闭后不记录新内容、不使用已有内容，也不与
+/// 后端同步；已有内容保留在本机，仍可查看和删除，重新开启后继续可用。
 class MemoryPage extends StatefulWidget {
-  const MemoryPage({super.key, this.service});
+  const MemoryPage({
+    super.key,
+    this.service,
+    this.settingsLoader,
+    this.settingsSaver,
+  });
 
   /// 测试或预览时注入；默认取当前登录用户的记忆。
   final MemoryService? service;
+
+  /// 契约设置读取；默认走 [MemoryProvider.loadSettings]（带缓存）。
+  final Future<LinaSettings> Function()? settingsLoader;
+
+  /// 设置保存；默认走 [MemoryProvider.saveSettings]（本机优先）。
+  final Future<void> Function(LinaSettings)? settingsSaver;
 
   @override
   State<MemoryPage> createState() => _MemoryPageState();
@@ -22,6 +39,7 @@ class MemoryPage extends StatefulWidget {
 
 class _MemoryPageState extends State<MemoryPage> {
   MemoryService? _service;
+  LinaSettings _settings = const LinaSettings();
   bool _loading = true;
   bool _enabled = true;
   bool _busy = false;
@@ -55,11 +73,14 @@ class _MemoryPageState extends State<MemoryPage> {
 
   Future<void> _reload() async {
     try {
-      final enabled = await _svc.isEnabled();
+      var settings =
+          await (widget.settingsLoader ?? MemoryProvider.loadSettings)();
+      settings = await _migrateLocalSwitch(settings);
       final entries = await _svc.entries();
       if (!mounted) return;
       setState(() {
-        _enabled = enabled;
+        _settings = settings;
+        _enabled = settings.memoryEnabled;
         _entries = entries;
         _loading = false;
         _error = null;
@@ -75,14 +96,61 @@ class _MemoryPageState extends State<MemoryPage> {
     }
   }
 
+  /// 一次性迁移：用户以前在本机关过记忆开关的，把该选择带到契约设置，
+  /// 避免两套开关不一致。迁移后以契约设置为准。
+  Future<LinaSettings> _migrateLocalSwitch(LinaSettings settings) async {
+    if (!settings.memoryEnabled) return settings;
+    try {
+      final local = await _svc.raw();
+      if (local.enabled) return settings;
+      if (!mounted) return settings;
+      var id = '';
+      try {
+        id = AppSessionScope.of(context).id;
+      } catch (_) {}
+      final kv = PrefsKeyValueStore();
+      final flagKey = 'lina_memory_contract_v1_$id';
+      if (await kv.read(flagKey) != null) return settings;
+      final next = _withMemory(settings, false);
+      await _saveSettings(next);
+      await kv.write(flagKey, '1');
+      return next;
+    } catch (_) {
+      // 迁移失败不阻断页面，下次进入再试。
+      return settings;
+    }
+  }
+
+  static LinaSettings _withMemory(LinaSettings s, bool enabled) => LinaSettings(
+    memoryEnabled: enabled,
+    videoConsent: s.videoConsent,
+    reminderCallEnabled: s.reminderCallEnabled,
+    reminderAdvanceMinutes: s.reminderAdvanceMinutes,
+  );
+
+  Future<void> _saveSettings(LinaSettings next) async {
+    final saver = widget.settingsSaver;
+    if (saver != null) {
+      await saver(next);
+      return;
+    }
+    await MemoryProvider.saveSettings(next);
+  }
+
   Future<void> _toggle(bool value) async {
     if (_busy) return;
     setState(() {
       _busy = true;
       _enabled = value; // 先反馈，失败再回滚
     });
+    final next = _withMemory(_settings, value);
     try {
-      await _svc.setEnabled(value);
+      await _saveSettings(next);
+      // 本地旧开关同步成同一值，保持本地优先的读取路径与契约一致。
+      try {
+        await _svc.setEnabled(value);
+      } catch (_) {}
+      if (mounted) setState(() => _settings = next);
     } catch (_) {
       if (mounted) {
         setState(() => _enabled = !value);
@@ -96,10 +164,29 @@ class _MemoryPageState extends State<MemoryPage> {
   Future<void> _remove(MemoryEntry e) async {
     try {
       await _svc.removeEntry(e);
+      // 记忆开启时顺带删掉后端对应条目；关闭时不与后端交互。
+      if (_enabled) unawaited(_removeRemote(e.text));
       await _reload();
     } catch (_) {
       if (mounted) Modal.of(context).msg('这次没删掉，再试一次');
     }
+  }
+
+  /// 删除后端对应条目。记忆条目字段尚未完全契约化，按内容匹配找 id；
+  /// 后端未上线或网络异常时静默跳过，不影响本地删除。
+  Future<void> _removeRemote(String text) async {
+    try {
+      final items = await MemoryV1Api.instance.getMemory();
+      for (final item in items) {
+        final content = (item['text'] ?? item['content'] ?? item['note'])
+            ?.toString();
+        final id = (item['id'] ?? item['item_id'] ?? item['itemId'])
+            ?.toString();
+        if (content == text && id != null && id.isNotEmpty) {
+          await MemoryV1Api.instance.deleteItem(id);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> _clearAll() async {

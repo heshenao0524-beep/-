@@ -1,5 +1,6 @@
 // Serializes typed evaluator state for the app, worker and replay consumers.
 import '../evaluator/config.dart';
+import '../evaluator/error_severity.dart';
 import '../evaluator/models.dart';
 import '../evaluator/typed_evaluator.dart';
 import '../numeric/scalars.dart';
@@ -294,6 +295,8 @@ class TypedFitnessSession {
         if (entry.key == 'shoulder_shrug') _lastShrugFeedbackRep = repId as int?;
         errors.add({
           'code': entry.key,
+          // 错误分级：按规则语义查表，未知错误码默认 medium（向后兼容）。
+          'severity': severityForErrorCode(entry.key, metric: rule['metric'] as String?).name,
           'side': check['direction'],
           'phase': check['evidence_phase'] ?? row.phase,
           'message': message,
@@ -312,6 +315,7 @@ class TypedFitnessSession {
           final rid = _ev.repId + 1;
           errors.add({
             'code': 'elbow_flexion_compensation',
+            'severity': severityForErrorCode('elbow_flexion_compensation').name,
             'side': null,
             'phase': row.phase,
             'message': message,
@@ -327,6 +331,7 @@ class TypedFitnessSession {
     if (st?['setup_prompt_once'] == true) {
       errors.add({
         'code': 'setup',
+        'severity': severityForErrorCode('setup').name,
         'message': st?['message'] ?? '请先坐正后再开始',
         'eventId': 'setup',
         'side': null,

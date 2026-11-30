@@ -8,6 +8,7 @@ import 'dart:math' as math;
 
 import '../numeric/scalars.dart';
 import 'config.dart';
+import 'error_severity.dart';
 import 'geometry.dart';
 import 'metric_rule.dart';
 import 'metrics.dart';
@@ -349,6 +350,17 @@ class TypedPecFlyEvaluator {
       }
     }
     final target = targetMap == null ? null : _keypoints(targetMap);
+
+    // 记录本帧主关键点平均置信度（visible 即模型置信度），供有效重复的置信度闸门使用。
+    // 目标缺失时保持 null；计次侧对无数据的重复不做抑制，避免凭空判定。
+    if (target != null) {
+      final finite = [
+        for (final i in cfg.indices)
+          if (target.visible[i].isFinite) target.visible[i],
+      ];
+      row.meanKeypointConfidence =
+          finite.isEmpty ? null : finite.reduce((a, b) => a + b) / finite.length;
+    }
 
     openCandidate = null;
     if (cfg.needsOpenReference) {
@@ -2821,6 +2833,24 @@ class TypedPecFlyEvaluator {
     );
   }
 
+  /// 重复区间 [start]..[end] 内逐帧主关键点平均置信度的均值；区间内没有任何
+  /// 置信度观测时返回 null（调用方不得据此抑制计次）。
+  double? _repMeanKeypointConfidence(Endpoint start, Endpoint end) {
+    var sum = 0.0;
+    var n = 0;
+    for (final r in history.items) {
+      if (r.timestampSec < start.timestampSec || r.timestampSec > end.timestampSec) {
+        continue;
+      }
+      final c = r.meanKeypointConfidence;
+      if (c != null) {
+        sum += c;
+        n += 1;
+      }
+    }
+    return n == 0 ? null : sum / n;
+  }
+
   RepEvent _emit(Endpoint closed, String status, {bool preview = false}) {
     final start = this.start ?? opened!;
     final end = (cfg.repCycle == 'open_close_open' && opened != null) ? opened! : closed;
@@ -2828,8 +2858,8 @@ class TypedPecFlyEvaluator {
     final coverage = (end.good - start.good + (start.sampleValid ? 1 : 0)) / total;
     if (!preview) {
       repId += 1;
-      completedReps +=
-          const {'complete_reversal_confirmed', 'complete_settled_return'}.contains(status) ? 1 : 0;
+      // 有效重复计次移到规则判定之后：完整相位确认逻辑不变，另叠加
+      // confidence_min / severe_error_no_count 两个可配置闸门（见下方）。
     }
     final metrics = <String, Object?>{
       'q_open': opened?.q,
@@ -3007,6 +3037,36 @@ class TypedPecFlyEvaluator {
         };
       }
     }
+
+    // 有效重复计次：完整相位（下降→底部→上升）的确认状态仍是计次前提，
+    // 在此基础上叠加两个可配置闸门（rules.rep_counting）：
+    //   1) severe_error_no_count：本次重复含 high 级错误（严重代偿）则不计次；
+    //   2) confidence_min：重复区间内主关键点平均置信度低于阈值则不计次。
+    // 无置信度数据时不做抑制（不造数）；被抑制的原因随事件输出，供复盘展示。
+    final completes =
+        const {'complete_reversal_confirmed', 'complete_settled_return'}.contains(status);
+    String? suppressedReason;
+    double? repMeanConfidence;
+    if (!preview && completes) {
+      repMeanConfidence = _repMeanKeypointConfidence(start, end);
+      if (cfg.severeErrorNoCount &&
+          checks.entries.any(
+            (e) =>
+                e.value['result'] == 'FAIL' &&
+                severityForErrorCode(
+                  e.key,
+                  metric: cfg.ruleFor(e.key)['metric'] as String?,
+                ) ==
+                ErrorSeverity.high,
+          )) {
+        suppressedReason = 'severe_error';
+      } else if (repMeanConfidence != null && repMeanConfidence < cfg.confidenceMin) {
+        suppressedReason = 'low_confidence';
+      }
+      if (suppressedReason == null) completedReps += 1;
+    }
+    metrics['rep_mean_keypoint_confidence'] = repMeanConfidence;
+    metrics['rep_count_suppressed_reason'] = suppressedReason;
 
     final result = RepEvent(
       repId: repId + (preview ? 1 : 0),
@@ -3315,7 +3375,9 @@ class TypedPecFlyEvaluator {
       for (final row in history.reversed) {
         if (row.timestampSec < baseline.timestampSec) break;
         if (!row.valid || time - row.timestampSec < radius ||
-            shift(side, row, baseline).norm / armLength > minimum / 4) continue;
+            shift(side, row, baseline).norm / armLength > minimum / 4) {
+          continue;
+        }
         final endpoint = _endpoint('open', row, true);
         if (endpoint.observed) {
           start = endpoint;

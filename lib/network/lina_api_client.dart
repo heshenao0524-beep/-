@@ -49,10 +49,12 @@ class LiNaApiClient {
   /// 客户端只负责通知，清会话和跳登录页由 UI 层处理。
   void Function()? onSessionExpired;
 
+  // 这些文案会直接弹给用户看，不写状态码和“系统资源”这类技术词；
+  // 状态码记在异常的 code 和日志里。
   static const _errorCode = {
-    401: '认证失败，无法访问系统资源',
+    401: '登录状态失效，请重新登录',
     403: '当前操作没有权限',
-    404: '访问资源不存在',
+    404: '内容不存在或已被删除',
   };
 
   static const _defaultErrorMessage = '系统未知错误，请反馈给管理员';
@@ -294,7 +296,10 @@ class LiNaApiClient {
       throw const LiNaSessionExpiredException();
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw LiNaRequestException('系统接口${response.statusCode}异常');
+      throw LiNaRequestException(
+        _httpMessage(response.statusCode),
+        code: response.statusCode,
+      );
     }
 
     final decoded = body.isEmpty ? <String, dynamic>{} : jsonDecode(body);
@@ -317,6 +322,13 @@ class LiNaApiClient {
     }
 
     return decoded;
+  }
+
+  /// HTTP 状态码 → 给用户看的一句话。404 多半是后端这个接口还没上线。
+  static String _httpMessage(int status) {
+    if (status == HttpStatus.notFound) return '这个功能服务器还没准备好，稍后再试';
+    if (status >= 500) return '服务器出了点问题，稍后再试';
+    return '服务暂时不可用，稍后再试';
   }
 
   /// 清掉内存里的 token，并通知 UI 层回登录页。
@@ -437,10 +449,10 @@ class LiNaApiClient {
       return error;
     }
     if (error is TimeoutException) {
-      return const LiNaRequestException('请求超时');
+      return const LiNaRequestException('网络有点慢，请稍后再试');
     }
     if (error is SocketException) {
-      return const LiNaRequestException('服务器异常');
+      return const LiNaRequestException('连不上服务器，请检查网络');
     }
     if (error is HttpException) {
       return LiNaRequestException(error.message);

@@ -1,21 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../api/business/workout_session_report_api.dart';
-import '../../app/modal.dart';
-import '../../models/workout_session_report.dart';
+import '../../api/v1/report_v1_api.dart';
+import '../../coach/local_report_store.dart';
+import '../../models/v1/training_report.dart';
 import '../../utils/ui.dart';
+import '../session/video_review_page.dart';
 
-/// 训练档案：按时间段分页查看每一次训练的报告。
+/// 训练档案：查看每一次训练的报告。
 ///
-/// 对接后台 `AppWorkoutSessionReportController`：
-/// `GET /app/business/report/mine`，参数 `pageNum`、`pageSize`、`beginDate`、`endDate`。
-/// 列表按训练日期倒序，一条记录 = 一次训练里的一个动作。
+/// 对接契约接口 `GET /api/v1/reports`（列表）与 `GET /api/v1/reports/{id}`
+/// （详情），一条记录 = 一次训练。时间段筛选在本机完成，列表按训练日期倒序。
+/// 接口拿不到时用本机的训练记录（训练结束时落的那一份），两边按 id 去重。
 class TrainingRecordsPage extends StatefulWidget {
   const TrainingRecordsPage({super.key, this.api, this.now});
 
-  /// 训练档案接口，默认走 [WorkoutSessionReportApi.instance]。
-  final WorkoutSessionReportApi? api;
+  /// 报告接口，默认走 [ReportV1Api.instance]，测试可注入。
+  final ReportV1Api? api;
 
   /// 测试 / 预览时可固定“今天”，用于计算近 7 / 30 天。
   final DateTime? now;
@@ -26,31 +27,19 @@ class TrainingRecordsPage extends StatefulWidget {
 
 class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   static const _gutter = 22.0;
-  static const _pageSize = 200;
   static const _weekdayShort = ['一', '二', '三', '四', '五', '六', '日'];
 
   /// 时间段只提供「近 7 天 / 近 30 天」两个选项。
   static const _quickRangeOptions = [_QuickRange.last7, _QuickRange.last30];
 
-  final _scrollController = ScrollController();
-
-  List<WorkoutSessionReport> _items = const [];
-  int _total = 0;
-  int _pageNum = 1;
-  bool _hasMore = true;
-
-  bool _loadingFirst = true;
-  bool _loadingMore = false;
-  bool _loadMoreFailed = false;
+  List<TrainingReport> _items = const [];
+  bool _loading = true;
   String? _error;
 
-  DateTime? _beginDate;
-  DateTime? _endDate;
-  _QuickRange? _quickRange = _QuickRange.all;
+  _QuickRange _quickRange = _QuickRange.all;
   DateTime? _selectedDate;
 
-  WorkoutSessionReportApi get _api =>
-      widget.api ?? WorkoutSessionReportApi.instance;
+  ReportV1Api get _api => widget.api ?? ReportV1Api.instance;
 
   DateTime get _today {
     final value = widget.now ?? DateTime.now();
@@ -60,196 +49,150 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onScroll);
-    _loadFirstPage();
-  }
-
-  @override
-  void dispose() {
-    _scrollController.dispose();
-    super.dispose();
+    _load();
   }
 
   // ======================= 数据 =======================
 
-  Future<void> _loadFirstPage() async {
-    setState(() {
-      _loadingFirst = true;
-      _loadMoreFailed = false;
-    });
+  Future<void> _load() async {
+    setState(() => _loading = true);
+    final local = await LocalReportStore.instance.list();
+    List<TrainingReport> reports;
+    String? failure;
     try {
-      final page = await _api.listMine(
-        beginDate: _beginDate,
-        endDate: _endDate,
-        pageNum: 1,
-        pageSize: _pageSize,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _items = page.rows;
-        _total = page.total;
-        _pageNum = 1;
-        _hasMore = _items.length < _total;
-        _loadingFirst = false;
-        _error = null;
-      });
+      final remote = await _api.list();
+      // 服务端有的记录不重复：本机也存了同 id 的那一份时只算一次。
+      final ids = {for (final r in remote) r.id};
+      reports = [...remote, ...local.where((r) => !ids.contains(r.id))];
     } catch (error, stackTrace) {
-      logUiError('加载训练档案失败', error, stackTrace);
-      if (!mounted) {
-        return;
-      }
-      final hasItems = _items.isNotEmpty;
-      setState(() {
-        _loadingFirst = false;
-        _error = error.toString();
-      });
-      if (hasItems) {
-        Modal.of(context).msgError('刷新失败：$error');
-      }
+      // 报告接口没上线 / 断网：先看本机的训练记录，一条都没有才提示。
+      logUiError('加载训练记录失败', error, stackTrace);
+      reports = local;
+      failure = local.isEmpty ? '训练记录暂时拿不到，稍后再试' : null;
     }
-  }
-
-  Future<void> _loadMore() async {
-    if (_loadingMore || _loadingFirst || !_hasMore) {
+    if (!mounted) {
       return;
     }
-    setState(() {
-      _loadingMore = true;
-      _loadMoreFailed = false;
+    // 日期解析失败的记录排在最后，保证列表整体仍按日期倒序。
+    final sorted = [...reports]..sort((a, b) {
+      final da = _reportDate(a);
+      final db = _reportDate(b);
+      if (da == null && db == null) return 0;
+      if (da == null) return 1;
+      if (db == null) return -1;
+      return db.compareTo(da);
     });
-    try {
-      final nextPage = _pageNum + 1;
-      final page = await _api.listMine(
-        beginDate: _beginDate,
-        endDate: _endDate,
-        pageNum: nextPage,
-        pageSize: _pageSize,
-      );
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _items = [..._items, ...page.rows];
-        _total = page.total;
-        _pageNum = nextPage;
-        _hasMore = _items.length < _total;
-        _loadingMore = false;
-      });
-    } catch (error, stackTrace) {
-      logUiError('加载更多训练档案失败', error, stackTrace);
-      if (!mounted) {
-        return;
-      }
-      setState(() {
-        _loadingMore = false;
-        _loadMoreFailed = true;
-      });
-    }
+    setState(() {
+      _items = sorted;
+      _loading = false;
+      _error = failure;
+    });
   }
 
-  void _onScroll() {
-    if (!_scrollController.hasClients) {
-      return;
+  /// 报告日期：契约里是字符串且格式未定，尽力解析成“天”。
+  DateTime? _reportDate(TrainingReport report) {
+    final text = report.date.trim();
+    if (text.isEmpty) {
+      return null;
     }
-    final position = _scrollController.position;
-    if (position.pixels >= position.maxScrollExtent - 240) {
-      _loadMore();
+    final parsed =
+        DateTime.tryParse(text) ?? DateTime.tryParse(text.replaceAll('/', '-'));
+    if (parsed == null) {
+      return null;
     }
-  }
-
-  /// 切换时间段：清空旧数据后从第一页重新拉取。
-  void _applyRange(DateTime? begin, DateTime? end, _QuickRange? quick) {
-    setState(() {
-      _beginDate = begin;
-      _endDate = end;
-      _quickRange = quick;
-      _selectedDate = null;
-      _items = const [];
-      _total = 0;
-      _hasMore = true;
-      _error = null;
-    });
-    _loadFirstPage();
+    return DateTime(parsed.year, parsed.month, parsed.day);
   }
 
   void _selectQuickRange(_QuickRange range) {
-    if (range.days == 0) {
-      _applyRange(null, null, range);
-      return;
-    }
-    final today = _today;
-    _applyRange(today.subtract(Duration(days: range.days)), today, range);
+    setState(() {
+      _quickRange = range;
+      _selectedDate = null;
+    });
   }
 
-  void _resetRange() => _applyRange(null, null, _QuickRange.all);
+  void _resetRange() => _selectQuickRange(_QuickRange.all);
 
-  bool get _hasFilter =>
-      _quickRange != _QuickRange.all || _beginDate != null || _endDate != null;
+  bool get _hasFilter => _quickRange != _QuickRange.all;
 
   String get _rangeLabel {
-    final begin = _beginDate;
-    final end = _endDate;
-    if (begin == null && end == null) {
+    if (_quickRange == _QuickRange.all) {
       return '全部时间';
     }
-    if (begin != null && end != null) {
-      return '${_formatDate(begin)} ~ ${_formatDate(end)}';
+    final begin = _today.subtract(Duration(days: _quickRange.days));
+    return '${_formatDate(begin)} ~ ${_formatDate(_today)}';
+  }
+
+  /// 时间段筛选后的记录（本机过滤，不再请求分页接口）。
+  List<TrainingReport> get _filteredItems {
+    if (_quickRange == _QuickRange.all) {
+      return _items;
     }
-    if (begin != null) {
-      return '${_formatDate(begin)} 起';
+    final begin = _today.subtract(Duration(days: _quickRange.days));
+    return _items.where((report) {
+      final date = _reportDate(report);
+      return date != null &&
+          !date.isBefore(begin) &&
+          !date.isAfter(_today);
+    }).toList();
+  }
+
+  /// 日历选中某天后，列表只显示当天的报告；未选中时显示全部。
+  List<TrainingReport> get _visibleItems {
+    final selected = _selectedDate;
+    final items = _filteredItems;
+    if (selected == null) {
+      return items;
     }
-    return '截至 ${_formatDate(end!)}';
+    return items.where((report) {
+      final date = _reportDate(report);
+      return date != null && _isSameDate(date, selected);
+    }).toList();
+  }
+
+  void _toggleSelectedDate(DateTime date) {
+    setState(() {
+      if (_selectedDate != null && _isSameDate(_selectedDate!, date)) {
+        _selectedDate = null;
+      } else {
+        _selectedDate = DateTime(date.year, date.month, date.day);
+      }
+    });
+  }
+
+  void _clearSelectedDate() {
+    setState(() => _selectedDate = null);
   }
 
   // ======================= 概览数据 =======================
 
-  List<WorkoutSessionReport> get _monthReports {
+  List<TrainingReport> get _monthReports {
     final year = _today.year;
     final month = _today.month;
     return _items.where((report) {
-      final date = report.sessionDate;
+      final date = _reportDate(report);
       return date != null && date.year == year && date.month == month;
     }).toList();
   }
 
   Set<DateTime> get _monthTrainedDates {
     return _monthReports
-        .map((report) => report.sessionDate)
+        .map(_reportDate)
         .whereType<DateTime>()
         .toSet();
   }
 
   int get _monthlySessions => _monthTrainedDates.length;
 
-  int get _monthlyMinutes {
-    final seconds = _monthReports.fold<int>(
-      0,
-      (sum, report) => sum + (report.durationSeconds ?? 0),
-    );
-    return (seconds / 60).round();
-  }
+  int get _monthlySets =>
+      _monthReports.fold<int>(0, (sum, report) => sum + report.totalSets);
 
-  double? get _averageQuality {
-    final scores = <double>[];
-    for (final report in _monthReports) {
-      if (report.formScore != null) {
-        scores.add(report.formScore!);
-      }
-    }
-    if (scores.isEmpty) {
-      return null;
-    }
-    return scores.reduce((a, b) => a + b) / scores.length;
-  }
+  int get _monthlyReps =>
+      _monthReports.fold<int>(0, (sum, report) => sum + report.totalReps);
 
   /// 连续训练天数：从今天（或昨天）往前数。
   int get _streakDays {
-    final dates = _items
-        .map((report) => report.sessionDate)
-        .whereType<DateTime>()
-        .toSet();
+    final dates =
+        _items.map(_reportDate).whereType<DateTime>().toSet();
     if (dates.isEmpty) {
       return 0;
     }
@@ -268,82 +211,18 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     return count;
   }
 
-  /// 本周（周一到周日）每天的训练消耗千卡。
-  List<double> get _weekCalorieValues {
-    final start = _today.subtract(Duration(days: _today.weekday - 1));
-    final values = List<double>.filled(7, 0);
-    for (final report in _items) {
-      final date = report.sessionDate;
-      if (date == null) {
-        continue;
-      }
-      final diff = date.difference(start).inDays;
-      if (diff >= 0 && diff < 7) {
-        values[diff] += report.calories ?? 0;
-      }
-    }
-    return values;
-  }
+  // ======================= 详情 =======================
 
-  double get _weekCaloriesTotal =>
-      _weekCalorieValues.fold<double>(0, (sum, value) => sum + value);
-
-  double get _previousWeekCalories {
-    final start = _today.subtract(Duration(days: _today.weekday - 1 + 7));
-    var total = 0.0;
-    for (final report in _items) {
-      final date = report.sessionDate;
-      if (date == null) {
-        continue;
-      }
-      final diff = date.difference(start).inDays;
-      if (diff >= 0 && diff < 7) {
-        total += report.calories ?? 0;
-      }
-    }
-    return total;
-  }
-
-  String get _weekCompareLabel {
-    final current = _weekCaloriesTotal;
-    final previous = _previousWeekCalories;
-    if (previous <= 0) {
-      return current > 0 ? '本周开始记录' : '暂无消耗数据';
-    }
-    final delta = ((current - previous) / previous * 100).round();
-    if (delta == 0) {
-      return '与上周持平';
-    }
-    return delta > 0 ? '比上周多 $delta%' : '比上周少 ${delta.abs()}%';
-  }
-
-  /// 日历选中某天后，列表只显示当天的报告；未选中时显示全部。
-  List<WorkoutSessionReport> get _visibleItems {
-    final selected = _selectedDate;
-    if (selected == null) {
-      return _items;
-    }
-    return _items
-        .where(
-          (report) =>
-              report.sessionDate != null &&
-              _isSameDate(report.sessionDate!, selected),
-        )
-        .toList();
-  }
-
-  void _toggleSelectedDate(DateTime date) {
-    setState(() {
-      if (_selectedDate != null && _isSameDate(_selectedDate!, date)) {
-        _selectedDate = null;
-      } else {
-        _selectedDate = DateTime(date.year, date.month, date.day);
-      }
-    });
-  }
-
-  void _clearSelectedDate() {
-    setState(() => _selectedDate = null);
+  Future<void> _openDetail(TrainingReport report) async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _ReportDetailSheet(
+        report: report,
+        loader: report.id.isEmpty ? null : _api.detail,
+      ),
+    );
   }
 
   // ======================= UI =======================
@@ -355,8 +234,6 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
         _buildFilterCard(),
         const SizedBox(height: 14),
         _buildMonthSummaryCard(),
-        const SizedBox(height: 14),
-        _buildWeeklyBarsCard(),
         const SizedBox(height: 14),
         _buildMonthCalendarCard(),
       ],
@@ -378,10 +255,6 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   );
 
   Widget _buildMonthSummaryCard() {
-    final average = _averageQuality;
-    final quality = average == null
-        ? '平均动作质量 —'
-        : '平均动作质量 ${average.toStringAsFixed(0)}%';
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 17, 18, 17),
       decoration: BoxDecoration(
@@ -425,7 +298,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
                   ),
                 ),
                 TextSpan(
-                  text: '  · 共 $_monthlyMinutes 分钟',
+                  text: '  · 共 $_monthlySets 组 / $_monthlyReps 次',
                   style: TextStyle(
                     color: Colors.white.withAlpha(210),
                     fontSize: 12.5,
@@ -444,7 +317,6 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
                 Icons.local_fire_department_rounded,
                 '连续 $_streakDays 天',
               ),
-              _summaryMeta(Icons.workspace_premium_outlined, quality),
             ],
           ),
         ],
@@ -467,117 +339,6 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildWeeklyBarsCard() {
-    final week = _weekCalorieValues;
-    final maxValue = week.reduce((a, b) => a > b ? a : b);
-    final peak = maxValue <= 0 ? 1.0 : maxValue;
-    final total = _weekCaloriesTotal;
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-      decoration: _cardDecoration,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Text(
-                '每日消耗',
-                style: TextStyle(
-                  color: _ink,
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const Spacer(),
-              const Text(
-                '本周训练消耗 ›',
-                style: TextStyle(color: _hint, fontSize: 10.5),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          Text.rich(
-            TextSpan(
-              children: [
-                TextSpan(
-                  text: _formatCalories(total),
-                  style: const TextStyle(
-                    color: _ink,
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800,
-                    height: 1.1,
-                  ),
-                ),
-                TextSpan(
-                  text: ' 千卡 · $_weekCompareLabel',
-                  style: const TextStyle(
-                    color: _hint,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 96,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                for (var i = 0; i < 7; i++)
-                  Expanded(
-                    child: Padding(
-                      padding: EdgeInsets.only(right: i == 6 ? 0 : 6),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          Text(
-                            week[i] > 0 ? week[i].round().toString() : '',
-                            style: const TextStyle(
-                              color: _hint,
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 260),
-                            height: week[i] <= 0
-                                ? 4.0
-                                : 6.0 + (week[i] / peak) * 46,
-                            decoration: BoxDecoration(
-                              color: i == _today.weekday - 1
-                                  ? _brandInk
-                                  : _brand.withAlpha(80),
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            _weekdayShort[i],
-                            style: TextStyle(
-                              color: i == _today.weekday - 1
-                                  ? _brandInk
-                                  : _hint,
-                              fontSize: 10,
-                              fontWeight: i == _today.weekday - 1
-                                  ? FontWeight.w800
-                                  : FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
     );
   }
 
@@ -669,10 +430,9 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
             ),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: _loadFirstPage,
+                onRefresh: _load,
                 color: _brandInk,
                 child: CustomScrollView(
-                  controller: _scrollController,
                   physics: const AlwaysScrollableScrollPhysics(),
                   slivers: [
                     SliverPadding(
@@ -696,7 +456,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   }
 
   Widget _buildFilterCard() {
-    final summary = _loadingFirst ? '正在加载…' : '共 $_total 条记录';
+    final summary = _loading ? '正在加载…' : '共 ${_filteredItems.length} 条记录';
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -764,7 +524,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   }
 
   List<Widget> _buildContentSlivers() {
-    if (_loadingFirst) {
+    if (_loading && _items.isEmpty) {
       return const [
         SliverFillRemaining(hasScrollBody: false, child: _LoadingView()),
       ];
@@ -773,11 +533,11 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
       return [
         SliverFillRemaining(
           hasScrollBody: false,
-          child: _ErrorView(message: _error!, onRetry: _loadFirstPage),
+          child: _ErrorView(message: _error!, onRetry: _load),
         ),
       ];
     }
-    if (_items.isEmpty) {
+    if (_filteredItems.isEmpty) {
       return const [
         SliverFillRemaining(hasScrollBody: false, child: _EmptyView()),
       ];
@@ -832,23 +592,19 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
         padding: const EdgeInsets.fromLTRB(_gutter, 12, _gutter, 0),
         sliver: SliverList.builder(
           itemCount: visible.length,
-          itemBuilder: (context, index) => _ReportCard(report: visible[index]),
+          itemBuilder: (context, index) {
+            final report = visible[index];
+            return _ReportCard(
+              report: report,
+              date: _reportDate(report),
+              onTap: () => _openDetail(report),
+            );
+          },
         ),
       ),
       SliverToBoxAdapter(
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(
-            _gutter,
-            4,
-            _gutter,
-            24 + MediaQuery.paddingOf(context).bottom,
-          ),
-          child: _ListFooter(
-            loading: _loadingMore,
-            failed: _loadMoreFailed,
-            hasMore: _hasMore,
-            onLoadMore: _loadMore,
-          ),
+        child: SizedBox(
+          height: 24 + MediaQuery.paddingOf(context).bottom,
         ),
       ),
     ];
@@ -1008,147 +764,124 @@ class _FilterChip extends StatelessWidget {
 // ────────────────────────────────────────────────────────────── 记录卡片
 
 class _ReportCard extends StatelessWidget {
-  const _ReportCard({required this.report});
+  const _ReportCard({
+    required this.report,
+    required this.date,
+    required this.onTap,
+  });
 
-  final WorkoutSessionReport report;
+  final TrainingReport report;
+  final DateTime? date;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final title = report.exerciseName ?? '训练记录';
-    final quality = _formatScore(report.formScore);
-    final mode = _modeStyle(report.recordMode);
-    final date = report.sessionDate;
-    final day = date == null ? '—' : date.day.toString().padLeft(2, '0');
-    final sets = report.totalSets;
-    final reps = report.targetReps;
-    final volume = sets == null
-        ? ''
-        : reps == null
-        ? '$sets 组'
-        : '$sets 组 × $reps 次';
-    final duration = _formatDuration(report.durationSeconds);
-    final calories = report.calories;
-    final calorieText = calories != null && calories > 0
-        ? '约 ${_formatCalories(calories)} 千卡'
-        : '';
-    final meta = [
-      if (volume.isNotEmpty) volume,
-      duration,
-      if (calorieText.isNotEmpty) calorieText,
-    ].where((part) => part != '—').join(' · ');
+    final actions = report.actions;
+    final title = actions.isEmpty
+        ? '训练记录'
+        : actions.length == 1
+        ? (actions.first.name.isEmpty ? '训练记录' : actions.first.name)
+        : '${actions.first.name.isEmpty ? '训练' : actions.first.name} 等 ${actions.length} 个动作';
+    final trained = date;
+    final day = trained == null ? '—' : trained.day.toString().padLeft(2, '0');
+    final meta = '${report.totalSets} 组 · ${report.totalReps} 次';
     final tags = <Widget>[
-      if (mode != null)
-        _Tag(label: mode.label, color: mode.color, background: mode.background),
-      if ((report.feeling ?? '').isNotEmpty)
-        _Tag(label: report.feeling!, color: _body, background: _field),
-      if ((report.errorCount ?? 0) > 0)
+      if (report.errorCount > 0)
         _Tag(
           label: '错误 ${report.errorCount} 次',
           color: _danger,
           background: _danger.withAlpha(20),
         ),
+      if (report.videoUrl != null)
+        const _Tag(label: '有复盘视频', color: _blue, background: _sky),
     ];
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(15),
         border: Border.all(color: _line),
       ),
-      child: Row(
-        children: [
-          SizedBox(
-            width: 38,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(15),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            child: Row(
               children: [
-                Text(
-                  day,
-                  style: const TextStyle(
-                    color: _ink,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    height: 1.1,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  _weekdayLabel(date),
-                  style: const TextStyle(color: _hint, fontSize: 9.5),
-                ),
-              ],
-            ),
-          ),
-          Container(
-            width: 1,
-            height: 38,
-            margin: const EdgeInsets.only(left: 2, right: 11),
-            color: _line,
-          ),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: _ink,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
-                  ),
-                ),
-                if (meta.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    meta,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: _hint, fontSize: 10.5),
-                  ),
-                ],
-                if (tags.isNotEmpty) ...[
-                  const SizedBox(height: 6),
-                  Wrap(spacing: 5, runSpacing: 5, children: tags),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Column(
-            mainAxisSize: MainAxisSize.min,
-            children: quality.isEmpty
-                ? const [
-                    Icon(
-                      Icons.check_circle_rounded,
-                      size: 20,
-                      color: _brandInk,
-                    ),
-                    SizedBox(height: 2),
-                    Text('已完成', style: TextStyle(color: _hint, fontSize: 9.5)),
-                  ]
-                : [
-                    Text(
-                      quality,
-                      style: const TextStyle(
-                        color: _brandInk,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
-                        height: 1.1,
+                SizedBox(
+                  width: 38,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        day,
+                        style: const TextStyle(
+                          color: _ink,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          height: 1.1,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 2),
-                    const Text(
-                      '动作质量',
-                      style: TextStyle(color: _hint, fontSize: 9.5),
-                    ),
+                      const SizedBox(height: 2),
+                      Text(
+                        _weekdayLabel(date),
+                        style: const TextStyle(color: _hint, fontSize: 9.5),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  width: 1,
+                  height: 38,
+                  margin: const EdgeInsets.only(left: 2, right: 11),
+                  color: _line,
+                ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _ink,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w800,
+                          height: 1.2,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(color: _hint, fontSize: 10.5),
+                      ),
+                      if (tags.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Wrap(spacing: 5, runSpacing: 5, children: tags),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                const Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.chevron_right, size: 18, color: _hint),
+                    SizedBox(height: 2),
+                    Text('详情', style: TextStyle(color: _hint, fontSize: 9.5)),
                   ],
+                ),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -1186,72 +919,263 @@ class _Tag extends StatelessWidget {
   }
 }
 
-({String label, Color color, Color background})? _modeStyle(String? mode) {
-  switch (mode) {
-    case 'ai_coaching':
-      return (label: 'AI 指导', color: _brandInk, background: _mint);
-    case 'manual':
-      return (label: '手动', color: _blue, background: _sky);
-    default:
-      return null;
-  }
+// ────────────────────────────────────────────────────────────── 详情弹层
+
+/// 报告详情：点开卡片后拉取 `GET /api/v1/reports/{id}`，展示动作汇总与视频。
+class _ReportDetailSheet extends StatefulWidget {
+  const _ReportDetailSheet({required this.report, this.loader});
+
+  /// 列表里的报告，详情加载失败时兜底展示。
+  final TrainingReport report;
+
+  /// 详情加载器；报告没有 id 时为 null，直接展示列表数据。
+  final Future<TrainingReport> Function(String id)? loader;
+
+  @override
+  State<_ReportDetailSheet> createState() => _ReportDetailSheetState();
 }
 
-// ────────────────────────────────────────────────────────────── 列表状态
+class _ReportDetailSheetState extends State<_ReportDetailSheet> {
+  TrainingReport? _detail;
+  bool _loading = false;
+  bool _failed = false;
 
-class _ListFooter extends StatelessWidget {
-  const _ListFooter({
-    required this.loading,
-    required this.failed,
-    required this.hasMore,
-    required this.onLoadMore,
-  });
+  TrainingReport get _report => _detail ?? widget.report;
 
-  final bool loading;
-  final bool failed;
-  final bool hasMore;
-  final VoidCallback onLoadMore;
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final loader = widget.loader;
+    if (loader == null) {
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _failed = false;
+    });
+    try {
+      final detail = await loader(widget.report.id);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _detail = detail;
+        _loading = false;
+      });
+    } catch (error, stackTrace) {
+      logUiError('加载训练报告详情失败', error, stackTrace);
+      if (!mounted) {
+        return;
+      }
+      setState(() {
+        _loading = false;
+        _failed = true;
+      });
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    if (loading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 12),
-        child: Center(
-          child: SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(strokeWidth: 2),
+    final report = _report;
+    final videoUrl = report.videoUrl;
+    return Container(
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.sizeOf(context).height * 0.78,
+      ),
+      padding: EdgeInsets.fromLTRB(
+        20,
+        16,
+        20,
+        16 + MediaQuery.paddingOf(context).bottom,
+      ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: _line,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
           ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  report.date.isEmpty ? '训练报告' : '${report.date} 训练报告',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _ink,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              if (_loading)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+            ],
+          ),
+          if (_failed) ...[
+            const SizedBox(height: 8),
+            const Text(
+              '详情加载失败，先展示列表里的汇总数据',
+              style: TextStyle(color: _hint, fontSize: 11),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              _detailStat('总组数', '${report.totalSets}'),
+              _detailStat('总次数', '${report.totalReps}'),
+              _detailStat('错误', '${report.errorCount}'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Flexible(
+            child: report.actions.isEmpty
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 18),
+                    child: Text(
+                      '这次训练没有动作明细',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: _hint, fontSize: 12),
+                    ),
+                  )
+                : ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: report.actions.length,
+                    separatorBuilder: (_, _) =>
+                        const Divider(height: 1, thickness: 1, color: _line),
+                    itemBuilder: (context, index) {
+                      final action = report.actions[index];
+                      return Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 11),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                action.name.isEmpty
+                                    ? (action.code.isEmpty
+                                          ? '动作 ${index + 1}'
+                                          : action.code)
+                                    : action.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _ink,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              '${action.sets} 组 · ${action.reps} 次',
+                              style: const TextStyle(
+                                color: _body,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (action.errors > 0) ...[
+                              const SizedBox(width: 8),
+                              _Tag(
+                                label: '错误 ${action.errors}',
+                                color: _danger,
+                                background: _danger.withAlpha(20),
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+          if (videoUrl != null) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 46,
+              child: OutlinedButton.icon(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    // 复盘回放：签名 URL 过期时页面内提供重试与网页兜底。
+                    builder: (_) => VideoReviewPage(
+                      videoUrl: videoUrl,
+                      title: '训练视频复盘',
+                    ),
+                  ),
+                ),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: _brandInk,
+                  side: const BorderSide(color: _line),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: const Icon(Icons.play_circle_outline_rounded, size: 18),
+                label: const Text(
+                  '查看训练视频',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _detailStat(String label, String value) {
+    return Expanded(
+      child: Container(
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        decoration: BoxDecoration(
+          color: _field,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: _line),
         ),
-      );
-    }
-    if (failed) {
-      return Center(
-        child: TextButton(
-          onPressed: onLoadMore,
-          style: TextButton.styleFrom(foregroundColor: _brandInk),
-          child: const Text('加载失败，点击重试'),
+        child: Column(
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                color: _ink,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                height: 1.1,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              label,
+              style: const TextStyle(color: _hint, fontSize: 10.5),
+            ),
+          ],
         ),
-      );
-    }
-    if (hasMore) {
-      return Center(
-        child: TextButton(
-          onPressed: onLoadMore,
-          style: TextButton.styleFrom(foregroundColor: _brandInk),
-          child: const Text('加载更多'),
-        ),
-      );
-    }
-    return const Padding(
-      padding: EdgeInsets.symmetric(vertical: 12),
-      child: Center(
-        child: Text('没有更多了', style: TextStyle(color: _hint, fontSize: 11.5)),
       ),
     );
   }
 }
+
+// ────────────────────────────────────────────────────────────── 列表状态
 
 class _LoadingView extends StatelessWidget {
   const _LoadingView();
@@ -1499,18 +1423,6 @@ bool _isSameDate(DateTime a, DateTime b) {
   return a.year == b.year && a.month == b.month && a.day == b.day;
 }
 
-String _formatCalories(double value) {
-  final rounded = value.round().toString();
-  final buffer = StringBuffer();
-  for (var i = 0; i < rounded.length; i++) {
-    if (i > 0 && (rounded.length - i) % 3 == 0) {
-      buffer.write(',');
-    }
-    buffer.write(rounded[i]);
-  }
-  return buffer.toString();
-}
-
 String _formatDate(DateTime? date) {
   if (date == null) {
     return '—';
@@ -1518,32 +1430,6 @@ String _formatDate(DateTime? date) {
   final month = date.month.toString().padLeft(2, '0');
   final day = date.day.toString().padLeft(2, '0');
   return '${date.year}-$month-$day';
-}
-
-String _formatScore(double? value) {
-  if (value == null) {
-    return '';
-  }
-  return value == value.roundToDouble()
-      ? value.toStringAsFixed(0)
-      : value.toStringAsFixed(1);
-}
-
-String _formatDuration(int? seconds) {
-  if (seconds == null || seconds <= 0) {
-    return '—';
-  }
-  if (seconds < 60) {
-    return '$seconds 秒';
-  }
-  final minutes = seconds ~/ 60;
-  final rest = seconds % 60;
-  if (minutes >= 60) {
-    final hours = minutes ~/ 60;
-    final remainMinutes = minutes % 60;
-    return remainMinutes == 0 ? '$hours 小时' : '$hours 小时 $remainMinutes 分';
-  }
-  return rest == 0 ? '$minutes 分' : '$minutes 分 $rest 秒';
 }
 
 // ────────────────────────────────────────────────────────────────── 色板

@@ -7,22 +7,30 @@ class LeakDetector {
 
   final Set<String> _toolNames;
 
-  /// 状态机状态名。
+  /// 状态机 8 个状态的名字。和 TrainingState 是否一致由 leak_detector_test.dart 保证。
   static const _stateNames = [
-    'NO_SESSION',
-    'OPENING',
-    'READY',
-    'COUNTDOWN',
-    'IN_SET',
-    'SET_END',
-    'REVIEW',
-    'PAUSED',
-    'PERSON_LOST',
-    'CLOSING',
+    'prepareDemo',
+    'prepareCameraGuide',
+    'prepareReadyCheck',
+    'prepareCountdown',
+    'guiding',
+    'resting',
+    'forcedPause',
+    'completed',
   ];
 
-  // “你的回合：”是我们写进会话历史的回合提示；“[工具]”是真机上模型自己编的标签。
+  /// 原样 / 全大写 / 全小写三种写法都算泄露。
+  static final _stateSpellings = [
+    for (final n in _stateNames) ...[n, n.toUpperCase(), n.toLowerCase()],
+  ];
+
+  /// 测试用：当前检测的状态名。
+  static List<String> get stateNames => List.unmodifiable(_stateSpellings);
+
+  // “你的回合：”是我们写进会话历史的回合提示；“[工具]”是真机上模型自己编的标签；
+  // 英文方括号长句是模型把自己的内部指令念了出来（真机上出现过）。
   static final _marker = RegExp(r'\[(观察|需要回应|背景|系统|工具)\]|你的回合[:：]');
+  static final _englishBracket = RegExp(r"\[[A-Za-z]+(?:\s+[A-Za-z']+){3,}[^\[\]]*\]");
   static final _snake = RegExp(r'\b[a-z]+(?:_[a-z0-9]+)+\b');
   static final _stack = RegExp(
     r'(Exception|Error:|StackTrace|#\d+\s+\S+\s+\(|at\s+\S+\.dart|Traceback)',
@@ -35,7 +43,8 @@ class LeakDetector {
   String? check(String text) {
     if (text.isEmpty) return null;
     if (_marker.hasMatch(text)) return 'marker';
-    for (final s in _stateNames) {
+    if (_englishBracket.hasMatch(text)) return 'marker';
+    for (final s in _stateSpellings) {
       if (text.contains(s)) return 'state';
     }
     for (final t in _toolNames) {

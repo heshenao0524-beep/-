@@ -4,18 +4,26 @@ import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_provider.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
+import 'package:flutter_lina/models/v1/lina_settings.dart';
 import 'package:flutter_lina/pages/mine/memory_page.dart';
 import 'package:flutter_lina/pages/mine/setting_page.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   late MemoryKeyValueStore kv;
   late MemoryService service;
+  // 契约设置的假实现：避免页面走真实网络（MemoryProvider.loadSettings 的静态
+  // Future 会跨测试 Zone 泄漏，导致 pumpAndSettle 永远等不到加载完成）。
+  late LinaSettings contract;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
+    MemoryProvider.clearTestOverrides();
     kv = MemoryKeyValueStore();
     MemoryProvider.useStoreForTesting(LocalMemoryStore(kv));
     service = MemoryService(store: LocalMemoryStore(kv), userId: 'u1');
+    contract = const LinaSettings();
   });
 
   Future<void> open(WidgetTester t) async {
@@ -25,7 +33,15 @@ void main() {
       t.view.resetPhysicalSize();
       t.view.resetDevicePixelRatio();
     });
-    await t.pumpWidget(MaterialApp(home: MemoryPage(service: service)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: MemoryPage(
+          service: service,
+          settingsLoader: () async => contract,
+          settingsSaver: (s) async => contract = s,
+        ),
+      ),
+    );
     await t.pumpAndSettle();
   }
 
@@ -151,7 +167,15 @@ void main() {
       t.view.resetPhysicalSize();
       t.view.resetDevicePixelRatio();
     });
-    await t.pumpWidget(MaterialApp(home: MemoryPage(service: svc)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: MemoryPage(
+          service: svc,
+          settingsLoader: () async => contract,
+          settingsSaver: (s) async => contract = s,
+        ),
+      ),
+    );
     await t.pumpAndSettle();
     expect(find.text('组中少说点'), findsOneWidget);
     flaky.fail = true;
@@ -172,7 +196,15 @@ void main() {
       t.view.resetPhysicalSize();
       t.view.resetDevicePixelRatio();
     });
-    await t.pumpWidget(MaterialApp(home: MemoryPage(service: broken)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: MemoryPage(
+          service: broken,
+          settingsLoader: () async => contract,
+          settingsSaver: (s) async => contract = s,
+        ),
+      ),
+    );
     await t.pumpAndSettle();
     expect(find.text('我这会儿没读到记忆，过一会儿再试'), findsOneWidget);
     expect(find.text('重试'), findsOneWidget);

@@ -59,10 +59,9 @@ dependencies:
   pec_fly_sdk:
     path: packages/pec_fly_sdk
 
-  # ── 语音（sherpa-onnx 离线唤醒 + 语音转文字，系统 TTS 播报）──────────────
+  # ── 语音（Qwen 实时语音 WebSocket 收音，系统 TTS 降级播报）──────────────
   # 版本沿用 Ultralytics 官方 example 验证过的组合：
   # permission_handler 锁 12.x（13.x 依赖 AGP 9 builtInKotlin 的写法，会导致 Android 编译失败）。
-  sherpa_onnx: 2.0.0
   record: 6.2.1
   permission_handler: 12.0.3
   flutter_tts: 4.2.5

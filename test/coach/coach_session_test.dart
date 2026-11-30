@@ -69,14 +69,6 @@ class NoWakelock implements WakelockBackend {
   Future<void> disable() async {}
 }
 
-Future<void> farewellOn(CoachSession c) => c.sayFarewell(
-  exercises: 1,
-  sets: 1,
-  reps: 1,
-  early: false,
-  timeout: const Duration(milliseconds: 5),
-);
-
 Future<void> pump() => Future<void>.delayed(Duration.zero);
 
 void main() {
@@ -86,9 +78,23 @@ void main() {
   late CoachSession session;
   late List<String> safety;
 
+  /// 重建会话（换初始状态）。先解散旧会话，避免两个会话同时听同一个桥。
+  Future<void> rebuild({TrainingState initial = TrainingState.guiding}) async {
+    await session.dispose();
+    machine = TrainingStateMachine(initial: initial);
+    orchestrator = Orchestrator(bridge: bridge, machine: machine);
+    session = CoachSession(
+      bridge: bridge,
+      machine: machine,
+      orchestrator: orchestrator,
+      screenAwake: ScreenAwake(backend: NoWakelock()),
+      onSafety: safety.add,
+    );
+  }
+
   setUp(() {
     bridge = FakeBridge();
-    machine = TrainingStateMachine(initial: TrainingState.ready);
+    machine = TrainingStateMachine(initial: TrainingState.guiding);
     orchestrator = Orchestrator(bridge: bridge, machine: machine);
     safety = [];
     session = CoachSession(
@@ -98,12 +104,13 @@ void main() {
       screenAwake: ScreenAwake(backend: NoWakelock()),
       onSafety: safety.add,
     );
+    session.startSet(targetReps: 12);
   });
 
-  Future<void> toInSet() async {
-    session.startSet(targetReps: 12);
-    session.beginSetNow();
-  }
+  tearDown(() async {
+    await session.dispose();
+    await bridge.controller.close();
+  });
 
   void call(String name, [Map<String, Object?> args = const {}]) {
     bridge.controller.add(
@@ -111,11 +118,21 @@ void main() {
     );
   }
 
+  /// 一次完整动作：顶点报数 + 这一次的错误（错误在顶点后到，并入下一次观察）。
+  void repWith(int rep, {bool error = true}) {
+    session.onPerception(RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep));
+    if (error) {
+      session.onPerception(FormErrorEvent(0, errorType: '塌腕', repIndex: rep));
+    }
+  }
+
+  int told(String needle) =>
+      bridge.observations.where((o) => o.text.contains(needle)).length;
+
   group('safety', () {
     test(
       'pain interrupts speech, pauses counting and asks the coach to stop him',
       () async {
-        await toInSet();
         bridge.controller.add(const UserTranscript('我膝盖有点疼'));
         await pump();
         expect(bridge.cancels, 1);
@@ -132,34 +149,36 @@ void main() {
           const RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1),
         );
         expect(bridge.observations.length, before);
+        expect(orchestrator.repCount, 0);
       },
     );
 
     test('negated sentence does not trigger', () async {
-      await toInSet();
       bridge.controller.add(const UserTranscript('一点都不疼'));
       await pump();
       expect(bridge.cancels, 0);
       expect(safety, isEmpty);
     });
 
-    test('pain is recognised in review too', () async {
-      machine.go(TrainingState.countdown);
-      machine.go(TrainingState.inSet);
-      machine.go(TrainingState.setEnd);
-      machine.go(TrainingState.review);
+    test('pain is recognised in rest too', () async {
+      machine.go(TrainingState.resting);
       bridge.controller.add(const UserTranscript('肩膀好痛'));
       await pump();
       expect(safety, isNotEmpty);
     });
 
+    test('after the training is over there is no safety path', () async {
+      machine.go(TrainingState.completed);
+      bridge.controller.add(const UserTranscript('我膝盖疼'));
+      await pump();
+      expect(safety, isEmpty);
+      expect(bridge.cancels, 0);
+    });
+
     test('starting a new set clears the safety hold', () async {
-      await toInSet();
       bridge.controller.add(const UserTranscript('好痛'));
       await pump();
       expect(session.safetyActive, isTrue);
-      session.endSet();
-      session.enterReview();
       session.startSet(targetReps: 12);
       expect(session.safetyActive, isFalse);
     });
@@ -167,14 +186,13 @@ void main() {
 
   group('safety hold release', () {
     test(
-      'hurt -> pause -> resume lets perception events through again',
+      'hurt -> forced pause -> continue lets perception through again',
       () async {
-        await toInSet();
         bridge.controller.add(const UserTranscript('我膝盖有点疼'));
         await pump();
-        session.pause();
+        machine.go(TrainingState.forcedPause);
         expect(session.safetyActive, isTrue, reason: '进暂停不解除');
-        session.resume();
+        machine.go(TrainingState.guiding);
         expect(session.safetyActive, isFalse);
         final last = bridge.observations.last;
         expect(last.text, contains('恢复训练'));
@@ -187,82 +205,105 @@ void main() {
       },
     );
 
-    test('the set ending clears the hold without a coach note', () async {
-      await toInSet();
+    test('entering the rest clears the hold without a coach note', () async {
       bridge.controller.add(const UserTranscript('好痛'));
       await pump();
       final n = bridge.observations.length;
-      machine.go(TrainingState.setEnd);
+      machine.go(TrainingState.resting);
       expect(session.safetyActive, isFalse);
       expect(bridge.observations.length, n);
     });
   });
 
-  group('finish_training confirmation expires', () {
+  group('end_session confirmation expires', () {
     test('a stale ask cannot finish after unrelated speech', () async {
       var finished = 0;
       session.onFinishRequested = (_) => finished++;
-      call('finish_training');
+      call('end_session');
       await pump();
-      expect(bridge.toolResults['c-finish_training']!['ok'], isFalse);
+      expect(bridge.toolResults['c-end_session']!['ok'], isFalse);
       bridge.controller.add(const UserTranscript('嗯，我再想想'));
       await pump();
       bridge.controller.add(const UserTranscript('再来一组吧'));
       await pump();
-      call('finish_training');
+      call('end_session');
       await pump();
       expect(finished, 0);
-      expect(bridge.toolResults['c-finish_training']!['ok'], isFalse);
+      expect(bridge.toolResults['c-end_session']!['ok'], isFalse);
     });
 
     test('the very next answer still lets the second call through', () async {
       var finished = 0;
       session.onFinishRequested = (_) => finished++;
-      call('finish_training');
+      call('end_session');
       await pump();
       bridge.controller.add(const UserTranscript('好，结束吧'));
       await pump();
-      call('finish_training');
+      call('end_session');
       await pump();
       expect(finished, 1);
-      expect(bridge.toolResults['c-finish_training']!['ok'], isTrue);
+      expect(bridge.toolResults['c-end_session']!['ok'], isTrue);
     });
 
     test(
       'a successful finish stays quiet (the farewell speaks), a refusal asks',
       () async {
         session.onFinishRequested = (_) {};
-        call('finish_training');
+        call('end_session');
         await pump();
         // 第一次被拒绝：要让教练开口去问他。
-        expect(bridge.toolReplies['c-finish_training'], isTrue);
+        expect(bridge.toolReplies['c-end_session'], isTrue);
+        expect(
+          bridge.toolResults['c-end_session']!['reason'],
+          contains('确认'),
+        );
         bridge.controller.add(const UserTranscript('好，结束吧'));
         await pump();
-        call('finish_training');
+        call('end_session');
         await pump();
         // 成功：结束语由 sayFarewell 说，工具结果不再另说一句。
-        expect(bridge.toolReplies['c-finish_training'], isFalse);
+        expect(bridge.toolReplies['c-end_session'], isFalse);
       },
     );
 
     test('pain after the ask voids it', () async {
       var finished = 0;
       session.onFinishRequested = (_) => finished++;
-      call('finish_training');
+      call('end_session');
       await pump();
       bridge.controller.add(const UserTranscript('膝盖疼'));
       await pump();
       bridge.controller.add(const UserTranscript('嗯'));
       await pump();
-      call('finish_training');
+      call('end_session');
       await pump();
       expect(finished, 0);
+    });
+
+    test('a state change voids the ask', () async {
+      var finished = 0;
+      session.onFinishRequested = (_) => finished++;
+      call('end_session');
+      await pump();
+      machine.go(TrainingState.resting); // 状态变了，之前问过的不算数
+      bridge.controller.add(const UserTranscript('好，结束吧'));
+      await pump();
+      call('end_session');
+      await pump();
+      expect(finished, 0);
+      expect(bridge.toolResults['c-end_session']!['ok'], isFalse);
+    });
+
+    test('without a session there is nothing to end', () async {
+      await rebuild(initial: TrainingState.completed);
+      call('end_session');
+      await pump();
+      expect(bridge.toolResults['c-end_session']!['reason'], '现在没有训练');
     });
   });
 
   group('he talks during training', () {
     test('mid-set: she answers him first, ahead of counting', () async {
-      await toInSet();
       bridge.controller.add(const UserTranscript('这个重量是不是太轻了'));
       await pump();
       final obs = bridge.observations.last;
@@ -277,223 +318,376 @@ void main() {
     });
 
     test('resting: she still answers', () async {
-      await toInSet();
-      session.endSet();
-      session.enterReview();
+      machine.go(TrainingState.resting);
       bridge.controller.add(const UserTranscript('下一组我想加点重量'));
       await pump();
-      expect(bridge.observations.last.text, contains('他在休息'));
+      expect(bridge.observations.last.text, contains('他在组间休息'));
       expect(bridge.observations.last.respond, isTrue);
     });
 
+    test('paused: he is told what his choices are', () async {
+      machine.go(TrainingState.forcedPause);
+      bridge.controller.add(const UserTranscript('我不想做了'));
+      await pump();
+      expect(bridge.observations.last.text, contains('这一组暂停着'));
+    });
+
     test('pain still goes to the safety path, not a normal answer', () async {
-      await toInSet();
       bridge.controller.add(const UserTranscript('我膝盖疼'));
       await pump();
       expect(bridge.observations.last.priority, ObservationPriority.safety);
     });
+
+    test('after the training is over she does not answer', () async {
+      machine.go(TrainingState.completed);
+      final n = bridge.observations.length;
+      bridge.controller.add(const UserTranscript('今天练得怎么样'));
+      await pump();
+      expect(bridge.observations.length, n);
+    });
+
+    test(
+      'what he says while getting ready is told as not started yet',
+      () async {
+        await rebuild(initial: TrainingState.prepareDemo);
+        bridge.controller.add(const UserTranscript('我准备好了'));
+        await pump();
+        expect(bridge.observations.last.text, contains('还没开始'));
+      },
+    );
   });
 
-  group('opening', () {
-    CoachSession fresh({TrainingState from = TrainingState.noSession}) {
-      machine = TrainingStateMachine(initial: from);
-      orchestrator = Orchestrator(bridge: bridge, machine: machine);
-      return CoachSession(
-        bridge: bridge,
-        machine: machine,
-        orchestrator: orchestrator,
-        screenAwake: ScreenAwake(backend: NoWakelock()),
-      );
-    }
-
-    test('begin enters opening and asks the coach to speak', () async {
-      final s = fresh();
-      s.begin(
+  group('askReady and countdown', () {
+    test('askReady asks the coach to speak with the real facts', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      session.askReady(
         exerciseName: '蝴蝶机夹胸',
         firstExerciseOfDay: true,
         targetReps: 12,
         totalSets: 3,
         nickname: '小雨',
       );
-      expect(machine.state, TrainingState.opening);
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
-      expect(obs.text, contains('蝴蝶机夹胸'));
-      expect(obs.text, endsWith('[需要回应] 该你开口了'));
+      expect(obs.priority, ObservationPriority.high);
+      expect(obs.text, contains('当天第一个动作：蝴蝶机夹胸'));
+      expect(obs.text, contains('他叫小雨'));
+      expect(obs.text, contains('3组，每组12次'));
+      expect(obs.text, contains('准备好了吗'));
       expect(orchestrator.targetReps, 12);
-      await s.dispose();
     });
 
-    test('form errors and peaks are ignored during opening', () async {
-      final s = fresh();
-      s.begin(
+    test('a later exercise is introduced as a switch, not a greeting', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      session.askReady(
+        exerciseName: '箭步蹲',
+        firstExerciseOfDay: false,
+        targetReps: 12,
+        totalSets: 2,
+      );
+      expect(bridge.observations.single.text, contains('换到下一个动作：箭步蹲'));
+    });
+
+    test('askReady outside the ready check does nothing', () async {
+      session.askReady(
         exerciseName: 'x',
         firstExerciseOfDay: true,
         targetReps: 12,
         totalSets: 3,
       );
-      final before = bridge.observations.length;
-      s.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
-      s.onPerception(const RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1));
-      expect(bridge.observations.length, before);
-      expect(orchestrator.droppedFormErrors, 1);
-      await s.dispose();
-    });
-
-    test('the end of the opening speech moves to ready', () async {
-      final s = fresh();
-      s.begin(
-        exerciseName: 'x',
-        firstExerciseOfDay: true,
-        targetReps: 12,
-        totalSets: 3,
-      );
-      bridge.controller.add(const CoachAudioEnd('r1'));
-      await pump();
-      expect(machine.state, TrainingState.ready);
-      await s.dispose();
-    });
-
-    test(
-      'if the opening never finishes, a timeout still moves to ready',
-      () async {
-        final s = fresh();
-        s.begin(
-          exerciseName: 'x',
-          firstExerciseOfDay: true,
-          targetReps: 12,
-          totalSets: 3,
-          openingTimeout: const Duration(milliseconds: 20),
-        );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
-        expect(machine.state, TrainingState.ready);
-        await s.dispose();
-      },
-    );
-
-    test('speech ending in other states does not move the state', () async {
-      final s = fresh(from: TrainingState.review);
-      bridge.controller.add(const CoachAudioEnd('r1'));
-      await pump();
-      expect(machine.state, TrainingState.review);
-      await s.dispose();
-    });
-
-    test('begin does nothing when a session is already running', () async {
-      final s = fresh(from: TrainingState.inSet);
-      s.begin(
-        exerciseName: 'x',
-        firstExerciseOfDay: true,
-        targetReps: 12,
-        totalSets: 3,
-      );
-      expect(machine.state, TrainingState.inSet);
       expect(bridge.observations, isEmpty);
-      await s.dispose();
+    });
+
+    test('form errors and peaks are ignored before the set', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      session.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      session.onPerception(
+        const RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1),
+      );
+      expect(bridge.observations, isEmpty);
+      expect(orchestrator.droppedFormErrors, 1);
+      expect(orchestrator.repCount, 0);
+    });
+
+    test('beginCountdown asks for the 3-2-1 only in the countdown', () async {
+      await rebuild(initial: TrainingState.prepareCountdown);
+      session.beginCountdown();
+      final obs = bridge.observations.single;
+      expect(obs.respond, isTrue);
+      expect(obs.text, contains('倒数3、2、1'));
+      await rebuild();
+      final n = bridge.observations.length;
+      session.beginCountdown(); // guiding：不该再带倒数
+      expect(bridge.observations.length, n);
+    });
+  });
+
+  group('hard error thresholds', () {
+    test('4 in a row warns once, 6 forces the pause from code', () async {
+      var forced = 0;
+      session.onForcePauseRequested = () {
+        forced++;
+        machine.tryGo(TrainingState.forcedPause);
+      };
+      for (var rep = 1; rep <= 6; rep++) {
+        repWith(rep);
+      }
+      expect(told('达到预警线'), 1, reason: '同一连续段只预警一次');
+      expect(told('系统已强制暂停'), 1);
+      expect(forced, 1);
+      expect(machine.state, TrainingState.forcedPause);
+      expect(session.consecutiveErrors, 6);
+    });
+
+    test('one clean rep breaks the run: two short runs do not force a pause', () async {
+      var forced = 0;
+      session.onForcePauseRequested = () => forced++;
+      for (var rep = 1; rep <= 4; rep++) {
+        repWith(rep);
+      }
+      repWith(5, error: false); // 做对一次，连续段清零
+      expect(session.consecutiveErrors, 0);
+      for (var rep = 6; rep <= 9; rep++) {
+        repWith(rep);
+      }
+      expect(forced, 0, reason: '两段各 4 次，都没到 6');
+      expect(machine.state, TrainingState.guiding);
+      expect(session.consecutiveErrors, 4);
+    });
+
+    test('continuing after the pause re-arms the thresholds', () async {
+      session.onForcePauseRequested = () =>
+          machine.tryGo(TrainingState.forcedPause);
+      for (var rep = 1; rep <= 6; rep++) {
+        repWith(rep);
+      }
+      expect(machine.state, TrainingState.forcedPause);
+      machine.go(TrainingState.guiding);
+      session.startSet(targetReps: 12, continuing: true);
+      expect(session.consecutiveErrors, 0);
+      // 接着做：错误从新的次数重新累计，阈值重新武装。
+      orchestrator.repCount = 6;
+      for (var rep = 7; rep <= 10; rep++) {
+        repWith(rep);
+      }
+      expect(told('达到预警线'), 2);
+    });
+
+    test('errors outside guiding are dropped, not counted', () async {
+      machine.go(TrainingState.resting);
+      session.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      expect(orchestrator.droppedFormErrors, 1);
+      expect(session.consecutiveErrors, 0);
+      expect(bridge.observations, isEmpty);
     });
   });
 
   group('listen mode follows the state', () {
-    test(
-      'review and pause only listen for intent, in-set listens fully',
-      () async {
-        await toInSet();
-        session.endSet();
-        session.enterReview();
-        session.startSet(targetReps: 12);
-        session.beginSetNow();
-        session.pause();
-        expect(bridge.modes, [
-          ListenMode.full, // countdown
-          ListenMode.full, // inSet
-          ListenMode.full, // setEnd
-          ListenMode.intentOnly, // review
-          ListenMode.full, // countdown
-          ListenMode.full, // inSet
-          ListenMode.intentOnly, // paused
-        ]);
-      },
-    );
+    test('demo and done are muted, rest and pause intent-only', () async {
+      bridge.modes.clear(); // 先清掉旧会话的记录，只数新会话按状态设的收音
+      await rebuild(initial: TrainingState.prepareDemo);
+      machine
+        ..go(TrainingState.prepareCameraGuide)
+        ..go(TrainingState.prepareReadyCheck)
+        ..go(TrainingState.prepareCountdown)
+        ..go(TrainingState.guiding)
+        ..go(TrainingState.resting)
+        ..go(TrainingState.prepareCountdown) // 休息里不能直接进暂停，先回倒计时
+        ..go(TrainingState.guiding)
+        ..go(TrainingState.forcedPause)
+        ..go(TrainingState.guiding)
+        ..go(TrainingState.completed);
+      expect(bridge.modes, [
+        ListenMode.muted, // 建会话时：prepareDemo
+        ListenMode.intentOnly, // prepareCameraGuide
+        ListenMode.full, // prepareReadyCheck
+        ListenMode.intentOnly, // prepareCountdown
+        ListenMode.full, // guiding
+        ListenMode.intentOnly, // resting
+        ListenMode.intentOnly, // prepareCountdown
+        ListenMode.full, // guiding
+        ListenMode.intentOnly, // forcedPause
+        ListenMode.full, // guiding
+        ListenMode.muted, // completed
+      ]);
+    });
   });
 
   group('tools', () {
-    test(
-      'start_set is allowed in review and triggers the page callback',
-      () async {
-        await toInSet();
-        session.endSet();
-        session.enterReview();
-        var started = false;
-        session.onStartSetRequested = () => started = true;
-        call('start_set');
-        await pump();
-        expect(started, isTrue);
-        expect(bridge.toolResults['c-start_set'], {'ok': true});
-      },
-    );
+    test('start_set in rest triggers the page callback', () async {
+      machine.go(TrainingState.resting);
+      var started = false;
+      session.onStartSetRequested = () => started = true;
+      call('start_set');
+      await pump();
+      expect(started, isTrue);
+      expect(bridge.toolResults['c-start_set'], {'ok': true});
+    });
 
     test('start_set is refused in the middle of a set', () async {
-      await toInSet();
       call('start_set');
       await pump();
       expect(bridge.toolResults['c-start_set']!['ok'], false);
-    });
-
-    test('end_set ends the set with the system count', () async {
-      await toInSet();
-      session.onPerception(
-        const RepPhaseEvent(0, phase: RepPhase.peak, repIndex: 1),
+      expect(
+        bridge.toolResults['c-start_set']!['reason'],
+        '现在不是开始下一组的时候',
       );
-      call('end_set', {'reason': '做不动'});
-      await pump();
-      expect(machine.state, TrainingState.setEnd);
-      expect(bridge.toolResults['c-end_set'], {'ok': true, 'reps': 1});
     });
 
-    test(
-      'correct_rep_count takes the user number and rejects nonsense',
-      () async {
-        await toInSet();
-        call('correct_rep_count', {'count': 8});
-        await pump();
-        expect(orchestrator.repCount, 8);
-        call('correct_rep_count', {'count': -3});
-        await pump();
-        expect(bridge.toolResults['c-correct_rep_count']!['ok'], false);
-        expect(orchestrator.repCount, 8);
-      },
-    );
-
-    test('dispute_error marks the error for this set', () async {
-      await toInSet();
-      call('dispute_error', {'error': '塌腕'});
+    test('start_set on the pause page means continue', () async {
+      machine.go(TrainingState.forcedPause);
+      call('start_set');
       await pump();
-      expect(orchestrator.stats.isDisputed('塌腕'), isTrue);
+      expect(bridge.toolResults['c-start_set'], {'ok': true});
+      expect(machine.state, TrainingState.guiding);
     });
 
-    test('record_weight validates the value', () async {
-      call('record_weight', {'kg': 20});
+    test('start_set while recognition is stalled resumes it', () async {
+      session.isRecognitionPaused = () => true;
+      var resumed = 0;
+      session.onResumeRequested = () {
+        resumed++;
+        return true;
+      };
+      call('start_set');
       await pump();
-      expect(orchestrator.weightKg, 20);
-      call('record_weight', {'kg': 9999});
+      expect(resumed, 1);
+      expect(bridge.toolResults['c-start_set'], {'ok': true});
+      expect(machine.state, TrainingState.guiding);
+    });
+
+    test('confirm_ready only works at the ready check', () async {
+      call('confirm_ready');
       await pump();
-      expect(orchestrator.weightKg, 20);
+      expect(bridge.toolResults['c-confirm_ready']!['ok'], false);
+
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      var confirmed = 0;
+      session.onReadyConfirmed = () {
+        confirmed++;
+        machine.tryGo(TrainingState.prepareCountdown);
+      };
+      call('confirm_ready');
+      await pump();
+      expect(confirmed, 1);
+      expect(bridge.toolResults['c-confirm_ready'], {'ok': true});
+      expect(machine.state, TrainingState.prepareCountdown);
     });
 
     test('pause then resume goes back to where he was', () async {
-      await toInSet();
-      call('pause_training');
+      call('pause');
       await pump();
-      expect(machine.state, TrainingState.paused);
-      call('resume_training');
+      expect(machine.state, TrainingState.forcedPause);
+      expect(bridge.toolResults['c-pause'], {'ok': true});
+      call('pause');
       await pump();
-      expect(machine.state, TrainingState.inSet);
+      expect(bridge.toolResults['c-pause']!['reason'], '已经是暂停的');
+      call('resume');
+      await pump();
+      expect(machine.state, TrainingState.guiding);
+      expect(bridge.toolResults['c-resume'], {'ok': true});
+      call('resume');
+      await pump();
+      expect(bridge.toolResults['c-resume']!['reason'], '现在没有暂停');
+    });
+
+    test('pause outside a set is refused', () async {
+      machine.go(TrainingState.resting);
+      call('pause');
+      await pump();
+      expect(
+        bridge.toolResults['c-pause']!['reason'],
+        '现在没有在做的一组，没有可暂停的',
+      );
+    });
+
+    test('the page can veto a pause or a resume', () async {
+      session.onPauseRequested = () => false;
+      call('pause');
+      await pump();
+      expect(bridge.toolResults['c-pause']!['reason'], '没能暂停');
+      expect(machine.state, TrainingState.guiding);
+
+      machine.go(TrainingState.forcedPause);
+      session.onResumeRequested = () => false;
+      call('resume');
+      await pump();
+      expect(bridge.toolResults['c-resume']!['ok'], false);
+      expect(machine.state, TrainingState.forcedPause);
+    });
+
+    test('adjust_weight validates the value and stays quiet', () async {
+      call('adjust_weight', {'kg': 20});
+      await pump();
+      expect(orchestrator.weightKg, 20);
+      expect(bridge.toolResults['c-adjust_weight'], {'ok': true});
+      expect(bridge.toolReplies['c-adjust_weight'], isFalse);
+      call('adjust_weight', {'kg': 9999});
+      await pump();
+      expect(bridge.toolResults['c-adjust_weight']!['reason'], '重量不合理');
+      expect(orchestrator.weightKg, 20);
+    });
+
+    test('adjust_weight after the training is over is refused', () async {
+      machine.go(TrainingState.completed);
+      call('adjust_weight', {'kg': 20});
+      await pump();
+      expect(bridge.toolResults['c-adjust_weight']!['reason'], '训练已经结束了');
+    });
+
+    test('skip_action needs a set or a rest and a page hook', () async {
+      call('skip_action');
+      await pump();
+      expect(bridge.toolResults['c-skip_action']!['reason'], '现在跳不了');
+      var skipped = 0;
+      session.onSkipActionRequested = () => skipped++;
+      call('skip_action');
+      await pump();
+      expect(skipped, 1);
+      expect(bridge.toolResults['c-skip_action'], {'ok': true});
+
+      await rebuild(initial: TrainingState.prepareDemo);
+      session.onSkipActionRequested = () => skipped++;
+      call('skip_action');
+      await pump();
+      expect(
+        bridge.toolResults['c-skip_action']!['reason'],
+        '现在没有可以跳过的动作',
+      );
+    });
+
+    test('extend_rest validates the seconds and reports the total', () async {
+      machine.go(TrainingState.resting);
+      session.onRestExtraRequested = (sec) => 45 + sec;
+      call('extend_rest', {'seconds': 30});
+      await pump();
+      expect(bridge.toolResults['c-extend_rest'], {'ok': true, 'total': 75});
+      call('extend_rest', {'seconds': 2});
+      await pump();
+      expect(bridge.toolResults['c-extend_rest']!['reason'], '加的时间不合理');
+      call('extend_rest', {'seconds': 9999});
+      await pump();
+      expect(bridge.toolResults['c-extend_rest']!['reason'], '加的时间不合理');
+    });
+
+    test('extend_rest with nothing to add says so', () async {
+      call('extend_rest', {'seconds': 30}); // guiding，没有流程钩子
+      await pump();
+      expect(bridge.toolResults['c-extend_rest']!['reason'], '现在加不了休息时间');
     });
 
     test('unknown tools are refused', () async {
       call('delete_everything');
       await pump();
       expect(bridge.toolResults['c-delete_everything']!['ok'], false);
+      expect(bridge.toolResults['c-delete_everything']!['reason'], '不支持这个操作');
+    });
+
+    test('a refused action still lets the coach explain', () async {
+      call('start_set'); // 组中不允许
+      await pump();
+      expect(bridge.toolResults['c-start_set']!['ok'], false);
+      expect(bridge.toolReplies['c-start_set'], isTrue);
     });
   });
 
@@ -504,7 +698,6 @@ void main() {
         asked = q;
         return '深蹲：塌腰改好了';
       };
-      await toInSet();
       call('recall_exercise_history', {'exercise': ' 深蹲 '});
       await pump();
       await pump();
@@ -518,7 +711,6 @@ void main() {
 
     test('no record says so plainly', () async {
       session.onExerciseHistoryRequested = (q) async => null;
-      await toInSet();
       call('recall_exercise_history', {'exercise': '硬拉'});
       await pump();
       await pump();
@@ -532,7 +724,6 @@ void main() {
       'a failing lookup or missing hook does not break the session',
       () async {
         session.onExerciseHistoryRequested = (q) async => throw StateError('x');
-        await toInSet();
         call('recall_exercise_history', {'exercise': '深蹲'});
         await pump();
         await pump();
@@ -549,7 +740,6 @@ void main() {
     );
 
     test('empty exercise is refused', () async {
-      await toInSet();
       call('recall_exercise_history', {'exercise': '  '});
       await pump();
       await pump();
@@ -558,17 +748,12 @@ void main() {
   });
 
   group('memory tools', () {
-    Future<void> inSet() async {
-      await toInSet();
-    }
-
     test('save_preference writes through and stays quiet', () async {
       final saved = <String>[];
       session.onMemoryRequested = (kind, text) async {
         saved.add('$kind:$text');
         return true;
       };
-      await inSet();
       call('save_preference', {'text': '组中少说点'});
       await pump();
       await pump();
@@ -587,7 +772,6 @@ void main() {
         saved.add('$kind:$text');
         return true;
       };
-      await inSet();
       call('save_body_status', {'text': '最近膝盖不舒服'});
       await pump();
       await pump();
@@ -600,7 +784,6 @@ void main() {
         calls++;
         return true;
       };
-      await inSet();
       call('save_preference', {'text': '   '});
       await pump();
       expect(calls, 0);
@@ -609,7 +792,6 @@ void main() {
 
     test('a failed save tells the coach, but only if it may speak', () async {
       session.onMemoryRequested = (k, t) async => false;
-      await inSet();
       call('save_preference', {'text': '少说点'});
       await pump();
       await pump();
@@ -619,18 +801,15 @@ void main() {
 
     test('a save that throws is treated as failed, not crashed', () async {
       session.onMemoryRequested = (k, t) async => throw StateError('disk');
-      await inSet();
       call('save_preference', {'text': '少说点'});
       await pump();
       await pump();
       expect(bridge.toolResults['c-save_preference']!['ok'], false);
     });
 
-    test('a failed save during review does not make the coach speak', () async {
+    test('a failed save during rest does not make the coach speak', () async {
       session.onMemoryRequested = (k, t) async => false;
-      await inSet();
-      session.endSet();
-      session.enterReview();
+      machine.go(TrainingState.resting);
       call('save_preference', {'text': '少说点'});
       await pump();
       await pump();
@@ -638,27 +817,9 @@ void main() {
     });
 
     test('without a handler the tool is refused', () async {
-      await inSet();
       call('save_preference', {'text': '少说点'});
       await pump();
       expect(bridge.toolResults['c-save_preference']!['ok'], false);
-    });
-
-    test('weight and dispute are recorded quietly', () async {
-      await inSet();
-      call('record_weight', {'kg': 20});
-      call('dispute_error', {'error': '塌腕'});
-      await pump();
-      expect(bridge.toolReplies['c-record_weight'], isFalse);
-      expect(bridge.toolReplies['c-dispute_error'], isFalse);
-    });
-
-    test('a refused action still lets the coach explain', () async {
-      await inSet();
-      call('start_set'); // 组中不允许
-      await pump();
-      expect(bridge.toolResults['c-start_set']!['ok'], false);
-      expect(bridge.toolReplies['c-start_set'], isTrue);
     });
   });
 
@@ -672,7 +833,6 @@ void main() {
   );
 
   test('coach lines are remembered for the next observation', () async {
-    await toInSet();
     bridge.controller.add(const CoachTranscript('r1', '手腕立住'));
     await pump();
     session.onPerception(
@@ -681,76 +841,8 @@ void main() {
     expect(bridge.observations.last.text, contains('“手腕立住”'));
   });
 
-  group('getting him started and keeping him company', () {
-    int told(String needle) =>
-        bridge.observations.where((o) => o.text.contains(needle)).length;
-
-    test('seeing him while ready tells the coach to wait for his go', () {
-      session.personSeen();
-      expect(told('看到他了'), 1);
-      expect(bridge.observations.last.respond, isTrue);
-    });
-
-    test('seeing him during the opening does not add a second line', () {
-      machine = TrainingStateMachine();
-      orchestrator = Orchestrator(bridge: bridge, machine: machine);
-      session = CoachSession(
-        bridge: bridge,
-        machine: machine,
-        orchestrator: orchestrator,
-        screenAwake: ScreenAwake(backend: NoWakelock()),
-      );
-      session.begin(
-        exerciseName: '蝴蝶机夹胸',
-        firstExerciseOfDay: true,
-        targetReps: 12,
-        totalSets: 2,
-      );
-      final before = bridge.observations.length;
-      session.personSeen();
-      expect(bridge.observations.length, before, reason: '开场白还在说，不插话');
-      bridge.controller.add(const CoachAudioEnd('opening'));
-      return pump().then((_) {
-        expect(told('看到他了'), 0, reason: '开场里已经让他准备好了告诉你，不再为认出人多说一句');
-      });
-    });
-
-    test('in the rest between sets seeing him is not worth a turn', () {
-      // 休息页（review）教练保持安静；认出人的那一句只属于“准备开始”的 ready。
-      session.startSet(targetReps: 12);
-      session.beginSetNow();
-      machine.go(TrainingState.setEnd);
-      machine.go(TrainingState.review);
-      final before = bridge.observations.length;
-      session.personSeen();
-      expect(bridge.observations.length, before);
-    });
-
-    test('the next set goes back to ready, and then seeing him speaks', () {
-      // 页面进入下一组时把 review 拉回 ready（session_page 的 _applyVoiceBoundary）。
-      // 回不到 ready，第二组教练认出人也不开口。
-      session.startSet(targetReps: 12);
-      session.beginSetNow();
-      machine.go(TrainingState.setEnd);
-      machine.go(TrainingState.review);
-      expect(machine.tryGo(TrainingState.ready), isTrue);
-      session.personSeen();
-      expect(told('看到他了'), 1);
-      expect(bridge.observations.last.respond, isTrue);
-      expect(bridge.observations.last.priority, ObservationPriority.high);
-    });
-
-    test('he can say start before the camera has found him', () async {
-      var started = 0;
-      session.onStartSetRequested = () => started++;
-      call('start_set');
-      await pump();
-      expect(started, 1);
-      expect(bridge.toolResults['c-start_set'], {'ok': true});
-    });
-
-    test('leaving the frame mid-set is told with the rep he got to', () async {
-      await toInSet();
+  group('keeping him company', () {
+    test('leaving the frame mid-set is told with the rep he got to', () {
       orchestrator.repCount = 4;
       session.personAway(true);
       expect(bridge.observations.last.text, contains('第4次之后'));
@@ -762,66 +854,38 @@ void main() {
       expect(back, contains('这一轮不用报数'));
     });
 
-    test('away does nothing outside a set', () {
+    test('away does nothing outside a set', () async {
+      machine.go(TrainingState.resting);
       final before = bridge.observations.length;
       session.personAway(true);
       expect(bridge.observations.length, before);
     });
 
-    test(
-      'a set that did not happen goes back to ready, not to the review',
-      () async {
-        await toInSet();
-        session.redoSet(reps: 1);
-        expect(machine.state, TrainingState.ready);
-        final text = bridge.observations.last.text;
-        expect(text, contains('只做了1次就停了，不算一组'));
-        expect(text, contains('不进复盘页'), reason: '页面去向是事实');
-        expect(text, isNot(contains('像真人教练')), reason: '怎么说由教练自己定');
-      },
-    );
-
-    test(
-      'redoSet while paused resumes first, then goes back to ready',
-      () async {
-        await toInSet();
-        session.pause();
-        session.redoSet(reps: 1);
-        expect(machine.state, TrainingState.ready);
-        expect(bridge.observations.last.text, contains('不算一组'));
-      },
-    );
-
-    test('redoSet that cannot reach ready sends no contradictory note', () {
-      machine.go(TrainingState.closing);
-      final n = bridge.observations.length;
+    test('a set that did not happen is told at the new countdown', () async {
+      await rebuild(initial: TrainingState.prepareCountdown);
       session.redoSet(reps: 1);
-      expect(machine.state, isNot(TrainingState.ready));
+      final text = bridge.observations.last.text;
+      expect(text, contains('只做了1次就停了，不算一组'));
+      expect(text, contains('重新倒数'));
+    });
+
+    test('redoSet outside the countdown sends nothing', () {
+      final n = bridge.observations.length;
+      session.redoSet(reps: 1); // guiding：页面没在重新倒数
       expect(bridge.observations.length, n);
     });
 
     test('the rest reminder only speaks while resting', () async {
       session.restEnding(secondsLeft: 10, next: '第2组');
       expect(told('休息还剩'), 0, reason: '不在休息');
-      machine.go(TrainingState.countdown);
-      machine.go(TrainingState.inSet);
-      machine.go(TrainingState.setEnd);
-      machine.go(TrainingState.review);
+      machine.go(TrainingState.resting);
       session.restEnding(secondsLeft: 10, next: '第2组');
       expect(told('休息还剩'), 1);
-      expect(bridge.observations.last.text, contains('第2组'));
-      // 屏幕上有倒计时，她回话要一两秒，念出来的数字已经不对了。
-      expect(bridge.observations.last.text, isNot(contains('10')));
+      final text = bridge.observations.last.text;
+      expect(text, contains('休息还剩10秒'));
+      expect(text, contains('第2组'));
+      expect(bridge.observations.last.respond, isTrue);
     });
-
-    test(
-      'what he says while getting ready is told as not started yet',
-      () async {
-        bridge.controller.add(const UserTranscript('我准备好了'));
-        await pump();
-        expect(bridge.observations.last.text, contains('还没开始'));
-      },
-    );
   });
 
   group('sayFarewell', () {
@@ -865,6 +929,12 @@ void main() {
       expect(done, isTrue);
     });
 
+    test('a disconnect completes the wait instead of hanging', () async {
+      final f = farewell();
+      bridge.controller.add(const Disconnected('network'));
+      await f; // 断线不会再有音频，不让页面干等
+    });
+
     test('times out when no audio comes', () async {
       await farewell(timeout: const Duration(milliseconds: 20));
     });
@@ -875,72 +945,49 @@ void main() {
       await f;
     });
 
-    test(
-      'works from review, paused, setEnd and closing; stays muted',
-      () async {
-        for (final s in [
-          TrainingState.review,
-          TrainingState.paused,
-          TrainingState.setEnd,
-          TrainingState.closing,
-        ]) {
-          final b = FakeBridge();
-          final m = TrainingStateMachine(initial: TrainingState.ready);
-          final c = CoachSession(
-            bridge: b,
-            machine: m,
-            orchestrator: Orchestrator(bridge: b, machine: m),
-            screenAwake: ScreenAwake(backend: NoWakelock()),
-          );
-          if (s == TrainingState.paused) {
-            m.pause();
-          } else if (s != TrainingState.ready) {
-            m.go(TrainingState.countdown);
-            m.go(TrainingState.inSet);
-            m.go(TrainingState.setEnd);
-            if (s == TrainingState.review) m.go(TrainingState.review);
-            if (s == TrainingState.closing) m.go(TrainingState.closing);
-          }
-          await c.sayFarewell(
-            exercises: 1,
-            sets: 1,
-            reps: 12,
-            early: false,
-            timeout: const Duration(milliseconds: 5),
-          );
-          expect(
-            b.observations.where((o) => o.respond),
-            hasLength(1),
-            reason: '$s',
-          );
-          expect(b.modes.last, ListenMode.muted, reason: '$s');
-          // 之后进 closing 也不报错，用户说话不触发回复。
-          m.tryGo(TrainingState.closing);
-          b.controller.add(const UserTranscript('嗯'));
-          await pump();
-          expect(
-            b.observations.where((o) => o.respond),
-            hasLength(1),
-            reason: '$s',
-          );
-          await c.dispose();
-        }
-      },
-    );
+    test('works from guiding, rest, pause and done; stays muted', () async {
+      for (final s in [
+        TrainingState.guiding,
+        TrainingState.resting,
+        TrainingState.forcedPause,
+        TrainingState.completed,
+      ]) {
+        final b = FakeBridge();
+        final m = TrainingStateMachine(initial: TrainingState.guiding);
+        if (s != TrainingState.guiding) m.go(s);
+        final c = CoachSession(
+          bridge: b,
+          machine: m,
+          orchestrator: Orchestrator(bridge: b, machine: m),
+          screenAwake: ScreenAwake(backend: NoWakelock()),
+        );
+        await c.sayFarewell(
+          exercises: 1,
+          sets: 1,
+          reps: 12,
+          early: false,
+          timeout: const Duration(milliseconds: 5),
+        );
+        expect(
+          b.observations.where((o) => o.respond),
+          hasLength(1),
+          reason: '$s',
+        );
+        expect(b.modes.last, ListenMode.muted, reason: '$s');
+        // 道别之后用户说话不触发回复。
+        b.controller.add(const UserTranscript('嗯'));
+        await pump();
+        expect(
+          b.observations.where((o) => o.respond),
+          hasLength(1),
+          reason: '$s',
+        );
+        await c.dispose();
+        await b.controller.close();
+      }
+    });
 
-    test('no-op without a session or after pain', () async {
-      final b = FakeBridge();
-      final m = TrainingStateMachine();
-      final c = CoachSession(
-        bridge: b,
-        machine: m,
-        orchestrator: Orchestrator(bridge: b, machine: m),
-        screenAwake: ScreenAwake(backend: NoWakelock()),
-      );
-      await farewellOn(c);
-      expect(b.observations, isEmpty);
-      await c.dispose();
-
+    test('no-op after pain', () async {
       bridge.controller.add(const UserTranscript('我胸口疼'));
       await pump();
       final n = bridge.observations.length;
@@ -958,30 +1005,19 @@ void main() {
   });
 
   group('weight per exercise', () {
-    void begin() => session.begin(
-      exerciseName: 'flat_chest_press',
-      firstExerciseOfDay: false,
-      targetReps: 12,
-      totalSets: 3,
-    );
-
-    test('a new exercise forgets the previous weight, sets of one keep it', () {
-      machine = TrainingStateMachine();
-      orchestrator = Orchestrator(bridge: bridge, machine: machine);
-      session = CoachSession(
-        bridge: bridge,
-        machine: machine,
-        orchestrator: orchestrator,
-        screenAwake: ScreenAwake(backend: NoWakelock()),
-      );
-      begin();
+    test('a new exercise forgets the previous weight, sets of one keep it', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
       session.startSet(targetReps: 12, weightKg: 30);
       expect(orchestrator.weightKg, 30);
       session.startSet(targetReps: 12);
       expect(orchestrator.weightKg, 30, reason: '同一动作的下一组保留');
-      machine.tryGo(TrainingState.noSession);
-      begin();
-      expect(orchestrator.weightKg, isNull);
+      session.askReady(
+        exerciseName: '下一个动作',
+        firstExerciseOfDay: false,
+        targetReps: 12,
+        totalSets: 3,
+      );
+      expect(orchestrator.weightKg, isNull, reason: '换动作重新问重量');
       session.startSet(targetReps: 12);
       expect(orchestrator.weightKg, isNull);
     });

@@ -6,6 +6,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
+import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/memory/memory_models.dart';
@@ -16,6 +17,7 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class Obs {
@@ -75,6 +77,17 @@ class NoMic implements MicInput {
   Future<void> dispose() async {}
 }
 
+/// 替身系统 TTS：立即完成，不碰平台通道。真实 FlutterTts 在测试里 stop()
+/// 永远不返回，dispose 会留下 5 秒超时计时器，测试结束时被判挂起。
+class NoTts implements TrainingSpeechEngine {
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<void> speak(String text) async {}
+  @override
+  Future<void> stop() async {}
+}
+
 const _action = {
   'features': {
     'phase_labels': ['PUSHING', 'RETURNING'],
@@ -97,7 +110,7 @@ const oneSet = PlannedExercise(
   restSeconds: 45,
 );
 
-/// 替身训练页：把回调挂到遥控器上，验证流程页点暂停时真的调用了它。
+/// 替身训练页：把回调挂到遥控器上，验证页面恢复识别时真的调用了它。
 void ctrlHooks(
   EmbeddedSetController c, {
   required VoidCallback onPause,
@@ -130,7 +143,7 @@ void main() {
   var profile = const UserProfile();
   var fixedNow = Duration.zero;
 
-  /// 流程页用的教练：连到假通道，不碰网络和录音。
+  /// 流程页用的教练：连到假通道，不碰网络和录音。状态机由页面注入。
   int attempts = 0;
 
   CoachStarter coachStarter() {
@@ -139,10 +152,10 @@ void main() {
       required prompt,
       required facts,
       required link,
-      transportFactory,
       bridgeOverride,
       tone,
       mic,
+      machine,
     }) {
       started.add(facts.exerciseName);
       capturedPrompt = prompt;
@@ -153,6 +166,11 @@ void main() {
         link: link,
         bridgeOverride: bridge,
         mic: NoMic(),
+        machine: machine,
+        localSpeech: TrainingSpeech(
+          engine: NoTts(),
+          cooldown: const Duration(milliseconds: 1500),
+        ),
       );
     };
   }
@@ -205,22 +223,34 @@ void main() {
     }
   }
 
-  /// 模拟他说了准备好（教练调用 start_set），训练页开始一组，教练进入“组中”。
-  void cameraStartsSet(int target) {
-    embedded!.runtime()?.onSetStarted(target);
+  /// 倒计时页走 3、2、1：计时器是每秒一跳的周期计时器。
+  Future<void> throughCountdown(WidgetTester t) async {
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
   }
 
+  /// 走完准备阶段：演示 → 机位 → 准备好了吗 → 倒计时 → 组中。
   Future<void> toSet(WidgetTester t) async {
     await t.tap(find.text('看完了，摆放手机'));
+    await pumpAsync(t); // 教练在机位引导页建立连接
+    await t.tap(find.text('摆好了，开始'));
+    await pumpAsync(t); // 教练问“准备好了吗”
+    await t.tap(find.text('准备好了'));
+    await throughCountdown(t);
+  }
+
+  /// 走到“准备好了吗”页（教练已连上、开场观察已发出）。
+  Future<void> toReadyCheck(WidgetTester t) async {
+    await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    // 读动作配置走资源包，需要真实异步；多等几轮直到教练连上。
-    // 开场观察发出，说明教练已经建好并挂上了回调。
-    for (var i = 0; i < 60 && bridge.observations.isEmpty; i++) {
-      await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 25)),
-      );
-      await t.pump();
-    }
+    await t.tap(find.text('摆好了，开始'));
+    await pumpAsync(t);
+  }
+
+  /// 模拟识别真的开始数这一组。
+  void cameraStartsSet(int target) {
+    embedded!.runtime()?.onSetStarted(target);
   }
 
   /// 这一组有几次动作出了问题（教练把错误记给页面），不再算“做得很好”。
@@ -231,7 +261,22 @@ void main() {
     }
   }
 
-  /// 结束一组并让教练把收尾话说完，页面才会进复盘页。
+  /// 连续 n 次都出错：走真实的感知通道，连续错误阈值（4 预警 / 6 强制暂停）
+  /// 由代码触发。页面次数同步跟上。
+  void errorRun(WidgetTester t, int n, {String error = '塌腕'}) {
+    final s = embedded!.runtime()!.session;
+    for (var r = 1; r <= n; r++) {
+      s.onPerception(
+        RepPhaseEvent(r * 1000, phase: RepPhase.peak, repIndex: r),
+      );
+      s.onPerception(
+        FormErrorEvent(r * 1000 + 500, errorType: error, repIndex: r),
+      );
+      embedded!.onCount(r);
+    }
+  }
+
+  /// 结束一组并让教练把收尾话说完，页面才会进休息页。
   Future<void> endSetAndWrapUp(WidgetTester t, int reps) async {
     embedded!.onCount(reps);
     embedded!.onSetStopped('user_stop', reps);
@@ -313,13 +358,91 @@ void main() {
     });
   });
 
-  testWidgets('"看完了" starts the set, connects the coach and opens', (t) async {
+  testWidgets('prepare stages lead to the set, coach asks ready on the way', (
+    t,
+  ) async {
     await open(t);
     await toSet(t);
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
     expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     expect(started, ['徒手深蹲']);
-    expect(bridge.observations.single.text, contains('当天第一个动作：徒手深蹲'));
+    expect(bridge.observations.first.text, contains('当天第一个动作：徒手深蹲'));
+    expect(bridge.observations.first.text, contains('准备好了吗'));
+    expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+    expect(bridge.modes.last, ListenMode.full, reason: '组中全量收音');
+  });
+
+  group('prepare: camera guide, ready check, countdown', () {
+    testWidgets('camera confirm leads to the ready check page', (t) async {
+      await open(t);
+      await t.tap(find.text('看完了，摆放手机'));
+      await pumpAsync(t);
+      expect(find.text('摆好了，开始'), findsOneWidget);
+      expect(bridge.observations, isEmpty, reason: '机位页还不问准备好了吗');
+      await t.tap(find.text('摆好了，开始'));
+      await pumpAsync(t);
+      expect(find.text('准备好了'), findsOneWidget);
+      expect(bridge.observations.single.text, contains('准备好了吗'));
+    });
+
+    testWidgets('tapping ready counts down 3, 2, 1 and only then goes', (
+      t,
+    ) async {
+      await open(t);
+      await toReadyCheck(t);
+      await t.tap(find.text('准备好了'));
+      await t.pump();
+      expect(find.text('3'), findsOneWidget);
+      expect(find.byKey(const ValueKey('fake-camera')), findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('2'), findsOneWidget);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('1'), findsOneWidget);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+    });
+
+    testWidgets('the coach calling confirm_ready starts the same countdown', (
+      t,
+    ) async {
+      await open(t);
+      await toReadyCheck(t);
+      bridge.controller.add(
+        const ToolCallEvent(
+          ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
+        ),
+      );
+      await pumpAsync(t);
+      expect(bridge.toolResults['go'], {'ok': true});
+      expect(find.byKey(const ValueKey('countdown-number')), findsOneWidget);
+      await throughCountdown(t);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+    });
+
+    testWidgets('confirm_ready outside the ready check is refused', (t) async {
+      await open(t);
+      await toSet(t);
+      bridge.controller.add(
+        const ToolCallEvent(
+          ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
+        ),
+      );
+      await pumpAsync(t);
+      expect(bridge.toolResults['go']!['ok'], false);
+    });
+
+    testWidgets('the countdown only enters the set once', (t) async {
+      await open(t);
+      await toReadyCheck(t);
+      await t.tap(find.text('准备好了'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 4));
+      await t.pump();
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+    });
   });
 
   testWidgets('the count the camera reports shows on the overlay', (t) async {
@@ -359,8 +482,7 @@ void main() {
       await open(t);
       await toSet(t);
       await endSetAndWrapUp(t, 12);
-      final runtime = bridge.modes;
-      expect(runtime.last, ListenMode.intentOnly, reason: '复盘页只听意图');
+      expect(bridge.modes.last, ListenMode.intentOnly, reason: '休息页只听意图');
     },
   );
 
@@ -381,7 +503,7 @@ void main() {
         bridge.observations.where((o) => o.text.contains('一句收尾')),
         hasLength(1),
       );
-      // 教练说完，才进复盘页。
+      // 教练说完，才进休息页。
       bridge.controller.add(const CoachAudioStart('r1'));
       bridge.controller.add(const CoachAudioEnd('r1'));
       await pumpAsync(t);
@@ -397,92 +519,10 @@ void main() {
     cameraStartsSet(12);
     flawedReps([2, 5, 8]);
     await endSetAndWrapUp(t, 12);
-    // 教练不可用或没说话：超时后也要进复盘页，不能卡住。
+    // 教练不可用或没说话：超时后也要进休息页，不能卡住。
     await t.pump(const Duration(seconds: 6));
     await pumpAsync(t);
     expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
-  });
-
-  group('starting a set: ready, countdown 3-2-1, then go', () {
-    int goCalls = 0;
-
-    Future<void> ready(WidgetTester t) async {
-      await open(t);
-      await toSet(t);
-      goCalls = 0;
-      embedded!.controller!.attachGo(() => goCalls++);
-    }
-
-    testWidgets('before the set the middle button says start, not pause', (
-      t,
-    ) async {
-      await ready(t);
-      expect(find.byKey(const ValueKey('live-start')), findsOneWidget);
-      expect(find.byKey(const ValueKey('live-pause')), findsNothing);
-    });
-
-    testWidgets('tapping start counts down 3, 2, 1 and only then goes', (
-      t,
-    ) async {
-      await ready(t);
-      await t.tap(find.byKey(const ValueKey('live-start')));
-      await t.pump();
-      expect(find.text('3'), findsOneWidget);
-      expect(goCalls, 0);
-      await t.pump(const Duration(seconds: 1));
-      expect(find.text('2'), findsOneWidget);
-      await t.pump(const Duration(seconds: 1));
-      expect(find.text('1'), findsOneWidget);
-      expect(goCalls, 0);
-      await t.pump(const Duration(seconds: 1));
-      expect(find.byKey(const ValueKey('countdown')), findsNothing);
-      expect(goCalls, 1);
-    });
-
-    testWidgets('the coach calling start_set starts the same countdown', (
-      t,
-    ) async {
-      await ready(t);
-      bridge.controller.add(
-        const ToolCallEvent(
-          ToolCall(callId: 'go', name: 'start_set', arguments: {}),
-        ),
-      );
-      await t.pump();
-      await t.pump();
-      expect(find.byKey(const ValueKey('countdown')), findsOneWidget);
-    });
-
-    testWidgets('tapping start twice does not run two countdowns', (t) async {
-      await ready(t);
-      await t.tap(find.byKey(const ValueKey('live-start')));
-      await t.pump();
-      await t.tap(find.byKey(const ValueKey('live-start')));
-      await t.pump(const Duration(seconds: 1));
-      bridge.controller.add(
-        const ToolCallEvent(
-          ToolCall(callId: 'go2', name: 'start_set', arguments: {}),
-        ),
-      );
-      await t.pump();
-      await t.pump(const Duration(seconds: 4));
-      expect(goCalls, 1);
-    });
-
-    testWidgets(
-      'the button stays a start button until the counter really started',
-      (t) async {
-        await ready(t);
-        await t.tap(find.byKey(const ValueKey('live-start')));
-        await t.pump(const Duration(seconds: 3));
-        // 训练页收到 go，但还没认出人、没真正开始：按钮还是“开始”，不能消失。
-        expect(find.byKey(const ValueKey('live-start')), findsOneWidget);
-        embedded!.onStarted!();
-        await t.pump();
-        expect(find.byKey(const ValueKey('live-start')), findsNothing);
-        expect(find.byKey(const ValueKey('live-pause')), findsOneWidget);
-      },
-    );
   });
 
   group('a very good set rests in place', () {
@@ -501,7 +541,7 @@ void main() {
     });
 
     testWidgets(
-      'the wrap-up line tells the coach he does not need the review',
+      'the wrap-up line tells the coach he stays on the training screen',
       (t) async {
         await open(t);
         await toSet(t);
@@ -512,9 +552,8 @@ void main() {
         final wrap = bridge.observations.firstWhere(
           (o) => o.text.contains('一句收尾'),
         );
-        expect(wrap.text, contains('不进复盘页'));
-        expect(wrap.text, isNot(contains('做得很好')));
-        expect(wrap.text, isNot(contains('去看手机上的复盘')));
+        expect(wrap.text, contains('留在训练画面休息'));
+        expect(wrap.text, isNot(contains('进入组间休息')));
       },
     );
 
@@ -534,7 +573,7 @@ void main() {
       cameraStartsSet(12);
       await endSetAndWrapUp(t, 12);
       await t.tap(find.text('开始第 2 组'));
-      await t.pump();
+      await throughCountdown(t);
       expect(find.text('第 2 / 2 组'), findsOneWidget);
     });
 
@@ -551,8 +590,8 @@ void main() {
         final wrap = bridge.observations.firstWhere(
           (o) => o.text.contains('一句收尾'),
         );
-        expect(wrap.text, contains('接下来：进复盘页'));
-        expect(wrap.text, isNot(contains('不进复盘页')));
+        expect(wrap.text, contains('进入组间休息'));
+        expect(wrap.text, isNot(contains('留在训练画面')));
       },
     );
   });
@@ -624,7 +663,7 @@ void main() {
     await toSet(t);
     await endSetAndWrapUp(t, 12);
     await t.tap(find.text('开始第 2 组'));
-    await t.pump();
+    await throughCountdown(t);
     expect(find.text('第 2 / 2 组'), findsOneWidget);
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
   });
@@ -637,33 +676,34 @@ void main() {
       cameraStartsSet(12);
       await endSetAndWrapUp(t, 12);
       await t.tap(find.text('开始第 2 组'));
-      await t.pump();
+      await throughCountdown(t);
     }
 
-    testWidgets('the rest leaves the state machine in review', (t) async {
+    testWidgets('the rest leaves the state machine in resting', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
       await endSetAndWrapUp(t, 12);
-      expect(embedded!.runtime()!.machine.state, TrainingState.review);
+      expect(embedded!.runtime()!.machine.state, TrainingState.resting);
     });
 
-    testWidgets('going to the next set takes it back from review to ready', (
+    testWidgets('the next set goes through the countdown back to guiding', (
       t,
     ) async {
       await intoSecondSet(t);
-      expect(embedded!.runtime()!.machine.state, TrainingState.ready);
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     });
 
-    testWidgets('seeing him in the second set gets a turn, as in the first', (
+    testWidgets('leaving and returning to the camera is told to the coach', (
       t,
     ) async {
       await intoSecondSet(t);
       final before = bridge.observations.length;
-      embedded!.onSeen?.call();
+      embedded!.onAway?.call(true);
+      embedded!.onAway?.call(false);
       final told = bridge.observations
           .skip(before)
-          .where((o) => o.text.contains('看到他了'));
+          .where((o) => o.text.contains('他回到镜头前了'));
       expect(told, hasLength(1));
       expect(told.single.respond, isTrue);
     });
@@ -693,7 +733,7 @@ void main() {
     await toSet(t);
     await endSetAndWrapUp(t, 12);
     await t.tap(find.text('开始第 2 组'));
-    await t.pump();
+    await throughCountdown(t);
     await endSetAndWrapUp(t, 10);
     expect(find.text('完成训练'), findsOneWidget);
     await t.tap(find.text('完成训练'));
@@ -741,7 +781,7 @@ void main() {
       errorCount: error == null ? 0 : 1,
     );
 
-    testWidgets('the opening mentions last time, body status and the name', (
+    testWidgets('the ready check mentions last time, body status and the name', (
       t,
     ) async {
       profile = const UserProfile(nickname: '小雨', goal: '减脂', injuries: ['膝盖']);
@@ -757,18 +797,21 @@ void main() {
       expect(opening, contains('他最近说过：最近膝盖不舒服'));
     });
 
-    testWidgets('the prompt carries preferences, injuries and goal', (t) async {
+    testWidgets('the prompt carries goal and injuries from the profile', (
+      t,
+    ) async {
       profile = const UserProfile(nickname: '小雨', goal: '减脂', injuries: ['膝盖']);
       await memory.addPreference('组中少说点');
       await memory.addBodyStatus('最近膝盖不舒服');
       await open(t);
       await toSet(t);
       final text = buildTrainingPrompt(capturedPrompt!);
-      expect(text, contains('小雨'));
-      expect(text, contains('减脂'));
-      expect(text, contains('伤病史：膝盖'));
-      expect(text, contains('组中少说点'));
-      expect(text, contains('最近膝盖不舒服'));
+      expect(text, contains('训练目标：减脂'));
+      expect(text, contains('伤病注意：膝盖'));
+      // 昵称和记忆走开场事实（askReady 观察），不占提示词。
+      final opening = bridge.observations.first.text;
+      expect(opening, contains('他叫小雨'));
+      expect(opening, contains('最近膝盖不舒服'));
     });
 
     testWidgets('with memory off the coach hears nothing about the past', (
@@ -867,6 +910,28 @@ void main() {
       await memory.setEnabled(true);
       expect((await memory.snapshot()).preferences, isEmpty);
     });
+
+    testWidgets('asking for the history of an exercise reads the archive', (
+      t,
+    ) async {
+      await memory.recordSet(last());
+      await open(t);
+      await toSet(t);
+      bridge.controller.add(
+        ToolCallEvent(
+          const ToolCall(
+            callId: 'h1',
+            name: 'recall_exercise_history',
+            arguments: {'exercise': '深蹲'},
+          ),
+        ),
+      );
+      await pumpAsync(t);
+      final r = bridge.toolResults['h1']!;
+      expect(r['ok'], true);
+      expect('${r['history']}', contains('徒手深蹲'));
+      expect(bridge.toolReplies['h1'], isTrue, reason: '查到的要让教练说出来');
+    });
   });
 
   group('writing memory back', () {
@@ -908,7 +973,7 @@ void main() {
         cameraStartsSet(12);
         await endSetAndWrapUp(t, 12);
         await t.tap(find.text('开始第 2 组'));
-        await t.pump();
+        await throughCountdown(t);
         cameraStartsSet(12);
         await endSetAndWrapUp(t, 12);
         await t.tap(find.text('完成训练'));
@@ -978,7 +1043,7 @@ void main() {
       cameraStartsSet(12);
       await endSetAndWrapUp(t, 12);
       await t.tap(find.text('开始第 2 组'));
-      await t.pump();
+      await throughCountdown(t);
       cameraStartsSet(12);
       await endSetAndWrapUp(t, 12);
       await t.tap(find.text('完成训练'));
@@ -986,6 +1051,8 @@ void main() {
       await t.pumpWidget(const SizedBox()); // 完成后再退出
       await pumpAsync(t);
       expect(await summaries(), hasLength(1));
+      // 道别的等待计时器：让它走完。
+      await t.pump(const Duration(seconds: 9));
     });
 
     testWidgets('with memory off nothing is written', (t) async {
@@ -1020,209 +1087,209 @@ void main() {
     });
   });
 
-  group('pause and continue', () {
-    testWidgets('the pause button pauses recognition, not just the coach', (
+  group('user pause and continue', () {
+    testWidgets('the pause button opens the forced pause page', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      embedded!.onCount(9);
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.pump();
+      expect(find.text('训练已暂停'), findsOneWidget);
+      expect(find.textContaining('你让我先停一下'), findsOneWidget);
+      expect(find.text('从第 9 次继续，还有 3 次'), findsOneWidget);
+      expect(embedded!.runtime()!.machine.state, TrainingState.forcedPause);
+    });
+
+    testWidgets('continuing starts counting at the stopped rep', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      embedded!.onCount(9);
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.pump();
+      await t.tap(find.text('再试'));
+      await t.pump();
+      // 新的训练页从第 9 次起数，不是从 0。
+      expect(embedded!.startFromRep, 9);
+      expect(find.text('09'), findsOneWidget);
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+    });
+
+    testWidgets('a set that was paused is marked in its result', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      embedded!.onCount(9);
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.pump();
+      await t.tap(find.text('再试'));
+      await t.pump();
+      await endSetAndWrapUp(t, 12);
+      expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+      expect(find.text('这一组中途暂停过一次'), findsOneWidget);
+    });
+
+    testWidgets('the pause page can end the training, keeping the reps', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
+      embedded!.onCount(9);
       await t.pump();
-      final ctrl = embedded!.controller!;
-      var paused = 0, resumed = 0;
-      // 替身训练页把遥控器挂上，页面点暂停时应该调用它。
-      ctrlHooks(ctrl, onPause: () => paused++, onResume: () => resumed++);
       await t.tap(find.byKey(const ValueKey('live-pause')));
       await t.pump();
-      expect(paused, 1);
-      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.tap(find.text('结束训练'));
       await t.pump();
-      expect(resumed, 1);
+      expect(find.text('今天的训练完成了'), findsOneWidget);
+      expect(find.text('共 1 组，累计 9 次'), findsOneWidget);
+      await t.pump(const Duration(seconds: 9));
     });
 
-    testWidgets(
-      'continuing from the forced review starts counting at the stopped rep',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        bridge.controller.add(
-          ToolCallEvent(
-            const ToolCall(callId: 'c-r', name: 'start_review', arguments: {}),
-          ),
-        );
-        await pumpAsync(t);
-        embedded!.onCount(9);
-        embedded!.onSetStopped('review', 9);
-        await t.pump();
-        expect(find.text('训练已暂停'), findsOneWidget);
-        await t.tap(find.text('继续训练'));
-        await t.pump();
-        // 新的训练页从第 9 次起数，不是从 0。
-        expect(embedded!.startFromRep, 9);
-        expect(find.text('09'), findsOneWidget);
-      },
-    );
-
-    testWidgets('restarting the set counts from zero again', (t) async {
+    testWidgets('a worker timeout voids the set and counts down again', (
+      t,
+    ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      bridge.controller.add(
-        ToolCallEvent(
-          const ToolCall(callId: 'c-r', name: 'start_review', arguments: {}),
-        ),
+      embedded!.onCount(5);
+      embedded!.onSetStopped('worker_timeout', 5);
+      await t.pump();
+      expect(
+        find.byKey(const ValueKey('worker-timeout-notice')),
+        findsOneWidget,
       );
-      await pumpAsync(t);
-      embedded!.onSetStopped('review', 9);
-      await t.pump();
-      await t.tap(find.text('重新训练'));
-      await t.pump();
+      expect(find.byKey(const ValueKey('countdown-number')), findsOneWidget);
+      expect(
+        bridge.observations.where((o) => o.text.contains('不算一组')),
+        hasLength(1),
+      );
+      await throughCountdown(t);
       expect(embedded!.startFromRep, 0);
       expect(find.text('00'), findsOneWidget);
     });
 
-    testWidgets('a forced-review set is marked in its result', (t) async {
+    testWidgets('a set that stopped below the minimum restarts, not records', (
+      t,
+    ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      bridge.controller.add(
-        ToolCallEvent(
-          const ToolCall(callId: 'c-r', name: 'start_review', arguments: {}),
-        ),
-      );
-      await pumpAsync(t);
-      embedded!.onSetStopped('review', 9);
+      embedded!.onSetStopped('lost_person', 1);
       await t.pump();
-      await t.tap(find.text('继续训练'));
+      expect(find.byKey(const ValueKey('countdown-number')), findsOneWidget);
+      await throughCountdown(t);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+      expect((await LocalMemoryStore(memKv).load('u1')).history, isEmpty);
+    });
+
+    testWidgets('leaving the frame too long pauses the set', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      embedded!.onCount(4);
       await t.pump();
-      await endSetAndWrapUp(t, 12);
-      expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+      embedded!.onAwayTooLong?.call();
+      await t.pump();
+      expect(find.text('训练已暂停'), findsOneWidget);
+      expect(find.text('从第 4 次继续，还有 8 次'), findsOneWidget);
     });
   });
 
-  group('forced review waits for the coach to finish speaking', () {
-    void startReview() => bridge.controller.add(
-      const ToolCallEvent(
-        ToolCall(callId: 'c-r', name: 'start_review', arguments: {}),
-      ),
-    );
-
-    /// 用替身接住“停止识别”的遥控，返回收到的停止原因。
-    Future<List<String>> watchStops(WidgetTester t) async {
-      final stops = <String>[];
-      embedded!.controller!.attach(
-        pause: () {},
-        resume: () {},
-        stop: stops.add,
-        isPaused: () => false,
-      );
-      return stops;
-    }
-
-    testWidgets('recognition keeps running while the coach is still talking', (
+  group('forced pause waits for the coach to finish speaking', () {
+    testWidgets('the page stays until the coach finishes the stop line', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
+      errorRun(t, 6); // 连续 6 次错误：代码触发强制暂停
+      await t.pump();
+      expect(
+        bridge.observations.where((o) => o.text.contains('系统已强制暂停')),
+        hasLength(1),
+      );
+      // 教练开口了但还没说完：仍停在做组页。
       bridge.controller.add(const CoachAudioStart('r1'));
       await t.pump(const Duration(seconds: 6));
-      expect(stops, isEmpty, reason: '教练还在说，不能停');
-    });
-
-    testWidgets('it stops as soon as the coach finishes', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
-      bridge.controller.add(const CoachAudioStart('r1'));
-      await t.pump(const Duration(seconds: 2));
-      expect(stops, isEmpty);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
       bridge.controller.add(const CoachAudioEnd('r1'));
+      // 音频结束经微任务送达闸门后才 setState 排帧，需再泵一帧才渲染暂停页。
       await t.pump();
-      expect(stops, ['review']);
+      await t.pump();
+      expect(find.text('训练已暂停'), findsOneWidget);
+      expect(find.text('塌腕'), findsOneWidget);
+      expect(find.text('第 1、2、3、4、5、6 次'), findsOneWidget);
     });
 
-    testWidgets('a longer line is not cut off at three seconds', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
-      bridge.controller.add(const CoachAudioStart('r1'));
-      await t.pump(const Duration(seconds: 5));
-      expect(stops, isEmpty);
-      bridge.controller.add(const CoachAudioEnd('r1'));
-      await t.pump();
-      expect(stops, ['review']);
-    });
-
-    testWidgets('if the coach never speaks it still stops after a short wait', (
+    testWidgets('if the coach never speaks it still pauses after a short wait', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
+      errorRun(t, 6);
       await t.pump(const Duration(seconds: 2));
-      expect(stops, isEmpty);
-      await t.pump(const Duration(seconds: 2));
-      expect(stops, ['review']);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+      await t.pump(const Duration(seconds: 1));
+      expect(find.text('训练已暂停'), findsOneWidget);
     });
 
     testWidgets('a line that never ends is capped', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
+      errorRun(t, 6);
       bridge.controller.add(const CoachAudioStart('r1'));
-      await t.pump(const Duration(seconds: 9));
-      expect(stops, ['review']);
+      await t.pump(const Duration(seconds: 8));
+      expect(find.text('训练已暂停'), findsOneWidget);
     });
 
-    testWidgets('the end of an earlier count does not stop it early', (
+    testWidgets('the end of an earlier count does not pause it early', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      final stops = await watchStops(t);
-      startReview();
-      await pumpAsync(t);
+      errorRun(t, 6);
       // 这时到达的是上一次报数的结束，教练还没开始说“停下”。
       bridge.controller.add(const CoachAudioEnd('count'));
       await t.pump();
-      expect(stops, isEmpty);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     });
 
-    testWidgets('a pending stop never reaches the next set', (t) async {
+    testWidgets('a pending pause never reaches the next set', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      startReview();
-      await pumpAsync(t);
-      // 教练还没说完，用户已经停下并进了动作暂停页，选择“重新训练”开始新的一组。
-      embedded!.onSetStopped('user_stop', 9);
-      await t.pump();
-      await t.tap(find.text('重新训练'));
-      await t.pump();
-      final stops = await watchStops(t);
-      // 这时旧的“教练说完”到达：不应该去停新的一组。
+      errorRun(t, 6);
+      // 教练还没说完，用户已经停下并结束了这一组，进了休息。
+      await endSetAndWrapUp(t, 9);
+      expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+      // 这时旧的“教练说完”到达：不应该把休息切成暂停。
       bridge.controller.add(const CoachAudioStart('old'));
       bridge.controller.add(const CoachAudioEnd('old'));
       await t.pump(const Duration(seconds: 10));
-      expect(stops, isEmpty, reason: '新的一组不能被上一组的等待停掉');
+      expect(find.text('训练已暂停'), findsNothing);
+      expect(embedded!.runtime()!.machine.state, TrainingState.resting);
+    });
+
+    testWidgets('four in a row warns once, without pausing', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      errorRun(t, 4);
+      await t.pump();
+      expect(
+        bridge.observations.where((o) => o.text.contains('达到预警线')),
+        hasLength(1),
+      );
+      expect(find.text('训练已暂停'), findsNothing);
+      expect(find.text('同类错误连续 4 次'), findsOneWidget);
     });
   });
 
@@ -1279,108 +1346,41 @@ void main() {
           ),
         );
 
-    testWidgets(
-      'start_review makes the next stop open the forced review page',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        embedded!.onCount(9);
-        call('start_review');
-        await pumpAsync(t);
-        expect(bridge.toolResults['c-start_review'], {'ok': true});
-        embedded!.onSetStopped('review', 9);
-        await t.pump();
-        expect(find.text('训练已暂停'), findsOneWidget);
-        expect(find.text('从第 9 次继续，还有 3 次'), findsOneWidget);
-      },
-    );
-
-    testWidgets('a second start_review in the same set is refused', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      call('start_review');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-start_review'], {'ok': true});
-      bridge.toolResults.clear();
-      call('start_review');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-start_review']!['ok'], false);
-    });
-
-    testWidgets('continuing from the forced review returns to the camera', (
+    testWidgets('start_set in the rest starts the next set countdown', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      call('start_review');
-      await pumpAsync(t);
-      embedded!.onCount(9);
-      embedded!.onSetStopped('review', 9);
-      await t.pump();
-      await t.tap(find.text('继续训练'));
-      await t.pump();
-      expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
-    });
-
-    testWidgets('restarting from the forced review does not record the set', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      call('start_review');
-      await pumpAsync(t);
-      embedded!.onSetStopped('review', 9);
-      await t.pump();
-      await t.tap(find.text('重新训练'));
-      await t.pump();
-      expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
-      expect(find.text('第 1 / 2 组'), findsOneWidget);
-    });
-
-    testWidgets('set_rest_time lengthens the rest', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      flawedReps([2, 5, 8]);
-      call('set_rest_time', {'seconds': 90});
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-set_rest_time'], {'ok': true, 'total': 90});
       await endSetAndWrapUp(t, 12);
-      expect(find.text('/ 90s'), findsOneWidget);
+      call('start_set');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-start_set'], {'ok': true});
+      expect(find.byKey(const ValueKey('countdown-number')), findsOneWidget);
+      await throughCountdown(t);
+      expect(find.text('第 2 / 2 组'), findsOneWidget);
     });
 
-    testWidgets('a shorter rest is refused, and the coach is told why', (
-      t,
-    ) async {
+    testWidgets('start_set while guiding is refused', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      flawedReps([2, 5, 8]);
-      call('set_rest_time', {'seconds': 30});
+      call('start_set');
       await pumpAsync(t);
-      final r = bridge.toolResults['c-set_rest_time']!;
-      expect(r['ok'], false);
-      expect(r['reason'], contains('只能调长'));
-      await endSetAndWrapUp(t, 12);
-      expect(find.text('/ 45s'), findsOneWidget, reason: '没有改');
+      expect(bridge.toolResults['c-start_set']!['ok'], false);
     });
 
-    testWidgets('"give me another half minute" adds to the rest', (t) async {
+    testWidgets('extend_rest lengthens the rest', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
       flawedReps([2, 5, 8]);
       await endSetAndWrapUp(t, 12);
-      expect(find.text('/ 45s'), findsOneWidget);
-      call('set_rest_time', {'extra_seconds': 30});
+      call('extend_rest', {'seconds': 30});
       await pumpAsync(t);
-      expect(bridge.toolResults['c-set_rest_time'], {'ok': true, 'total': 75});
+      expect(bridge.toolResults['c-extend_rest'], {'ok': true, 'total': 75});
       expect(find.text('/ 75s'), findsOneWidget);
-      call('set_rest_time', {'extra_seconds': 30});
+      call('extend_rest', {'seconds': 30});
       await pumpAsync(t);
       expect(find.text('/ 105s'), findsOneWidget, reason: '再加一次就再加');
     });
@@ -1392,19 +1392,31 @@ void main() {
       await toSet(t);
       cameraStartsSet(12);
       flawedReps([2, 5, 8]);
-      call('set_rest_time', {'extra_seconds': 30});
+      call('extend_rest', {'seconds': 30});
       await pumpAsync(t);
-      expect(bridge.toolResults['c-set_rest_time']!['ok'], true);
+      expect(bridge.toolResults['c-extend_rest'], {'ok': true, 'total': 75});
       await endSetAndWrapUp(t, 12);
       expect(find.text('/ 75s'), findsOneWidget);
     });
 
-    testWidgets('finish_training waits for him to say yes', (t) async {
+    testWidgets('an absurd rest time is refused and nothing changes', (
+      t,
+    ) async {
       await open(t);
       await toSet(t);
-      call('finish_training', {'early': true});
+      call('extend_rest', {'seconds': 2});
       await pumpAsync(t);
-      final first = bridge.toolResults['c-finish_training']!;
+      final r = bridge.toolResults['c-extend_rest']!;
+      expect(r['ok'], false);
+      expect(r['reason'], contains('不合理'));
+    });
+
+    testWidgets('end_session waits for him to say yes', (t) async {
+      await open(t);
+      await toSet(t);
+      call('end_session');
+      await pumpAsync(t);
+      final first = bridge.toolResults['c-end_session']!;
       expect(first['ok'], false);
       expect(first['reason'], contains('确认'));
       expect(find.text('今天的训练完成了'), findsNothing);
@@ -1412,9 +1424,14 @@ void main() {
       // 他回答之后再调用，才执行。
       bridge.controller.add(const UserTranscript('嗯，结束吧'));
       await pumpAsync(t);
-      call('finish_training', {'early': true});
+      call('end_session');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-finish_training'], {'ok': true});
+      expect(bridge.toolResults['c-end_session'], {'ok': true});
+      expect(
+        bridge.toolReplies['c-end_session'],
+        isFalse,
+        reason: '道别由 sayFarewell 说，不再另回一句',
+      );
       expect(find.text('今天的训练完成了'), findsOneWidget);
       // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
       await t.pump(const Duration(seconds: 9));
@@ -1425,122 +1442,115 @@ void main() {
     ) async {
       await open(t);
       await toSet(t);
-      call('finish_training');
+      call('end_session');
       await pumpAsync(t);
-      call('finish_training');
+      call('end_session');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-finish_training']!['ok'], false);
+      expect(bridge.toolResults['c-end_session']!['ok'], false);
       expect(find.text('今天的训练完成了'), findsNothing);
     });
 
-    testWidgets(
-      'end_set stops the camera, and the page then wraps the set up',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        final stops = <String>[];
-        embedded!.controller!.attach(
-          pause: () {},
-          resume: () {},
-          stop: stops.add,
-          isPaused: () => false,
-        );
-        embedded!.onCount(9);
-        embedded!.runtime()!.session.orchestrator.repCount = 9;
-        call('end_set');
-        await pumpAsync(t);
-        expect(stops, ['coach_end']);
-        expect(bridge.toolResults['c-end_set']!['ok'], true);
-        expect(
-          bridge.toolReplies['c-end_set'],
-          false,
-          reason: '收尾由“一组结束”的观察触发，不另说一句',
-        );
-        // 训练页停下后回报原因，页面照常走一组结束。
-        embedded!.onSetStopped('coach_end', 9);
-        await t.pump();
-        final wrap = bridge.observations.firstWhere(
-          (o) => o.text.contains('一句收尾'),
-        );
-        expect(wrap.text, contains('完成9次'));
-        expect(
-          embedded!.runtime()!.machine.state,
-          TrainingState.setEnd,
-          reason: '页面和教练这边一起到了“一组结束”',
-        );
-      },
-    );
+    testWidgets('end_session: a safety word is not his yes', (t) async {
+      await open(t);
+      await toSet(t);
+      call('end_session');
+      await pumpAsync(t);
+      bridge.controller.add(const UserTranscript('我膝盖好疼'));
+      await pumpAsync(t);
+      call('end_session');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-end_session']!['ok'], false);
+      expect(find.text('今天的训练完成了'), findsNothing);
+    });
 
-    testWidgets(
-      '"you counted wrong" changes the count on screen and for the coach',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        final counts = <int>[];
-        embedded!.controller!.attachSetCount((n) {
-          counts.add(n);
-          return true;
-        });
-        embedded!.runtime()!.session.orchestrator.repCount = 8;
-        call('correct_rep_count', {'count': 7});
-        await pumpAsync(t);
-        expect(bridge.toolResults['c-correct_rep_count'], {
-          'ok': true,
-          'count': 7,
-        });
-        expect(counts, [7], reason: '训练页的屏幕和记录要跟着改');
-        expect(embedded!.runtime()!.session.orchestrator.repCount, 7);
-      },
-    );
-
-    testWidgets('"pause" then "you counted wrong" is the natural order', (
+    testWidgets('end_session: a change of state cancels the question', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      await t.pump();
-      final counts = <int>[];
-      embedded!.controller!.attach(
-        pause: () {},
-        resume: () {},
-        stop: (_) {},
-        isPaused: () => false,
-      );
-      embedded!.controller!.attachSetCount((n) {
-        counts.add(n);
-        return true;
-      });
-      await t.tap(find.byKey(const ValueKey('live-pause')));
-      await t.pump();
-      expect(embedded!.runtime()!.machine.state, TrainingState.paused);
-      call('correct_rep_count', {'count': 3});
+      call('end_session');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-correct_rep_count'], {
-        'ok': true,
-        'count': 3,
-      });
-      expect(counts, [3]);
+      bridge.controller.add(const UserTranscript('等一下'));
+      await pumpAsync(t);
+      // 这一组真正结束并进休息（收尾话说完）：状态变了，之前的提问不再算数，要重新问。
+      await endSetAndWrapUp(t, 12);
+      call('end_session');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-end_session']!['ok'], false);
     });
 
-    testWidgets(
-      'a set that already ended cannot be corrected, and he is told',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        embedded!.onCount(12);
-        embedded!.onSetStopped('user_stop', 12);
-        await t.pump();
-        call('correct_rep_count', {'count': 11});
-        await pumpAsync(t);
-        final r = bridge.toolResults['c-correct_rep_count']!;
-        expect(r['ok'], false);
-        expect(r['reason'], contains('已经结束'));
-      },
-    );
+    testWidgets('finishing mid-set keeps the reps done so far', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      embedded!.onCount(9);
+      call('end_session');
+      await pumpAsync(t);
+      bridge.controller.add(const UserTranscript('结束吧'));
+      await pumpAsync(t);
+      call('end_session');
+      await pumpAsync(t);
+      expect(find.text('今天的训练完成了'), findsOneWidget);
+      expect(
+        find.text('共 1 组，累计 9 次'),
+        findsOneWidget,
+        reason: '做到一半的 9 次要算进去',
+      );
+      // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
+      await t.pump(const Duration(seconds: 9));
+    });
+
+    testWidgets('adjust_weight records the weight silently', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      call('adjust_weight', {'kg': 20});
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-adjust_weight'], {'ok': true});
+      expect(bridge.toolReplies['c-adjust_weight'], isFalse);
+      expect(embedded!.runtime()!.session.orchestrator.weightKg, 20);
+      await endSetAndWrapUp(t, 12);
+      final wrap = bridge.observations.lastWhere(
+        (o) => o.text.contains('一句收尾'),
+      );
+      expect(wrap.text, contains('重量20公斤'));
+    });
+
+    testWidgets('an absurd weight is refused', (t) async {
+      await open(t);
+      await toSet(t);
+      call('adjust_weight', {'kg': 0});
+      await pumpAsync(t);
+      final r = bridge.toolResults['c-adjust_weight']!;
+      expect(r['ok'], false);
+      expect(r['reason'], contains('不合理'));
+    });
+
+    testWidgets('skip_action moves to the next exercise demo', (t) async {
+      await open(
+        t,
+        exercises: const [
+          PlannedExercise(name: '徒手深蹲', code: 'seated_chest_press', sets: 1),
+          PlannedExercise(name: '箭步蹲', code: 'flat_chest_press', sets: 1),
+        ],
+      );
+      await toSet(t);
+      call('skip_action');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-skip_action'], {'ok': true});
+      expect(find.text('看完了，摆放手机'), findsOneWidget);
+      expect(find.text('第 2 / 2 个动作'), findsOneWidget);
+    });
+
+    testWidgets('skip_action before anything started is refused', (t) async {
+      await open(t);
+      // 教练在机位引导页才建立；走到“准备好了吗”（组还没开始）才有会话处理工具。
+      await toReadyCheck(t);
+      call('skip_action');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-skip_action']!['ok'], false);
+    });
 
     testWidgets('the same-error run is shown while it lasts, then it goes', (
       t,
@@ -1548,11 +1558,14 @@ void main() {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      embedded!.onCount(5);
-      flawedReps([3, 4, 5]);
+      errorRun(t, 3);
       await t.pump();
       expect(find.text('同类错误连续 3 次'), findsOneWidget);
-      embedded!.onCount(9); // 后面几次都做对了：他改过来了
+      // 后面一次做对了：连续段断了。
+      embedded!.runtime()!.session.onPerception(
+        const RepPhaseEvent(4000, phase: RepPhase.peak, repIndex: 4),
+      );
+      embedded!.onCount(4);
       await t.pump();
       expect(find.byKey(const ValueKey('live-consecutive')), findsNothing);
     });
@@ -1578,30 +1591,29 @@ void main() {
       await toSet(t);
       cameraStartsSet(12);
       flawedReps([2, 5, 8]);
-      await endSetAndWrapUp(t, 12); // 现在在复盘页休息
-      call('pause_training');
+      await endSetAndWrapUp(t, 12); // 现在在休息页
+      call('pause');
       await pumpAsync(t);
-      final r = bridge.toolResults['c-pause_training']!;
+      final r = bridge.toolResults['c-pause']!;
       expect(r['ok'], false);
       expect(
-        bridge.toolReplies['c-pause_training'],
+        bridge.toolReplies['c-pause'],
         true,
         reason: '没做成的，休息里也要让教练告诉他',
       );
       expect(
         embedded!.runtime()!.machine.state,
-        isNot(TrainingState.paused),
+        isNot(TrainingState.forcedPause),
         reason: '状态机不能停在暂停，不然之后开始下一组也开不了',
       );
     });
 
     testWidgets('pausing before the set has started is refused', (t) async {
       await open(t);
-      await toSet(t);
-      call('pause_training');
+      await toReadyCheck(t);
+      call('pause');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-pause_training']!['ok'], false);
-      expect(embedded!.runtime()!.machine.state, isNot(TrainingState.paused));
+      expect(bridge.toolResults['c-pause']!['ok'], false);
     });
 
     testWidgets('"continue" works when the system stopped recognition', (
@@ -1622,44 +1634,56 @@ void main() {
         stop: (_) {},
         isPaused: () => stalled,
       );
-      call('start_set');
+      call('resume');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-start_set'], {'ok': true});
+      expect(bridge.toolResults['c-resume'], {'ok': true});
       expect(resumed, 1);
-      expect(embedded!.runtime()!.machine.state, TrainingState.inSet);
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     });
 
-    testWidgets('ending the set while paused still wraps the set up', (
+    testWidgets('a voice pause really pauses, and resume continues the set', (
       t,
     ) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
+      embedded!.onCount(5);
       await t.pump();
-      ctrlHooks(embedded!.controller!, onPause: () {}, onResume: () {});
-      await t.tap(find.byKey(const ValueKey('live-pause')));
-      await t.pump();
-      expect(embedded!.runtime()!.machine.state, TrainingState.paused);
-      embedded!.onCount(9);
-      await t.tap(find.byKey(const ValueKey('live-endset')));
-      await t.pump();
-      final wrap = bridge.observations.where((o) => o.text.contains('一句收尾'));
-      expect(wrap, isNotEmpty, reason: '暂停着点结束，教练也要收到一组结束');
-      expect(embedded!.runtime()!.machine.state, TrainingState.setEnd);
+      call('pause');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-pause'], {'ok': true});
+      expect(find.text('训练已暂停'), findsOneWidget);
+      expect(embedded!.runtime()!.machine.state, TrainingState.forcedPause);
+
+      call('resume');
+      await pumpAsync(t);
+      expect(bridge.toolResults['c-resume'], {'ok': true});
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+      expect(embedded!.startFromRep, 5);
     });
 
-    testWidgets('end_set while paused says to continue first', (t) async {
+    testWidgets(
+      'saying "continue" while paused resumes, whichever tool he picks',
+      (t) async {
+        await open(t);
+        await toSet(t);
+        cameraStartsSet(12);
+        call('pause');
+        await pumpAsync(t);
+        call('start_set');
+        await pumpAsync(t);
+        expect(bridge.toolResults['c-start_set'], {'ok': true});
+        expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+      },
+    );
+
+    testWidgets('resuming when not paused is refused', (t) async {
       await open(t);
       await toSet(t);
       cameraStartsSet(12);
-      ctrlHooks(embedded!.controller!, onPause: () {}, onResume: () {});
-      call('pause_training');
+      call('resume');
       await pumpAsync(t);
-      call('end_set');
-      await pumpAsync(t);
-      final r = bridge.toolResults['c-end_set']!;
-      expect(r['ok'], false);
-      expect(r['reason'], contains('先继续'));
+      expect(bridge.toolResults['c-resume']!['ok'], false);
     });
 
     testWidgets('a refusal in the rest page is spoken, not swallowed', (
@@ -1670,169 +1694,10 @@ void main() {
       cameraStartsSet(12);
       flawedReps([2, 5, 8]);
       await endSetAndWrapUp(t, 12);
-      call('resume_training');
+      call('resume');
       await pumpAsync(t);
-      expect(bridge.toolResults['c-resume_training']!['ok'], false);
-      expect(bridge.toolReplies['c-resume_training'], true);
-    });
-
-    testWidgets('finish_training: a safety word is not his yes', (t) async {
-      await open(t);
-      await toSet(t);
-      call('finish_training');
-      await pumpAsync(t);
-      bridge.controller.add(const UserTranscript('我膝盖好疼'));
-      await pumpAsync(t);
-      call('finish_training');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-finish_training']!['ok'], false);
-      expect(find.text('今天的训练完成了'), findsNothing);
-    });
-
-    testWidgets('finish_training: a change of stage cancels the question', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      call('finish_training');
-      await pumpAsync(t);
-      bridge.controller.add(const UserTranscript('等一下'));
-      await pumpAsync(t);
-      // 这一组结束了：之前的提问不再算数，要重新问。
-      embedded!.onCount(12);
-      embedded!.onSetStopped('user_stop', 12);
-      await t.pump();
-      call('finish_training');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-finish_training']!['ok'], false);
-    });
-
-    testWidgets('finishing mid-set keeps the reps done so far', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      embedded!.onCount(9);
-      call('finish_training');
-      await pumpAsync(t);
-      bridge.controller.add(const UserTranscript('结束吧'));
-      await pumpAsync(t);
-      call('finish_training');
-      await pumpAsync(t);
-      expect(find.text('今天的训练完成了'), findsOneWidget);
-      expect(
-        find.text('共 1 组，累计 9 次'),
-        findsOneWidget,
-        reason: '做到一半的 9 次要算进去',
-      );
-      // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
-      await t.pump(const Duration(seconds: 9));
-    });
-
-    testWidgets('a corrected count also drops the page\'s own later errors', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      embedded!.controller!.attachSetCount((_) => true);
-      embedded!.onCount(8);
-      flawedReps([2, 8]);
-      call('correct_rep_count', {'count': 7});
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-correct_rep_count']!['ok'], true);
-      embedded!.onCount(7);
-      embedded!.onSetStopped('user_stop', 7);
-      await t.pump();
-      await t.pump(const Duration(seconds: 6)); // 收尾话的兜底超时
-      expect(find.textContaining('第 2 次'), findsWidgets);
-      expect(find.textContaining('第 2、8 次'), findsNothing);
-    });
-
-    testWidgets('a count the screen refuses is not changed on the coach side', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      embedded!.controller!.attachSetCount((_) => false); // 训练页已经在停止中
-      embedded!.runtime()!.session.orchestrator.repCount = 8;
-      call('correct_rep_count', {'count': 7});
-      await pumpAsync(t);
-      final r = bridge.toolResults['c-correct_rep_count']!;
-      expect(r['ok'], false);
-      expect(r['reason'], contains('改不了'));
-      expect(
-        embedded!.runtime()!.session.orchestrator.repCount,
-        8,
-        reason: '屏幕没改成，教练这边也不能改',
-      );
-    });
-
-    testWidgets('a voice pause really pauses recognition, and so does resume', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      var paused = 0, resumed = 0;
-      ctrlHooks(
-        embedded!.controller!,
-        onPause: () => paused++,
-        onResume: () => resumed++,
-      );
-      call('pause_training');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-pause_training'], {'ok': true});
-      expect(paused, 1);
-      expect(embedded!.runtime()!.machine.state, TrainingState.paused);
-
-      call('resume_training');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-resume_training'], {'ok': true});
-      expect(resumed, 1);
-      expect(embedded!.runtime()!.machine.state, TrainingState.inSet);
-    });
-
-    testWidgets(
-      'saying "continue" while paused resumes, whichever tool he picks',
-      (t) async {
-        await open(t);
-        await toSet(t);
-        cameraStartsSet(12);
-        var paused = 0, resumed = 0;
-        ctrlHooks(
-          embedded!.controller!,
-          onPause: () => paused++,
-          onResume: () => resumed++,
-        );
-        call('pause_training');
-        await pumpAsync(t);
-        call('start_set');
-        await pumpAsync(t);
-        expect(bridge.toolResults['c-start_set'], {'ok': true});
-        expect(resumed, 1);
-        expect(embedded!.runtime()!.machine.state, TrainingState.inSet);
-      },
-    );
-
-    testWidgets('resuming when not paused is refused', (t) async {
-      await open(t);
-      await toSet(t);
-      cameraStartsSet(12);
-      call('resume_training');
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-resume_training']!['ok'], false);
-    });
-
-    testWidgets('an absurd rest time is refused and nothing changes', (
-      t,
-    ) async {
-      await open(t);
-      await toSet(t);
-      call('set_rest_time', {'seconds': 5});
-      await pumpAsync(t);
-      expect(bridge.toolResults['c-set_rest_time']!['ok'], false);
+      expect(bridge.toolResults['c-resume']!['ok'], false);
+      expect(bridge.toolReplies['c-resume'], true);
     });
   });
 
@@ -1859,10 +1724,10 @@ void main() {
                 required prompt,
                 required facts,
                 required link,
-                transportFactory,
                 bridgeOverride,
                 tone,
                 mic,
+                machine,
               }) async {
                 link.value = CoachLink.unavailable;
                 return null;
@@ -1879,6 +1744,10 @@ void main() {
     );
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await t.tap(find.text('摆好了，开始'));
+    await t.pump();
+    await t.tap(find.text('准备好了'));
+    await throughCountdown(t);
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
     embedded!.onCount(5);
     await t.pump();
@@ -1917,10 +1786,10 @@ void main() {
                   required prompt,
                   required facts,
                   required link,
-                  transportFactory,
                   bridgeOverride,
                   tone,
                   mic,
+                  machine,
                 }) {
                   calls++;
                   attempts = calls;
@@ -1935,6 +1804,11 @@ void main() {
                     link: link,
                     bridgeOverride: bridge,
                     mic: NoMic(),
+                    machine: machine,
+                    localSpeech: TrainingSpeech(
+                      engine: NoTts(),
+                      cooldown: const Duration(milliseconds: 1500),
+                    ),
                   );
                 },
             setBuilder: (context, hooks) {
@@ -1954,6 +1828,11 @@ void main() {
         await t.pump(const Duration(milliseconds: 5));
         await pumpAsync(t);
       }
+      // 走到组中，连接状态才显示在覆盖层上。
+      await t.tap(find.text('摆好了，开始'));
+      await pumpAsync(t);
+      await t.tap(find.text('准备好了'));
+      await throughCountdown(t);
     }
 
     testWidgets('a first failure is retried automatically', (t) async {
@@ -1989,7 +1868,7 @@ void main() {
   });
 
   test('training prompt types are importable from the page layer', () {
-    expect(const TrainingPromptInput().exerciseName, '');
+    expect(const TrainingPromptInput().currentAction, '无');
     expect(TrainingState.values, isNotEmpty);
   });
 }

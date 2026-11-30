@@ -37,7 +37,6 @@ class CoachContextLoader {
   Future<CoachContext> load({
     required String exerciseName,
     String? exerciseCode,
-    required String todayPlan,
     required bool firstExerciseOfDay,
     required int targetReps,
     required int totalSets,
@@ -69,7 +68,6 @@ class CoachContextLoader {
       profile: _profile!,
       memory: snap,
       exerciseName: exerciseName,
-      todayPlan: todayPlan,
       firstExerciseOfDay: firstExerciseOfDay,
       targetReps: targetReps,
       totalSets: totalSets,
@@ -98,27 +96,28 @@ class CoachContext {
     required UserProfile profile,
     required MemorySnapshot memory,
     required String exerciseName,
-    required String todayPlan,
     required bool firstExerciseOfDay,
     required int targetReps,
     required int totalSets,
     required String partOfDay,
     String? todayBodyPart,
   }) {
+    // 模板变量只填拿得到的事实：档案里没有性别、生理期，电话状态也没有
+    // 现成字段，一律保持“无”，不编造。实时进度变量由运行时在每次构建
+    // 提示词时用编排器的数据覆盖（见 CoachRuntime.promptNow）。
     return CoachContext(
       exerciseGrowth: memory.thisExerciseGrowth,
       prompt: TrainingPromptInput(
-        nickname: profile.nickname ?? '',
-        goal: profile.goal ?? '未知',
-        level: profile.level ?? '未知',
-        injuries: profile.injuries,
-        bodyStatus: memory.bodyStatus,
-        preferences: memory.preferences,
-        recentSummaries: memory.recentSummaries,
-        todayPlan: todayPlan,
-        firstTime: memory.firstTimeUser,
-        exerciseName: exerciseName,
-        growth: memory.growth,
+        goal: profile.goal ?? '无',
+        experienceLevel: profile.level ?? '无',
+        injuryNotes: profile.injuries.isEmpty ? '无' : profile.injuries.join('、'),
+        currentAction: exerciseName,
+        currentSet: '1',
+        totalSets: '$totalSets',
+        currentRep: '0',
+        consecutiveCorrect: '0',
+        consecutiveErrors: '0',
+        stageHint: '正在看动作演示，未开始检测',
       ),
       facts: OpeningFacts(
         exerciseName: exerciseName,

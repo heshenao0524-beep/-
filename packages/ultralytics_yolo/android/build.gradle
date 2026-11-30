@@ -105,6 +105,8 @@ android {
         implementation("androidx.camera:camera-camera2:1.6.0")
         implementation("androidx.camera:camera-lifecycle:1.6.0")
         implementation("androidx.camera:camera-view:1.6.0")
+        // 训练录像：VideoCapture<Recorder> 与 Preview + ImageAnalysis 并存（仅视频，不启用音频）。
+        implementation("androidx.camera:camera-video:1.6.0")
         implementation("androidx.core:core-ktx:1.18.0")
         implementation("androidx.appcompat:appcompat:1.7.1")
         implementation("com.google.guava:guava:33.6.0-android")

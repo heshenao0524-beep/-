@@ -29,7 +29,6 @@ MemoryService _memory(MemoryKeyValueStore kv, {String userId = 'u1'}) =>
 Future<CoachContext> _load(CoachContextLoader l) => l.load(
   exerciseName: '蝴蝶机夹胸',
   exerciseCode: 'pec_fly_handle',
-  todayPlan: '蝴蝶机夹胸',
   firstExerciseOfDay: true,
   targetReps: 12,
   totalSets: 3,
@@ -57,10 +56,11 @@ void main() {
       );
       for (final c in [a, b]) {
         final text = buildTrainingPrompt(c.prompt);
-        expect(text, contains('小雨'));
+        expect(text, contains('减脂'));
         expect(text, contains('左肩旧伤'));
-        expect(text, contains('组中少说点'));
-        expect(text, contains('最近膝盖不舒服'));
+        // 名字和身体近况走开场事实，askReady 时告诉教练。
+        expect(c.facts.nickname, '小雨');
+        expect(c.facts.bodyStatusNote, contains('最近膝盖不舒服'));
       }
       expect(buildTrainingPrompt(a.prompt), buildTrainingPrompt(b.prompt));
     },
@@ -74,10 +74,10 @@ void main() {
       final profile = _FakeProfile(const UserProfile(nickname: '小雨'));
       final loader = CoachContextLoader(memory: memory, profileLoader: profile);
       await _load(loader);
-      await memory.addPreference('多鼓励我');
+      await memory.addBodyStatus('最近膝盖不舒服');
       final again = await _load(loader);
       expect(profile.calls, 1);
-      expect(buildTrainingPrompt(again.prompt), contains('多鼓励我'));
+      expect(again.facts.bodyStatusNote, contains('最近膝盖不舒服'));
     },
   );
 
@@ -91,9 +91,9 @@ void main() {
       );
       final c = await _load(loader);
       final text = buildTrainingPrompt(c.prompt);
-      expect(text, contains('小雨'));
-      expect(text, contains('目标：未知'));
-      expect(text, contains('伤病史：无'));
+      expect(c.facts.nickname, '小雨');
+      expect(text, contains('训练目标：无'));
+      expect(text, contains('伤病注意：无'));
     },
   );
 
@@ -105,7 +105,8 @@ void main() {
         profileLoader: _FakeProfile(const UserProfile()),
       );
       final c = await _load(loader);
-      expect(buildTrainingPrompt(c.prompt), contains('未提供名字'));
+      expect(c.facts.nickname, isNull);
+      expect(buildTrainingPrompt(c.prompt), contains('训练目标：无'));
       expect(c.facts.partOfDay, '晚上');
     },
   );

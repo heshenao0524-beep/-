@@ -1,3 +1,4 @@
+import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/voice/realtime/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -28,9 +29,27 @@ void main() {
     expect(detector.check('[工具] 好了'), 'marker');
   });
 
-  test('state names are caught', () {
-    expect(detector.check('现在是 IN_SET 状态'), 'state');
-    expect(detector.check('进入 REVIEW'), 'state');
+  test('a bracketed english instruction the model reads out is caught', () {
+    expect(
+      detector.check(
+        "[Generate a response that acknowledges the user's fatigue and offers "
+        'a brief, supportive, and non-demanding reply. Keep it short and '
+        'natural.]',
+      ),
+      'marker',
+    );
+    expect(detector.check('好[OK]，继续'), isNull, reason: '短的英文标签不拦');
+  });
+
+  test('state names are caught however they are spelled', () {
+    expect(detector.check('现在是 GUIDING 状态'), 'state');
+    expect(detector.check('进入 forcedPause'), 'state');
+    expect(detector.check('回到 preparecountdown'), 'state');
+  });
+
+  test('the state list stays in sync with the state machine', () {
+    final bare = LeakDetector.stateNames.map((n) => n.toLowerCase()).toSet();
+    expect(bare, {for (final s in TrainingState.values) s.name.toLowerCase()});
   });
 
   test('tool names and identifiers are caught', () {

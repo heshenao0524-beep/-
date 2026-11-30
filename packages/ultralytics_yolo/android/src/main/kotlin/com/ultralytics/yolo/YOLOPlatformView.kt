@@ -560,6 +560,28 @@ class YOLOPlatformView(
                         }
                     }
                 }
+                // ── 训练录像（仅视频，不占用麦克风）──
+                "startRecording" -> {
+                    val filePath = call.argument<String>("filePath")
+                    if (filePath.isNullOrBlank()) {
+                        result.error("invalid_args", "filePath is required", null)
+                    } else {
+                        yoloView.startRecording(filePath) { errorCode ->
+                            if (errorCode == null) {
+                                result.success(true)
+                            } else {
+                                // 明确错误码（如 recording_not_supported：设备不支持三 use case），不崩溃。
+                                result.error(errorCode, "Failed to start recording: $errorCode", null)
+                            }
+                        }
+                    }
+                }
+                "stopRecording" -> {
+                    yoloView.stopRecording { path -> result.success(path) }
+                }
+                "isRecording" -> {
+                    result.success(yoloView.isRecording)
+                }
                 else -> {
                     result.notImplemented()
                 }

@@ -7,3 +7,8 @@
 library;
 
 export 'src/session/pec_fly_session.dart' show PecFlySession;
+
+// 错误分级与错误-关节映射：供 lib 层消费错误事件的 severity 字段、
+// 以及复盘回放按错误类型高亮关节（支持外部覆盖映射）。
+export 'src/evaluator/error_severity.dart'
+    show ErrorSeverity, severityForErrorCode, errorJointMap, jointsForError;

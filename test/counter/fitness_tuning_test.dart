@@ -15,8 +15,8 @@ import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
+import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 /// 页面测试不碰录音和网络：教练直接标为不可用，训练照常。
@@ -25,10 +25,10 @@ Future<CoachRuntime?> noCoach({
   required TrainingPromptInput prompt,
   required OpeningFacts facts,
   required ValueNotifier<CoachLink> link,
-  TransportFactory? transportFactory,
   RealtimeBridge? bridgeOverride,
   void Function()? tone,
   MicInput? mic,
+  TrainingStateMachine? machine,
 }) async {
   link.value = CoachLink.unavailable;
   return null;

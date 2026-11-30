@@ -6,11 +6,12 @@ import '../coach/coach_runtime.dart' show MicInput, RecordMicInput;
 import '../coach/persona_prompts.dart';
 import '../memory/memory_service.dart';
 import '../memory/profile_loader.dart';
+import '../models/qwen_realtime_credential.dart';
 import '../voice/realtime/audio_sink.dart';
-import '../voice/realtime/pcm_player_sink.dart';
 import '../voice/realtime/qwen_realtime_bridge.dart';
+import '../voice/realtime/pcm_player_sink.dart';
 import '../voice/realtime/realtime_bridge.dart';
-import '../voice/realtime/realtime_transport.dart';
+import '../voice/realtime/realtime_socket.dart';
 import 'call_controller.dart';
 import 'call_models.dart';
 import 'call_tools.dart';
@@ -42,15 +43,18 @@ class CallSession {
     required this.mode,
   });
 
-  /// 真实通话用的语音桥。单独拿出来，测试能检查它的设置。
+  /// 真实通话用的语音桥（直连千问，轮次和打断由服务端裁决）。
+  /// 单独拿出来，测试能注入假通道与假凭证。
   static QwenRealtimeBridge realBridge({
-    TransportFactory transport = connectQwenTransport,
+    TransportFactory? transportFactory,
     AudioSink? sink,
+    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    credentialFetch,
   }) => QwenRealtimeBridge(
-    transportFactory: transport,
+    transportFactory: transportFactory,
     audioSink: sink ?? PcmPlayerSink(voiceCommunication: true),
-    serverVad: true, // 电话是自然对话：用户说完服务端自动回答
-    halfDuplex: true, // 默认外放，见 QwenRealtimeBridge.halfDuplex
+    credentialFetch: credentialFetch,
+    logArea: 'call',
   );
 
   final CallController controller;
@@ -178,11 +182,9 @@ class CallSession {
   /// 通话中静音自己（不让 Lina 听到）。
   void setMuted(bool value) => _muted = value;
 
-  /// 外放时她说话期间不收音（防回声把她自己打断），听筒时可以随时打断她。
-  void setSpeaker(bool on) {
-    final b = bridge;
-    if (b is QwenRealtimeBridge) b.halfDuplex = on;
-  }
+  /// 外放/听筒切换。系统回声消除的全双工下两种路由都随时可以打断她，
+  /// 不再需要“她说话期间不收音”的门控；路由切换由 ringer 平台侧完成。
+  void setSpeaker(bool on) {}
 
   Future<void> hangUp() => controller.hangUp();
 

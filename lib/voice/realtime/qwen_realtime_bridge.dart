@@ -1,14 +1,17 @@
-import '../../utils/lina_log.dart';
 import 'dart:async';
-import 'dart:math' as math;
-import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../models/qwen_realtime_credential.dart';
+import '../../utils/lina_log.dart';
 import 'audio_sink.dart';
+import 'credential_retry.dart'
+    show connectWithCredentialRetry, realtimeConnectTimeout;
+import 'heard_up_to.dart';
 import 'latency_log.dart';
 import 'leak_detector.dart';
 import 'realtime_bridge.dart';
-import 'realtime_transport.dart';
+import 'realtime_session.dart';
+import 'realtime_socket.dart';
 import 'voice_slot.dart';
 
 /// 去掉模型自己编的舞台提示，比如“[说话]”“【停顿】”“（笑）”。
@@ -21,104 +24,156 @@ String stripStageCues(String text) => text
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
 
-/// 千问双工桥接实现。
+/// 24kHz 16bit 单声道：每毫秒 48 字节。
+const _bytesPerMs = 48;
+
+/// 本地还剩这么多没播，才算“他没听完”（尾音不算）。
+const _unplayedThresholdMs = 200;
+
+/// 千问实时语音（直连 WebSocket）的会话桥：训练页与通话页共用。
 ///
-/// 注意：`response.cancel`、工具调用相关事件名（`response.function_call_arguments.done`、
-/// `function_call_output`）按 OpenAI 兼容约定编写，M0 尚未对 flash 实测，
-/// 实测后如有出入只改本文件。
+/// 轮次和打断由服务端 smart_turn_v2 裁决，端侧没有本地 VAD：
+/// - 用户开口（服务端 speech_started）：清本地播放；正在生成的回复由服务端取消；
+///   他没听完的那句话记一条系统消息，模型不复述；
+/// - App 主动打断（泄露拦截、新观察替换、过期作废）：回复生成中才发 response.cancel；静音只不出声；
+/// - 断线自动重连一次，回放最近 10 轮对话。
 class QwenRealtimeBridge implements RealtimeBridge {
   QwenRealtimeBridge({
-    required this.transportFactory,
     required this.audioSink,
-    this.serverVad = false,
-    this.halfDuplex = halfDuplexDefault,
-    this.echoTail = const Duration(milliseconds: 400),
+    TransportFactory? transportFactory,
+    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    credentialFetch,
+    this.model = defaultRealtimeModel,
     this.voice = coachVoiceDefault,
     this.cancelWait = const Duration(milliseconds: 1500),
+    this.connectTimeout = realtimeConnectTimeout,
+    this.logArea = 'train',
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
-  }) : _leak = leakDetector ?? LeakDetector(),
+  }) : _transportFactory = transportFactory ?? openQwenSocket,
+       _credentialFetch = credentialFetch ?? fetchRealtimeCredential,
+       _leakOverride = leakDetector,
        latency = latencyLog ?? LatencyLog(),
        _nowMs = nowMs ?? _defaultClock();
 
-  final TransportFactory transportFactory;
+  final TransportFactory _transportFactory;
+  final Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  _credentialFetch;
+  final AudioSink audioSink;
+  final LatencyLog latency;
+  final int Function() _nowMs;
 
-  /// 取消旧回复后，等它的 response.done 最多这么久；还没等到就当它已经结束，发下一条。
-  final Duration cancelWait;
+  /// 日志分区：train / call。
+  final String logArea;
 
-  /// Lina 的音色（服务端的音色名）。为空时用服务端默认音色，这是现在的做法。
-  ///
-  /// 真机实测：qwen-audio-3.1-realtime-flash 不认千问 Omni 音色表里的 Tina，服务端回
-  /// “Unsupported voice”，它支持的是 longanlingxin 这一类（龙安系列，完整列表在那条报错
-  /// 里）。所以默认不指定，用服务端自己的声音。要换音色，构建时加
-  /// `--dart-define=LINA_COACH_VOICE=<音色名>`，音色名要用服务端报错里列出的那些，
-  /// 写错了会话配置会被拒绝，教练就没有声音。
+  final String model;
+
+  /// 音色。为空时用服务端默认音色。
   final String voice;
 
-  static const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
-
-  /// 服务端拒绝过这个音色：之后的会话（含重连）都不再带它。
-  /// 默认不指定音色，只有手动指定了别的音色名才会用到。
+  /// 服务端拒绝过这个音色：之后的会话（含重建）都不再带它。
   bool _voiceRejected = false;
-
-  /// 当前连接的会话配置有没有被服务端确认（收到 session.updated）。
-  bool _sessionConfirmed = false;
 
   bool get _sendVoice =>
       voice.isNotEmpty && voice != 'default' && !_voiceRejected;
 
-  /// 是否让服务端检测“用户说完了”并自动回复。
-  /// - false（训练页）：开口时机由编排器显式触发，服务端不自动回复。
-  /// - true（电话）：自然对话，用户说完服务端自动回答，也能收到“用户开始说话”。
-  final bool serverVad;
+  /// 等旧回复 responseDone 的最长时间；到期先催服务端结束，仍卡住就重建会话。
+  final Duration cancelWait;
 
-  /// Lina 的声音还在播时不收音（只对通话生效）。
-  ///
-  /// 真机实测（三星 S938，外放）：录音和播放都走了语音通话通道、系统回声消除已开，
-  /// 她每句话开头仍有一截漏进麦克风，被当成用户说话，把她自己打断
-  /// （“好嘞，我记下了”被听成用户说的）。所以外放时打开，听筒时关闭
-  /// （听筒声音小、离麦克风远，用户可以随时打断她）。通话页随外放按钮切换。
-  bool halfDuplex;
-
-  static const halfDuplexDefault = bool.fromEnvironment('LINA_HALF_DUPLEX');
-
-  /// 半双工时，Lina 播完以后再等这么久才重新收音（扬声器余音、房间混响）。
-  final Duration echoTail;
+  /// 握手超时；超时不重试，迟到的连接关掉。
+  final Duration connectTimeout;
 
   /// 用户按了「教练静音」：模型照常运行，只是不出声（计数和纠错不受影响）。
   /// 安全提醒除外，仍然播放。
   bool outputMuted = false;
 
-  /// 设置静音。静音时停掉正在播的那一句，但安全提醒正在说时不打断它，
-  /// 否则按一下静音就把「先停下休息」这类话掐掉。
+  /// 设置静音。静音时停掉正在播的那一句，但安全提醒正在说时不打断它。
   void setOutputMuted(bool muted) {
     outputMuted = muted;
     if (!muted) return;
     if (_slot.active?.priority == ObservationPriority.safety) return;
-    unawaited(audioSink.flush().catchError((Object _) {}));
+    _flushPlayback();
   }
-
-  final AudioSink audioSink;
-  final LatencyLog latency;
-  final LeakDetector _leak;
-  final int Function() _nowMs;
 
   final _events = StreamController<BridgeEvent>.broadcast();
   final _slot = VoiceSlot();
   final _transcript = StringBuffer();
 
-  RealtimeTransport? _transport;
-  StreamSubscription<String>? _sub;
-  ListenMode _mode = ListenMode.full;
+  /// 最近 10 轮对话，重连和 rollover 时交给新会话回放。
+  final _history = <Map<String, Object?>>[];
+
+  final LeakDetector? _leakOverride;
+  LeakDetector _leak = LeakDetector();
+  RealtimeSession? _session;
+  StreamSubscription<RealtimeEvent>? _sub;
   List<ToolDef> _tools = const [];
   String _prompt = '';
   int _nextId = 0;
-  bool _leaked = false;
+  bool _closed = false;
+  bool _connected = false;
+
+  /// 建连序号：并发重连/rollover 时，晚到的那条已经过时。
+  int _openSeq = 0;
+
+  ListenMode _listenMode = ListenMode.full;
+
+  /// 回复阶段以服务端事件为唯一事实来源：本地猜测滞后一个网络往返，create/cancel 会被拒。
+  _ResponsePhase _phase = _ResponsePhase.idle;
+
+  /// 当前这路回复已被丢弃：剩下的音频不播、字幕不发（与阶段正交）。
+  bool _dropActive = false;
+
+  /// App 主动丢弃了刚触发的回复：等 ResponseCreated 到达再 cancel 一次。
+  bool _cancelOnStart = false;
+
+  String _currentResponseId = '';
   bool _firstAudioSeen = false;
+  bool _transcriptEmitted = false;
+  bool _leaked = false;
+  bool _leakRetried = false;
+
+  /// 取消之后到达的在途音频帧直接丢弃，直到下一条回复开始。
+  bool _dropIncomingAudio = false;
+
+  /// 当前占着槽的请求的输出上限，泄露补发时沿用。
+  int? _activeMaxTokens;
   LatencyRecord? _record;
 
-  String get _area => serverVad ? 'call' : 'train';
+  // ── 播放进度（按字节）──────────────────────────────────
+  //
+  // 服务端发音频比实时快得多，用户插话时多半本地还积压着没播完的。
+  // 交给播放器的字节数按 48 字节/毫秒折算成播放到的位置，用来算
+  // 「他实际听到了哪一句」。
+
+  /// 交给播放器、按实时速度估算还没播完的音频播完的时刻。
+  int _playingUntilMs = 0;
+
+  /// 上次清播放以来交给播放器的总字节数。
+  int _queuedBytes = 0;
+
+  /// 最近一条带音频的回复：在播放队列里的起点、字节数、字幕。
+  int _replyQueueStart = 0;
+  int _replyBytes = 0;
+  String _replyText = '';
+
+  Timer? _playOverTimer;
+
+  /// responseDone 已到、等播放排空后再发 CoachAudioEnd 的那条回复。
+  String? _doneAudioRid;
+
+  /// 等着补发的回复（旧回复结束后触发）：同一时刻只留优先级最高的一条。
+  _PendingReply? _pending;
+  Timer? _pendingTimer;
+
+  /// 催过服务端结束后仍没有 done：连接卡住，到点重建会话而不是强发 create。
+  Timer? _stuckTimer;
+
+  bool get _responseBusy => _phase != _ResponsePhase.idle;
+
+  /// 服务端确认过、还没结束的回复。
+  bool get _responseLive =>
+      _phase == _ResponsePhase.active || _phase == _ResponsePhase.cancelling;
 
   static int Function() _defaultClock() {
     final watch = Stopwatch()..start();
@@ -128,6 +183,19 @@ class QwenRealtimeBridge implements RealtimeBridge {
   @override
   Stream<BridgeEvent> get events => _events.stream;
 
+  /// 工具定义转服务端的 function 嵌套格式。
+  static List<Map<String, Object?>> toRealtimeTools(List<ToolDef> tools) => [
+    for (final t in tools)
+      {
+        'type': 'function',
+        'function': {
+          'name': t.name,
+          'description': t.description,
+          'parameters': t.parameters,
+        },
+      },
+  ];
+
   @override
   Future<void> connect({
     required String systemPrompt,
@@ -135,91 +203,118 @@ class QwenRealtimeBridge implements RealtimeBridge {
   }) async {
     _prompt = systemPrompt;
     _tools = tools;
-    await _open();
+    _leak = _leakOverride ?? LeakDetector(toolNames: tools.map((t) => t.name));
+    await _openSession(replay: false);
+    linaLog(logArea, '实时会话已建立');
   }
 
-  Future<void> _open() async => _attach(await transportFactory());
-
-  void _attach(RealtimeTransport transport) {
-    // 新连接从干净状态开始。断线时正在说的那句永远等不到 response.done，
-    // 不清掉的话发声槽一直被占着：如果那是一句安全回复，之后重连衔接、
-    // 回答用户、报数全会被当成低优先级丢掉。静音状态属于用户的选择，不在这里重置。
-    _slot.clear();
-    _sessionConfirmed = false;
-    _responseInProgress = false;
-    _toolReplyPending = false;
-    _clearPendingReply();
-    _createInFlight = false;
-    _transportAlive = true;
-    _leakRetried = false;
-    _transcript.clear();
-    _leaked = false;
-    _record = null;
-    _firstAudioSeen = false;
-    _speechStartMs = null;
-    _lastLoudMs = null;
-    _bufferSinceMs = null;
-    _peakLevel = 0;
-    _loudFrames = 0;
-    _heldWhileLoud.clear();
-    _audioEndTimer?.cancel();
-    _transport = transport;
-    linaLog(_area, '已建立连接');
-    _sub = transport.messages.listen(
-      _onMessage,
-      onError: (Object e) {
-        linaLog(_area, '连接出错：$e');
-        _markDisconnected('$e');
-      },
-      onDone: () {
-        linaLog(_area, '连接关闭');
-        _markDisconnected('closed');
-      },
-    );
-    _send({'type': 'session.update', 'session': _sessionConfig()});
-  }
-
-  Map<String, Object?> _sessionConfig() => {
-    'modalities': ['audio', 'text'],
-    if (_sendVoice) 'voice': voice,
-    'instructions': _prompt,
-    // 训练页关闭服务端 VAD：开口时机由编排器显式触发。电话打开，自然对话。
-    'turn_detection': serverVad
-        ? {'type': 'server_vad', 'threshold': 0.5, 'silence_duration_ms': 600}
-        : null,
-    'input_audio_transcription': {'language': 'zh'},
-    if (_tools.isNotEmpty)
-      'tools': [
-        for (final t in _tools)
-          {
-            'type': 'function',
-            'name': t.name,
-            'description': t.description,
-            'parameters': t.parameters,
-          },
-      ],
-  };
-
-  /// 当前连接还能写。断开（对端关闭、出错、写失败）后为 false，之后的发送直接丢弃。
-  bool _transportAlive = false;
-
-  /// 通知上层断线，同一条连接只通知一次。
-  void _markDisconnected(String reason) {
-    if (!_transportAlive) return;
-    _transportAlive = false;
-    if (!_events.isClosed) _events.add(Disconnected(reason));
-  }
-
-  void _send(Map<String, Object?> event) {
-    final transport = _transport;
-    if (transport == null || !_transportAlive) return;
+  Future<void> _openSession({required bool replay}) async {
+    final withVoice = _sendVoice;
     try {
-      transport.send(jsonEncode(event));
-    } catch (e) {
-      // 通道已经关了：不往外抛（麦克风每 100ms 调一次），走统一的断线处理。
-      linaLog(_area, '发送失败：$e');
-      _markDisconnected('send failed: $e');
+      await _connectOnce(replay: replay);
+    } catch (_) {
+      // 音色是在这次建会话中被拒的：去掉音色再来一次。
+      if (!_voiceRejected || !withVoice) rethrow;
+      linaLog(logArea, '音色 $voice 不可用，改用默认音色');
+      await _connectOnce(replay: replay);
     }
+    _connected = true;
+  }
+
+  Future<void> _connectOnce({required bool replay}) async {
+    final seq = ++_openSeq;
+    RealtimeSession? attempt;
+    try {
+      await connectWithCredentialRetry<RealtimeSession>(
+        fetch: _credentialFetch,
+        timeout: connectTimeout,
+        open: (credential) async {
+          final transport = await _transportFactory(
+            credential: credential,
+            model: model,
+          );
+          // 建连期间又 close、又开了一条或握手已超时：这条过时了，关掉别泄漏。
+          if (_closed || seq != _openSeq) {
+            await transport.close();
+            throw StateError('会话已作废');
+          }
+          _retireSession();
+          final session = RealtimeSession(
+            transport: transport,
+            history: _history,
+            logArea: logArea,
+          );
+          attempt = session;
+          _session = session;
+          _sub = session.events.listen(_onEvent);
+          session.closed.then((_) => _onLinkLost(session));
+          try {
+            await session.configure(
+              instructions: _prompt,
+              tools: toRealtimeTools(_tools),
+              turnDetection: const {'type': 'smart_turn_v2'},
+              voice: _sendVoice ? voice : null,
+            );
+            if (_closed || seq != _openSeq) {
+              unawaited(session.close().catchError((Object _) {}));
+              throw StateError('会话已作废');
+            }
+            if (replay) session.replay();
+          } catch (_) {
+            if (identical(_session, session)) _retireSession();
+            rethrow;
+          }
+          return session;
+        },
+        // 握手超时后才建成的会话：关掉，不能装上去。
+        onLate: (session) {
+          if (identical(_session, session)) {
+            _retireSession();
+          } else {
+            unawaited(session.close().catchError((Object _) {}));
+          }
+        },
+      );
+    } on TimeoutException {
+      // 超时即作废本次 seq：迟到的 open 不得再装上会话。
+      if (seq == _openSeq) _openSeq++;
+      if (attempt != null && identical(_session, attempt)) _retireSession();
+      rethrow;
+    }
+  }
+
+  void _retireSession() {
+    final session = _session;
+    _session = null;
+    unawaited(_sub?.cancel());
+    _sub = null;
+    if (session != null) {
+      unawaited(session.close().catchError((Object _) {}));
+    }
+  }
+
+  void _onLinkLost(RealtimeSession session) {
+    if (_closed || !identical(_session, session)) return;
+    linaLog(logArea, '连接断开，自动重连');
+    final wasConnected = _connected;
+    _connected = false;
+    _retireSession();
+    _resetResponseState();
+    _flushPlayback();
+    unawaited(_reconnect(notify: wasConnected));
+  }
+
+  Future<void> _reconnect({required bool notify}) async {
+    try {
+      await _openSession(replay: true);
+    } catch (e) {
+      linaLog(logArea, '重连失败：${e.runtimeType}');
+      if (_closed || _connected) return;
+      if (!_events.isClosed) _events.add(const Disconnected('重连失败'));
+      return;
+    }
+    linaLog(logArea, '重连成功，已回放最近对话');
+    if (notify && !_events.isClosed) _events.add(const Reconnected());
   }
 
   @override
@@ -230,38 +325,16 @@ class QwenRealtimeBridge implements RealtimeBridge {
     int? maxOutputTokens,
     DateTime? expiresAt,
   }) {
+    if (_closed || _session == null) return;
     final id = ++_nextId;
     final t1 = _nowMs();
 
-    // 观察一律作为上下文写入会话。
-    _send({
-      'type': 'conversation.item.create',
-      'item': {
-        'type': 'message',
-        'role': 'user',
-        'content': [
-          {'type': 'input_text', 'text': _asContext(text)},
-        ],
-      },
-    });
+    // 观察一律先写入上下文（不触发回答）。内容只来自编排器，日志不进模型。
+    final context = _asContext(text);
+    if (context.isNotEmpty) {
+      _session!.createItem(role: 'user', text: context);
+    }
     if (!respond) return;
-
-    // 补发的回复正等着取消的那条结束：这时槽是空的，平常的回合（报数）拿到槽会
-    // 在服务端还有回复时再 create，两条撞车，补发的那条（回他的话）就丢了。只进上下文。
-    if (_toolReplyPending && priority == ObservationPriority.normal) {
-      latency.start(id, 'dropped', t0: t1)
-        ..t1 = t1
-        ..expired = true;
-      return;
-    }
-
-    // 等着补发的是安全回复：低一级的请求不能顶掉它。
-    if (_toolReplyPending && priority.index > _pendingReplyPriority.index) {
-      latency.start(id, 'dropped', t0: t1)
-        ..t1 = t1
-        ..expired = true;
-      return;
-    }
 
     final request = SlotRequest(
       id: id,
@@ -269,8 +342,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       createdAt: DateTime.now(),
       expiresAt: expiresAt,
     );
-    // 服务端发音频比实时快几十倍，上一句生成完了，手机上可能还在播。平常的回合在这时
-    // 再 create，新的话会接在旧话后面，第 5 下的话到第 7 下才播出来。只进上下文。
+    // 上一句还在播：平常的回合（报数）只进上下文，不排队积压。
     if (priority == ObservationPriority.normal && _nowMs() < _playingUntilMs) {
       latency.start(id, 'dropped', t0: t1)
         ..t1 = t1
@@ -285,223 +357,81 @@ class QwenRealtimeBridge implements RealtimeBridge {
       return;
     }
     final replaced = _slot.acquire(request);
-    if (replaced != null) {
-      cancelCurrentResponse();
-    }
+    if (replaced != null) cancelCurrentResponse();
     _activeMaxTokens = maxOutputTokens;
     if (priority != ObservationPriority.normal) {
-      // 一条新的、要回答的请求自己会带着上下文回答：等着补发的那条不用了，
-      // 并且这一轮的泄露补发机会重新算（休息提醒、收尾这类回合之间没有用户转写）。
-      _toolReplyPending = false;
+      // 新的、要回答的请求自己带着上下文回答：等着补发的那条不用了。
       _clearPendingReply();
       _leakRetried = false;
     }
     if (_responseBusy) {
-      // 服务端上一条回复还没结束（刚取消的也要等它的 response.done）：现在再 create
-      // 会报 “Cannot create response while another response is in progress”，新的这条就丢了。
-      // 槽先空出来（和泄露补发一致），等结束后用 _startToolReply 发；安全回复照样优先，
-      // 取消已经发出，通常几百毫秒内就结束，超过 [cancelWait] 就不再等。
+      // 服务端上一条回复还没结束：现在触发会被拒绝。槽先空出来，
+      // 等 responseDone（或超过 cancelWait）后补触发。
       _slot.release(id);
-      _toolReplyPending = true;
-      _pendingReplyPriority = priority;
-      _pendingReplyMaxTokens = maxOutputTokens;
-      _pendingReplyExpiresAt = expiresAt;
-      _armPendingTimeout();
+      _queueReply(
+        priority: priority,
+        maxTokens: maxOutputTokens,
+        expiresAt: expiresAt,
+      );
       return;
     }
-
-    _record = latency.start(id, priority.name, t0: t1)
-      ..t1 = t1
-      ..t2 = _nowMs();
-    _firstAudioSeen = false;
-    _responseCreatedForSlot = false;
-    _transcript.clear();
-    _leaked = false;
-    _sendCreate(maxOutputTokens);
+    _trigger(id, priority.name, maxOutputTokens, t1);
   }
 
-  void _sendCreate(int? maxOutputTokens) {
-    _createInFlight = true;
-    _send({
-      'type': 'response.create',
-      if (maxOutputTokens != null)
-        'response': {'max_output_tokens': maxOutputTokens},
-    });
+  void _trigger(int id, String kind, int? maxOutputTokens, int t1) {
+    _record = latency.start(id, kind, t0: t1)
+      ..t1 = t1
+      ..t2 = _nowMs();
+    _phase = _ResponsePhase.creating;
+    _session?.responseCreate(maxOutputTokens: maxOutputTokens);
   }
 
   @override
   void cancelCurrentResponse() {
-    // 服务端没有进行中的回复时发 cancel 只会换回一条报错，而那条报错迟到后
-    // 会被误当成新请求被拒绝。
-    if (_responseBusy) _send({'type': 'response.cancel'});
-    unawaited(audioSink.flush());
-    _playingUntilMs = 0; // 播放已经清空，立刻恢复收音
+    _dropCurrent();
+    _cancelNow();
+  }
+
+  /// 本地丢弃当前回复：剩下的音频不播、字幕不发，播放缓冲清空。
+  void _dropCurrent({bool byUser = false}) {
+    if (_responseBusy) {
+      _dropActive = true;
+      _dropIncomingAudio = true;
+      // 用户插话由服务端自己取消；只有 App 主动丢弃才在回复开始后补一次 cancel。
+      _cancelOnStart = !byUser && _phase == _ResponsePhase.creating;
+    }
+    _flushPlayback();
     final rec = _record;
     if (rec != null && rec.t4 == null) rec.cancelled = true;
   }
 
+  /// 只在服务端确认 active 时发一次；creating 阶段等 ResponseCreated 到了再发。
+  void _cancelNow() {
+    if (_phase != _ResponsePhase.active) return;
+    _phase = _ResponsePhase.cancelling;
+    _session?.responseCancel();
+  }
+
+  /// 清空本地播放（取消/静音/断线共用）。
+  void _flushPlayback() {
+    unawaited(audioSink.flush().catchError((Object _) {}));
+    _playOverTimer?.cancel();
+    _playOverTimer = null;
+    _playingUntilMs = 0;
+    _queuedBytes = 0;
+    _replyBytes = 0;
+    _replyQueueStart = 0;
+    _doneAudioRid = null;
+  }
+
   @override
-  void setListenMode(ListenMode mode) {
-    _mode = mode;
-  }
-
-  // ── 通话防回声 ────────────────────────────────────────
-  //
-  // 真机实测（三星 S938，外放）：Lina 一开口，0.1 到 1 秒内服务端就报“用户开口”，
-  // 转写出来正是 Lina 自己的话（“喂，木青，是我，李娜”）。系统回声消除在这台机器上
-  // 没有消掉扬声器的声音，于是她把自己打断、再回答自己，反复说同一句。
-  //
-  // 千问实时接口没有服务端回声消除或降噪参数（官方 session.update 参数表），
-  // 所以在客户端处理。首选方案是系统回声消除：录音和播放都走语音通话通道
-  // （RecordMicInput、PcmPlayerSink 的 voiceCommunication）。[halfDuplex] 是备用方案：
-  // Lina 的声音还在播（含播完后 [echoTail]），麦克风不往服务端送。
-
-  /// 已经交给播放器、按实时速度估算还没播完的音频，播完的时刻。
-  int _playingUntilMs = 0;
-
-  bool get _coachAudible =>
-      halfDuplex &&
-      serverVad &&
-      _playingUntilMs > 0 &&
-      _nowMs() < _playingUntilMs + echoTail.inMilliseconds;
-
-  void _notePlayed(int bytes) {
-    // 24kHz、16 位、单声道：每毫秒 48 字节。服务端发得比实时快几十倍，
-    // 所以按“上一段还没播完就接在后面”累加。
-    final now = _nowMs();
-    final start = _playingUntilMs > now ? _playingUntilMs : now;
-    _playingUntilMs = start + bytes ~/ 48;
-  }
-
-  /// 她说话期间，麦克风音量连续超过这个值（PCM16 有效值）这么多帧，才算他在插话。
-  /// 她的回声在外放时一般在 200 到 1500 之间（三星 S938 实测后再调）；人对着手机说话
-  /// 通常在 2000 以上。
-  static const bargeInLevel = 2500;
-  static const bargeInFrames = 3;
-
-  int _loudFrames = 0;
-  final List<Uint8List> _heldWhileLoud = [];
-  int _levelLogAt = 0;
-
-  /// 一段 PCM16 的有效值（音量）。
-  static int levelOf(Uint8List pcm16) {
-    final d = ByteData.sublistView(pcm16);
-    final n = pcm16.length ~/ 2;
-    if (n == 0) return 0;
-    var sum = 0.0;
-    for (var i = 0; i < n; i++) {
-      final v = d.getInt16(i * 2, Endian.little);
-      sum += v * v;
-    }
-    return math.sqrt(sum / n).round();
-  }
-
-  // ── 训练页：听用户说话 ────────────────────────────────
-  //
-  // 训练页关了服务端 VAD（开口时机由编排器控制），音频只追加不提交，服务端就
-  // 永远不转写，教练听不到他说的任何话：问问题、说“暂停”、甚至说“疼”都没反应。
-  // 这里用音量在本地判断他说了一句话（响了一阵、又安静 0.6 秒），提交给服务端
-  // 转写，转写结果走 UserTranscript，由教练会话决定怎么回应。
-
-  /// 训练页认为他在说话的音量（PCM16 有效值）。环境噪音、器械声一般低于这个值。
-  static const speechLevel = 1200;
-
-  /// 说话至少这么长才算一句（过滤器械碰撞这类短促的响声）。
-  /// 一个字（比如「疼」）常常只有 300 毫秒左右，所以不能设得太高。
-  static const minUtteranceMs = 250;
-
-  /// 安静这么久算说完。
-  static const endSilenceMs = 600;
-
-  int? _speechStartMs;
-  int? _lastLoudMs;
-
-  /// 这一段说话里最大的音量，只用于校准日志。
-  int _peakLevel = 0;
-
-  /// 服务端的收音缓冲超过 30 秒不提交就会报错。安静时没人说话、不会提交，
-  /// 缓冲一直涨：真机上连续报错几十次。安静超过这么久就清空一次。
-  static const idleClearMs = 10000;
-  int? _bufferSinceMs;
-
-  void _trackUtterance(Uint8List pcm16) {
-    if (serverVad) return; // 通话：服务端自己判断
-    final now = _nowMs();
-    final level = levelOf(pcm16);
-    final loud = level >= speechLevel;
-    if (loud) {
-      // 时间戳是这一片音频到达的时刻，也就是它的结尾。开头要往前推一片的长度，
-      // 否则说话时长会少算一片：100 毫秒一片时，300 毫秒的一个字只算 200。
-      // 16 kHz、16 位、单声道，每毫秒 32 字节。
-      _speechStartMs ??= now - pcm16.length ~/ 32;
-      _lastLoudMs = now;
-      if (level > _peakLevel) _peakLevel = level;
-      return;
-    }
-    final start = _speechStartMs;
-    final last = _lastLoudMs;
-    if (start == null || last == null) return;
-    if (now - last < endSilenceMs) return;
-    _speechStartMs = null;
-    _lastLoudMs = null;
-    _bufferSinceMs = null; // 提交或清空后缓冲从头算
-    final peak = _peakLevel;
-    _peakLevel = 0;
-    // 只记数字用来在真机上校准阈值：时长、峰值音量、每片长度。不记音频和文字。
-    final chunkMs = pcm16.length ~/ 32;
-    if (last - start < minUtteranceMs) {
-      linaLog(_area, '一声响动，不算说话（${last - start}ms，峰值 $peak，每片 ${chunkMs}ms）');
-      _send({'type': 'input_audio_buffer.clear'}); // 一声响动，不是说话
-      return;
-    }
-    linaLog(_area, '他说了一句话（${last - start}ms，峰值 $peak，每片 ${chunkMs}ms），提交转写');
-    _send({'type': 'input_audio_buffer.commit'});
-  }
+  void setListenMode(ListenMode mode) => _listenMode = mode;
 
   @override
   void pushMicAudio(Uint8List pcm16) {
-    if (_mode == ListenMode.muted) return;
-    if (_coachAudible) {
-      // 她在说话：回声不往服务端送；但他明显大声、连续说了几帧，算插话。
-      final level = levelOf(pcm16);
-      final now = _nowMs();
-      if (now - _levelLogAt > 1000) {
-        _levelLogAt = now;
-        linaLog(_area, '她说话时麦克风音量 $level（插话门槛 $bargeInLevel）');
-      }
-      if (level >= bargeInLevel) {
-        _loudFrames++;
-        _heldWhileLoud.add(pcm16);
-        if (_loudFrames >= bargeInFrames) {
-          linaLog(_area, '他大声插话（音量 $level），停下教练');
-          final held = [..._heldWhileLoud];
-          _loudFrames = 0;
-          _heldWhileLoud.clear();
-          _interruptForUser();
-          // 先把这几帧补发出去，服务端才能听到他开头那几个字。
-          for (final b in held) {
-            _send({
-              'type': 'input_audio_buffer.append',
-              'audio': base64Encode(b),
-            });
-          }
-        }
-      } else {
-        _loudFrames = 0;
-        _heldWhileLoud.clear();
-      }
-      return;
-    }
-    final now = _nowMs();
-    if (!serverVad && _speechStartMs == null) {
-      final since = _bufferSinceMs ??= now;
-      if (now - since >= idleClearMs) {
-        _bufferSinceMs = now;
-        _send({'type': 'input_audio_buffer.clear'});
-      }
-    }
-    _send({'type': 'input_audio_buffer.append', 'audio': base64Encode(pcm16)});
-    _trackUtterance(pcm16);
+    if (_closed || !_connected || pcm16.isEmpty) return;
+    if (_listenMode == ListenMode.muted) return;
+    _session?.appendAudio(pcm16);
   }
 
   @override
@@ -510,406 +440,502 @@ class QwenRealtimeBridge implements RealtimeBridge {
     Map<String, Object?> result, {
     bool respond = true,
   }) {
-    _send({
-      'type': 'conversation.item.create',
-      'item': {
-        'type': 'function_call_output',
-        'call_id': callId,
-        'output': jsonEncode(result),
-      },
-    });
-    if (!respond) return;
-    // 实测：调用工具的那条回复这时还没结束（response.done 在后面），马上再发
-    // response.create，服务端会报 “Cannot create response while another response is in
-    // progress”，这次回复就丢了，发声槽还被占着。等那条回复结束再发。
-    if (_responseBusy) {
-      _toolReplyPending = true;
-      _armPendingTimeout();
+    if (_closed || _session == null) return;
+    if (!respond) {
+      // 记账型工具：只写回结果，教练保持安静。
+      _session!.createItem(
+        type: 'function_call_output',
+        callId: callId,
+        output: result,
+      );
       return;
     }
-    _startToolReply();
+    if (_responseBusy) {
+      // 调用工具的那条回复还没结束：结果先静默写回，结束后再触发回答。
+      _session!.createItem(
+        type: 'function_call_output',
+        callId: callId,
+        output: result,
+      );
+      _queueReply(priority: ObservationPriority.high);
+      return;
+    }
+    _record = latency.start(++_nextId, 'tool_result', t0: _nowMs())
+      ..t1 = _nowMs()
+      ..t2 = _nowMs();
+    _session!.createItem(
+      type: 'function_call_output',
+      callId: callId,
+      output: result,
+    );
+    _phase = _ResponsePhase.creating;
+    _session!.responseCreate();
   }
 
-  /// 有一条回复正在服务端生成（收到 response.created、还没收到 response.done）。
-  bool _responseInProgress = false;
+  // ── 补发回复 ──────────────────────────────────────────
 
-  /// response.create 已发出，还没等到 response.created 或报错。
-  bool _createInFlight = false;
+  void _queueReply({
+    required ObservationPriority priority,
+    int? maxTokens,
+    DateTime? expiresAt,
+  }) {
+    final cur = _pending;
+    // 等着补发的是更高优先级的（安全回复）：低一级的不能顶掉它。
+    if (cur != null && cur.priority.index < priority.index) return;
+    _pending = _PendingReply(priority, maxTokens, expiresAt);
+    _pendingTimer?.cancel();
+    _pendingTimer = Timer(cancelWait, _onPendingDeadline);
+  }
 
-  bool get _responseBusy => _responseInProgress || _createInFlight;
+  /// 等旧回复结束的期限到了：不强发 create，按服务端阶段催它结束。
+  void _onPendingDeadline() {
+    _pendingTimer = null;
+    switch (_phase) {
+      case _ResponsePhase.idle:
+        _flushPendingReply();
+      case _ResponsePhase.active:
+        _cancelNow();
+        _armStuckTimer();
+      case _ResponsePhase.creating:
+        // 还没收到 created：标记丢弃，等它到了再 cancel。
+        _dropCurrent();
+        _armStuckTimer();
+      case _ResponsePhase.cancelling:
+        _armStuckTimer();
+    }
+  }
 
-  /// 占着槽的这条请求，服务端有没有开始生成（收到过 response.created）。
-  /// 没有的话，收到 error 就说明它被拒绝了。
-  bool _responseCreatedForSlot = false;
+  void _armStuckTimer() {
+    if (_pending == null) return;
+    _stuckTimer?.cancel();
+    _stuckTimer = Timer(cancelWait, _onStuck);
+  }
 
-  /// 工具结果已经交给了服务端，等当前回复结束后再让教练说一句。
-  bool _toolReplyPending = false;
-
-  /// 观察写进会话历史时去掉方括号标记。
-  ///
-  /// 真机：历史里每一条用户轮都以“[观察]”开头，模型开口就接着念“[观察]”“[工具]”，
-  /// 被泄露检测拦掉，用户的话没人回。标记只是我们代码里区分事实和回合的记号，
-  /// 模型不需要看到方括号。
-  static String _asContext(String text) =>
-      text.replaceAll('[观察] ', '').replaceAll('[需要回应] ', '你的回合：');
-
-  /// 这句用户的话已经因为泄露被拦过一次并补发过回复，不再补第二次，免得循环。
-  bool _leakRetried = false;
-
-  /// 当前占着槽的请求的输出上限，泄露补发时沿用。
-  int? _activeMaxTokens;
-
-  /// 补发回复沿用被拦那条的优先级和长度上限：安全回复补发后还是安全回复，
-  /// 收尾和休息提醒补发后仍然很短。
-  ObservationPriority _pendingReplyPriority = ObservationPriority.high;
-  int? _pendingReplyMaxTokens;
-  DateTime? _pendingReplyExpiresAt;
-  Timer? _pendingTimer;
+  /// 催过之后仍没有 done：连接卡住了，重建会话再补发，而不是强发 create。
+  void _onStuck() {
+    _stuckTimer = null;
+    if (_phase == _ResponsePhase.idle) {
+      _flushPendingReply();
+      return;
+    }
+    if (_closed || _session == null) return;
+    linaLog(logArea, '回复迟迟不结束，重建会话');
+    _connected = false;
+    _retireSession();
+    _resetResponseState();
+    _slot.clear();
+    _flushPlayback();
+    unawaited(
+      _reconnect(notify: false).then((_) {
+        if (_connected) _flushPendingReply();
+      }),
+    );
+  }
 
   void _clearPendingReply() {
     _pendingTimer?.cancel();
     _pendingTimer = null;
-    _pendingReplyPriority = ObservationPriority.high;
-    _pendingReplyMaxTokens = null;
-    _pendingReplyExpiresAt = null;
+    _stuckTimer?.cancel();
+    _stuckTimer = null;
+    _pending = null;
   }
 
-  /// 等旧回复结束的时间上限：response.done 一直不来（连接卡住）就当它已经结束，
-  /// 不能让安全提醒永远发不出去。
-  void _armPendingTimeout() {
-    _pendingTimer?.cancel();
-    _pendingTimer = Timer(cancelWait, () {
-      _pendingTimer = null;
-      if (!_toolReplyPending) return;
-      linaLog(_area, '旧回复迟迟没有结束，不再等');
-      _responseInProgress = false;
-      _createInFlight = false;
-      _flushPendingReply();
-    });
+  /// 回复阶段归零（断线、重建、rollover 共用）。
+  void _resetResponseState() {
+    _phase = _ResponsePhase.idle;
+    _dropActive = false;
+    _dropIncomingAudio = false;
+    _cancelOnStart = false;
+    _currentResponseId = '';
+    _stuckTimer?.cancel();
+    _stuckTimer = null;
   }
 
-  /// 等着补发的回复：旧回复结束了，现在发。
   void _flushPendingReply() {
-    if (!_toolReplyPending) return;
-    _toolReplyPending = false;
-    final priority = _pendingReplyPriority;
-    final tokens = _pendingReplyMaxTokens;
-    final expiresAt = _pendingReplyExpiresAt;
+    final p = _pending;
+    if (p == null) return;
+    // 只在 idle 发 create：服务端上一条没结束就发会被拒。
+    if (_responseBusy || _session == null) return;
     _clearPendingReply();
-    _startToolReply(
-      priority: priority,
-      maxOutputTokens: tokens,
-      expiresAt: expiresAt,
-    );
-  }
-
-  void _startToolReply({
-    ObservationPriority priority = ObservationPriority.high,
-    int? maxOutputTokens,
-    DateTime? expiresAt,
-  }) {
-    // 实测：回传工具结果后模型不会自己开口，必须再触发一次生成。
-    final id = ++_nextId;
+    // 到期未开口：作废，不再触发。
+    if (p.expiresAt != null && DateTime.now().isAfter(p.expiresAt!)) {
+      linaLog(logArea, '补发的回复已过期，作废');
+      return;
+    }
     final request = SlotRequest(
-      id: id,
-      priority: priority,
+      id: ++_nextId,
+      priority: p.priority,
       createdAt: DateTime.now(),
-      expiresAt: expiresAt,
+      expiresAt: p.expiresAt,
     );
-    // 槽里是更高优先级的请求（安全提醒正在说）：不能顶掉它。
-    if (!_slot.canPreempt(request)) {
-      linaLog(_area, '发声槽被更高优先级占着，这条补发的回复作废');
-      return;
-    }
-    _activeMaxTokens = maxOutputTokens;
+    if (!_slot.canPreempt(request)) return;
     _slot.acquire(request);
-    _record = latency.start(id, 'tool_result', t0: _nowMs())
-      ..t1 = _nowMs()
-      ..t2 = _nowMs();
-    _firstAudioSeen = false;
-    _responseCreatedForSlot = false;
-    _transcript.clear();
-    _leaked = false;
-    _sendCreate(maxOutputTokens);
+    _activeMaxTokens = p.maxTokens;
+    _trigger(request.id, 'pending_${p.priority.name}', p.maxTokens, _nowMs());
   }
 
-  void _onMessage(String raw) {
-    final Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } catch (_) {
-      return;
-    }
-    if (decoded is! Map) return;
-    final type = '${decoded['type']}';
-    final rid = '${decoded['response_id'] ?? _slot.active?.id ?? ''}';
+  // ── 服务端事件 ────────────────────────────────────────
 
-    switch (type) {
-      case 'error':
-        // 服务端拒绝了请求（参数错、凭证错、超限）。之前被静默丢掉，教练就一直不说话。
-        final err = decoded['error'];
-        linaLog(
-          _area,
-          '服务端报错：${err is Map ? '${err['code'] ?? ''} ${err['message'] ?? ''}' : err}',
-        );
-        // 刚发出去的回复被服务端拒绝了（已有回复在进行、限流、参数错）：这一条永远不会有
-        // response.done。槽不放掉，后面每一下都会以为她还在说，只能干等 8 秒。
-        // 取消之后迟到的 error 不算：那时槽已经易主或已经空了。
-        // 只有“刚发出 response.create、还没等到 response.created”时的报错才算这条请求
-        // 被拒绝；对 response.cancel 的报错（回复已经结束）或迟到的报错不能放掉新请求的槽。
-        final msg = err is Map ? '${err['message'] ?? ''}'.toLowerCase() : '';
-        final aboutCancel =
-            msg.contains('cancel') || msg.contains('no active response');
-        if (!aboutCancel && _createInFlight) {
-          _createInFlight = false;
-          final held = _slot.active;
-          if (held != null && !_responseCreatedForSlot) {
-            _slot.release(held.id);
-            _record?.expired = true;
-          }
-          // 被拒绝的 create 不会有 response.done：别让等着它的补发回复干等。
-          if (!_responseInProgress) _flushPendingReply();
+  void _onEvent(RealtimeEvent e) {
+    switch (e) {
+      case ResponseCreated(:final responseId):
+        _newResponse(responseId);
+        _onResponseStarted(newBoundary: true);
+        if (_listenMode == ListenMode.intentOnly) {
+          // 只要转写：服务端一开口就取消，这一路从头到尾都不要。
+          final active = _slot.active;
+          if (active != null) _slot.release(active.id);
+          _dropActive = true;
+          _dropIncomingAudio = true;
+          _cancelNow();
         }
-        // 会话配置还没生效就报错，而且带了音色：多半是这个模型不认这个音色。
-        // 去掉音色再配一次，教练用默认声音也要能说话。
-        if (!_sessionConfirmed && _sendVoice) {
-          _voiceRejected = true;
-          linaLog(_area, '音色 $voice 不可用，改用默认音色');
-          // 只重发和音色有关的配置：服务端开始处理音频以后不让再改 turn_detection，
-          // 整份重发会多出一条 “Cannot update turn_detection” 的报错。
-          final retry = _sessionConfig()..remove('turn_detection');
-          _send({'type': 'session.update', 'session': retry});
-        }
-      case 'session.updated':
-        _sessionConfirmed = true;
-        linaLog(_area, '会话配置已生效${_sendVoice ? '，音色 $voice' : '，默认音色'}');
-      case 'input_audio_buffer.speech_stopped':
-        linaLog(_area, '用户说完了');
-      case 'response.created':
-        _createInFlight = false;
-        _responseInProgress = true;
-        _responseCreatedForSlot = true;
-        linaLog(_area, '开始一条回复${_slot.active == null ? '（服务端自发）' : ''}');
-        _adoptServerResponse();
-      case 'response.audio.delta':
-        _onAudioDelta(decoded, rid);
-      case 'response.audio_transcript.delta':
-        _transcript.write('${decoded['delta'] ?? ''}');
-        _checkLeak(rid);
-      case 'response.audio_transcript.done':
-        break; // 整句转写在 response.done 时统一处理
-      case 'response.done':
-        final response = decoded['response'];
-        final status = response is Map ? '${response['status']}' : '';
-        _responseInProgress = false;
-        _createInFlight = false;
-        if (status == 'cancelled') {
-          // 取消的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
-          _cancelledDone();
-        } else {
-          _finishResponse(rid);
-        }
-        // 等这条回复结束才能发的工具结果回复，现在发。
-        _flushPendingReply();
-      case 'conversation.item.input_audio_transcription.completed':
-        final text = '${decoded['transcript'] ?? ''}'.trim();
-        linaLog(_area, '听到用户：$text');
-        if (text.isNotEmpty) _leakRetried = false;
-        if (text.isNotEmpty) _events.add(UserTranscript(text));
-      case 'input_audio_buffer.speech_started':
-        linaLog(_area, '检测到用户开口${_slot.active != null ? '（教练正在说）' : ''}');
+      case CoachTextDelta(:final responseId, :final text):
+        _attachResponse(responseId);
+        _transcript.write(text);
+        _checkLeak();
+      case CoachTextDone(:final responseId, :final text):
+        _attachResponse(responseId);
+        _transcript
+          ..clear()
+          ..write(text);
+        _checkLeak();
+        _emitCoachTranscript();
+      case CoachAudioDelta(:final responseId, :final pcm):
+        _onAudioData(responseId, pcm);
+      case FunctionCallRequested():
+        _onToolCall(e);
+      case ResponseFinished(:final responseId, :final status):
+        _onResponseDone(responseId, cancelled: status == 'cancelled');
+      case SpeechStarted():
+        _onUserSpeech();
+      case UserHeard(text: final text) when text.isNotEmpty:
         _leakRetried = false;
-        _events.add(const UserSpeechStart());
-        _bargeIn();
-      case 'response.function_call_arguments.done':
-        _onToolCall(decoded);
+        linaLog(logArea, '听到用户：$text');
+        if (!_events.isClosed) _events.add(UserTranscript(text));
+      case SpeechStopped(:final reason):
+        linaLog(logArea, '用户说完了${reason == null ? '' : '（$reason）'}');
+      case AmbientTranscript(:final text):
+        linaLog(logArea, '环境音转写（不触发回复）：$text');
+      case ServerError(:final type, :final message):
+        _onServerError(type, message);
+      case UserHeard() || UnknownEvent():
+        break;
     }
   }
 
-  void _onAudioDelta(Map decoded, String rid) {
-    final active = _slot.active;
-    if (active == null || _leaked) return;
-    // 过期作废：首包到达时已超过有效期，不再播放。
-    if (!_firstAudioSeen && active.isExpired(DateTime.now())) {
-      linaLog(_area, '回复来得太晚，作废不播');
-      _record?.expired = true;
-      // 这条回复自己还没写过音频，没有什么要清的；播放器里是上一句，不能连它一起掐断。
-      _send({'type': 'response.cancel'});
-      _slot.release(active.id);
-      return;
+  /// 服务端开始回这条回复（created / 字幕 / 音频 / 工具调用任一到达）。
+  void _onResponseStarted({bool newBoundary = false}) {
+    final cancelOnStart = _cancelOnStart;
+    _cancelOnStart = false;
+    // cancel 发出后到的在途事件不改阶段；新回复边界例外（那次 cancel 针对上一条）。
+    if (newBoundary || _phase != _ResponsePhase.cancelling) {
+      _phase = _ResponsePhase.active;
     }
-    final delta = decoded['delta'];
-    if (delta is! String || delta.isEmpty) return;
-    final now = _nowMs();
+    if (!_dropActive) {
+      _dropIncomingAudio = false;
+    } else if (cancelOnStart) {
+      // 刚触发就被 App 丢弃：服务端确认了这条回复，催它结束。
+      _cancelNow();
+    }
+  }
+
+  /// 回复边界：开一条新回复，重置转写/泄露/首包状态。
+  void _newResponse(String responseId) {
+    _currentResponseId = responseId;
+    _transcript.clear();
+    _transcriptEmitted = false;
+    _leaked = false;
+    _firstAudioSeen = false;
+    _adoptSlot();
+  }
+
+  /// 服务端自发的回复（用户说话后自动回答）没有占槽，给它占一个普通槽，
+  /// 否则静音、优先级、泄露补发都没有归属。
+  void _adoptSlot() {
+    if (_slot.active != null || _dropActive) return;
+    _slot.acquire(
+      SlotRequest(
+        id: ++_nextId,
+        priority: ObservationPriority.normal,
+        createdAt: DateTime.now(),
+      ),
+    );
+  }
+
+  /// 事件归属：带新 responseId 就开新边界，否则沿用当前回复。
+  void _attachResponse(String responseId) {
+    final isNew = responseId.isNotEmpty && responseId != _currentResponseId;
+    if (isNew) {
+      _newResponse(responseId);
+    } else {
+      _adoptSlot();
+    }
+    _onResponseStarted(newBoundary: isNew);
+  }
+
+  void _emitCoachTranscript() {
+    if (_transcriptEmitted || _dropActive) return;
+    _transcriptEmitted = true;
+    final text = stripStageCues(_transcript.toString());
+    if (!_leaked && text.isNotEmpty && !_events.isClosed) {
+      _events.add(CoachTranscript(_currentResponseId, text));
+    }
+  }
+
+  void _onAudioData(String responseId, Uint8List pcm) {
+    if (pcm.isEmpty) return;
+    if (_dropIncomingAudio) return; // 取消后在途的旧音频
+    _attachResponse(responseId);
+    if (_leaked) return;
+    final active = _slot.active;
     if (!_firstAudioSeen) {
+      // 过期作废：首包到达时已超过有效期，不再播放。
+      if (active != null && active.isExpired(DateTime.now())) {
+        linaLog(logArea, '回复来得太晚，作废不播');
+        _record?.expired = true;
+        _dropActive = true;
+        _dropIncomingAudio = true;
+        _slot.release(active.id);
+        _cancelNow();
+        return;
+      }
       _firstAudioSeen = true;
+      _replyQueueStart = _queuedBytes;
+      _replyBytes = 0;
+      final now = _nowMs();
       _record?.t3 = now;
       _record?.t4 = now; // 写入播放缓冲即视为开始播放；蓝牙延迟另计。
-      _events.add(CoachAudioStart(rid));
+      if (!_events.isClosed) _events.add(CoachAudioStart(_currentResponseId));
     }
-    if (outputMuted && active.priority != ObservationPriority.safety) return;
-    final pcm = base64Decode(delta);
-    _notePlayed(pcm.length);
+    if (outputMuted && active?.priority != ObservationPriority.safety) return;
+    // 上一段还没播完就接在后面。
+    final now = _nowMs();
+    final start = _playingUntilMs > now ? _playingUntilMs : now;
+    _playingUntilMs = start + pcm.length ~/ _bytesPerMs;
+    _queuedBytes += pcm.length;
+    _replyBytes += pcm.length;
     audioSink.write(pcm);
+    // 排空时刻：回复已 done 的话这时才发 CoachAudioEnd。
+    _playOverTimer?.cancel();
+    _playOverTimer = Timer(
+      Duration(milliseconds: _playingUntilMs - now),
+      _onPlaybackDrained,
+    );
   }
 
-  void _checkLeak(String rid) {
-    if (_leaked) return;
+  void _onPlaybackDrained() {
+    _playOverTimer = null;
+    _playingUntilMs = 0;
+    _queuedBytes = 0;
+    final rid = _doneAudioRid;
+    if (rid != null) {
+      _doneAudioRid = null;
+      if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
+    }
+  }
+
+  void _onResponseDone(String responseId, {required bool cancelled}) {
+    // 迟到/重复的 done：没有跟踪中的回复，别把新一轮的阶段误清。
+    if (_phase == _ResponsePhase.idle) return;
+    if (responseId.isNotEmpty &&
+        _currentResponseId.isNotEmpty &&
+        responseId != _currentResponseId) {
+      return;
+    }
+    _phase = _ResponsePhase.idle;
+    _cancelOnStart = false;
+    _stuckTimer?.cancel();
+    _stuckTimer = null;
+    final rid = _currentResponseId;
+    // 被打断/丢弃的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
+    if (cancelled || _dropActive) {
+      _dropActive = false;
+      if (_slot.active == null) _transcript.clear();
+    } else {
+      final active = _slot.active;
+      if (active != null) _slot.release(active.id);
+      // 没有收到字幕完成事件时，用增量合并的转写兜底。
+      _emitCoachTranscript();
+      final text = stripStageCues(_transcript.toString());
+      linaLog(
+        logArea,
+        '教练说完：${text.isEmpty ? '（没有文字）' : text}'
+        '${_firstAudioSeen ? '' : '（没有收到音频）'}',
+      );
+      if (text.isNotEmpty) _session?.recordAssistant(text);
+      if (_firstAudioSeen) {
+        _replyText = text;
+        if (_playingUntilMs <= _nowMs()) {
+          if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
+        } else {
+          // 服务端早就发完了，手机还在播：等排空再发结束事件。
+          _doneAudioRid = rid;
+        }
+      }
+    }
+    _transcript.clear();
+    _transcriptEmitted = false;
+    _currentResponseId = '';
+    _flushPendingReply();
+  }
+
+  void _onToolCall(FunctionCallRequested e) {
+    if (e.callId.isEmpty || e.name.isEmpty) return;
+    _onResponseStarted();
+    linaLog(logArea, '教练调用工具：${e.name} ${e.arguments}');
+    if (!_events.isClosed) {
+      _events.add(
+        ToolCallEvent(
+          ToolCall(callId: e.callId, name: e.name, arguments: e.arguments),
+        ),
+      );
+    }
+  }
+
+  /// 用户开口（服务端判定的人声起点）：停下教练。
+  /// 安全提醒不被打断；正在生成的回复由服务端取消，这里不发 response.cancel。
+  /// 刚触发还没开始的回复不动：本地丢弃它只会留下沉默。
+  void _onUserSpeech() {
+    _leakRetried = false;
+    if (!_events.isClosed) _events.add(const UserSpeechStart());
+    final active = _slot.active;
+    if (active != null && active.priority == ObservationPriority.safety) return;
+    if (!_responseLive && _playingUntilMs <= _nowMs()) return;
+    linaLog(logArea, '用户插话，停下教练并清空播放');
+    if (_responseLive) _replyText = _transcript.toString();
+    _noteHeardUntil();
+    _dropCurrent(byUser: true);
+    if (active != null) _slot.release(active.id);
+  }
+
+  /// 本地还有没播完的：把「他实际听到的最后一句」记进会话，模型就不会从头复述。
+  void _noteHeardUntil() {
+    final remainingMs = _playingUntilMs - _nowMs();
+    if (_replyBytes == 0 || remainingMs < _unplayedThresholdMs) return;
+    final playedBytes = _queuedBytes - remainingMs * _bytesPerMs;
+    final heardBytes = (playedBytes - _replyQueueStart).clamp(0, _replyBytes);
+    final heard = heardUpTo(_replyText, heardBytes / _replyBytes);
+    if (heard.isEmpty) return;
+    linaLog(logArea, '他只听到：「$heard」');
+    _session?.createItem(role: 'system', text: interruptedNotice(heard));
+  }
+
+  void _checkLeak() {
+    if (_leaked || _dropActive) return;
     final kind = _leak.check(_transcript.toString());
     if (kind == null) return;
     _leaked = true;
     final said = _transcript.toString();
     linaLog(
-      _area,
+      logArea,
       '拦截：教练要念系统内容（$kind），已取消：${said.length > 40 ? said.substring(0, 40) : said}',
     );
     cancelCurrentResponse();
     final active = _slot.active;
     if (active != null) _slot.release(active.id);
-    // 这条是在回答用户的话：通话里由服务端自发生成，训练里是他说话那一轮（高优先级）。
-    // 拦下来以后他的话就没人回了（实测：他说“开始吧”，教练要念 [观察]，被拦，
-    // 他只好再说一遍，连说三次）。每句用户的话只补一次，等取消的这条结束后重新生成。
+    // 这条是在回答用户的话（服务端自发或高优先级请求）：拦下来以后他的话
+    // 就没人回了。每句用户的话只补一次，等取消的这条结束后重新生成。
     // 组中报数（普通优先级）过期就过期，不补。
     final answeringUser =
-        serverVad ||
-        (active != null && active.priority != ObservationPriority.normal);
+        active == null || active.priority != ObservationPriority.normal;
     if (answeringUser && !_leakRetried) {
       _leakRetried = true;
-      _toolReplyPending = true;
-      _pendingReplyPriority = active?.priority == ObservationPriority.safety
-          ? ObservationPriority.safety
-          : ObservationPriority.high;
-      _pendingReplyMaxTokens = _activeMaxTokens;
+      _queueReply(
+        priority: active?.priority == ObservationPriority.safety
+            ? ObservationPriority.safety
+            : ObservationPriority.high,
+        maxTokens: _activeMaxTokens,
+      );
     }
-    _events.add(LeakDetected(kind, rid));
+    if (!_events.isClosed) _events.add(LeakDetected(kind, _currentResponseId));
   }
 
-  /// 服务端自己发起的回复（通话里用户说完后自动回答）：给它占一个发声槽。
-  ///
-  /// 训练页的每一次开口都由我们显式触发，槽一定先被占好。通话里服务端 VAD
-  /// 检测到用户说完就直接生成回复，我们并没有发过请求，槽是空的；不占槽，
-  /// 音频会被当成“没人要的”整段丢掉，教练一个字也播不出来（实测复现）。
-  /// 槽里已经有人（我们自己发起的回复、或工具结果之后的回复）就不动。
-  void _adoptServerResponse() {
-    // 训练页的回复全部由我们触发；槽是空的说明这条已经作废，不能再放出来。
-    if (!serverVad || _slot.active != null) return;
-    final id = ++_nextId;
-    _slot.acquire(
-      SlotRequest(
-        id: id,
-        priority: ObservationPriority.normal,
-        createdAt: DateTime.now(),
-      ),
-    );
-    _firstAudioSeen = false;
-    _transcript.clear();
-    _leaked = false;
-  }
-
-  /// 用户在教练说话时开口：立刻停下教练。
-  ///
-  /// 只在通话（服务端 VAD）里生效。实测服务端会把整段回复比实时快几十倍地发过来，
-  /// 手机端播放队列里常积压十几秒到几十秒；服务端虽然会在约 0.4 秒内自己取消，
-  /// 但已经发到手机的音频不会被收回，不清空本地队列，教练就会接着念完。
-  /// 训练页关闭了服务端 VAD，不会收到这个事件；就算收到也不该打断报数。
-  void _bargeIn() {
-    if (!serverVad) return;
-    final active = _slot.active;
-    if (active == null) return;
-    // 安全提醒不被用户开口打断：用户说话的同时她还要把话说完。
-    if (active.priority == ObservationPriority.safety) return;
-    linaLog(_area, '用户插话，停下教练并清空播放');
-    cancelCurrentResponse();
-    _slot.release(active.id);
-  }
-
-  /// 客户端判断他在插话（外放时用音量判断）：停下她，后面的声音正常送。
-  void _interruptForUser() {
-    final active = _slot.active;
-    if (active != null && active.priority == ObservationPriority.safety) return;
-    cancelCurrentResponse(); // 会清空播放并把 _playingUntilMs 归零，恢复收音
-    if (active != null) _slot.release(active.id);
-  }
-
-  void _cancelledDone() {
-    // 旧回复的转写缓冲不能带进新回复。
-    // 新请求在 sendObservation 里已经清空过一次；这里只处理没有后续请求的情况。
-    if (_slot.active == null) _transcript.clear();
-  }
-
-  void _finishResponse(String rid) {
-    final active = _slot.active;
-    if (active != null) _slot.release(active.id);
-    final text = stripStageCues(_transcript.toString());
-    linaLog(
-      _area,
-      '教练说完：${text.isEmpty ? '（没有文字）' : text}${_firstAudioSeen ? '' : '（没有收到音频）'}',
-    );
-    if (!_leaked && text.isNotEmpty) {
-      _events.add(CoachTranscript(rid, text));
-    }
-    if (_firstAudioSeen) _endAudioWhenPlayed(rid);
-    _transcript.clear();
-  }
-
-  Timer? _audioEndTimer;
-
-  /// 通话里，“说完了”要等声音真的播完再发：服务端早就发完了，手机还在播。
-  /// 之前一收到 response.done 就算说完，挂断会把还没播完的结束语掐掉，
-  /// 静默计时也从她还在说话时就开始算。训练页保持原来的时机（报数靠它对齐）。
-  void _endAudioWhenPlayed(String rid) {
-    _audioEndTimer?.cancel();
-    final wait = serverVad ? _playingUntilMs - _nowMs() : 0;
-    if (wait <= 0) {
-      _events.add(CoachAudioEnd(rid));
+  void _onServerError(String type, String message) {
+    linaLog(logArea, '服务端报错：$type $message');
+    if (type == 'server_error') {
+      // 服务端出错后会断开连接：按断线处理，不等它关。
+      final session = _session;
+      if (session != null) _onLinkLost(session);
       return;
     }
-    _audioEndTimer = Timer(Duration(milliseconds: wait), () {
-      if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
-    });
+    // invalid_request_error：只是通知，连接保持。
+    // 会话还没建立就报错，而且带了音色：多半是这个模型不认这个音色。
+    if (!_connected && _sendVoice && !_voiceRejected) {
+      _voiceRejected = true;
+      linaLog(logArea, '音色 $voice 不可用，改用默认音色');
+      return;
+    }
+    // create 被拒：这条回复永远不会有 responseDone，阶段回 idle、槽放掉、丢弃标记清掉。
+    if (_phase == _ResponsePhase.creating) {
+      _resetResponseState();
+      final held = _slot.active;
+      if (held != null) {
+        _slot.release(held.id);
+        _record?.expired = true;
+      }
+      _flushPendingReply();
+      return;
+    }
+    // cancel 被拒「没有进行中的回复」：服务端早已结束，当作 done 收尾。
+    if (_phase == _ResponsePhase.cancelling &&
+        message.toLowerCase().contains('no active response')) {
+      _onResponseDone(_currentResponseId, cancelled: true);
+    }
   }
 
-  void _onToolCall(Map decoded) {
-    final callId = '${decoded['call_id'] ?? ''}';
-    final name = '${decoded['name'] ?? ''}';
-    if (callId.isEmpty || name.isEmpty) return;
-    Map<String, Object?> args = const {};
-    try {
-      final parsed = jsonDecode('${decoded['arguments'] ?? '{}'}');
-      if (parsed is Map) args = Map<String, Object?>.from(parsed);
-    } catch (_) {}
-    linaLog(_area, '教练调用工具：$name $args');
-    _events.add(
-      ToolCallEvent(ToolCall(callId: callId, name: name, arguments: args)),
-    );
-  }
+  /// 观察写进会话历史时去掉方括号标记（标记只是代码里的记号，模型不需要看到）。
+  static String _asContext(String text) =>
+      text.replaceAll('[观察] ', '').replaceAll('[需要回应] ', '你的回合：');
 
   @override
   Future<void> rollover(String systemPrompt) async {
-    final old = _transport;
-    final oldSub = _sub;
-    // 先建新连接：工厂失败时旧连接和旧状态原样保留，不会留下半死的桥接。
-    final transport = await transportFactory();
     _prompt = systemPrompt;
-    // 再停掉旧连接的监听：旧连接迟到的 response.done 不能去释放新连接的发声槽。
-    await oldSub?.cancel();
-    _attach(transport);
-    try {
-      // 旧通道可能已经断了，关闭失败不能让重连被判为失败。
-      await old?.close();
-    } catch (_) {}
+    // 新会话从干净状态开始：旧回复的槽、转写、补发都不能带过来。
+    _slot.clear();
+    _clearPendingReply();
+    _transcript.clear();
+    _transcriptEmitted = false;
+    _resetResponseState();
+    _leaked = false;
+    _firstAudioSeen = false;
+    _record = null;
+    _flushPlayback();
+    final session = _session;
+    if (_connected && session != null) {
+      try {
+        // 首选热更新指令：保留会话上下文，无缝替换。
+        await session.updateInstructions(systemPrompt);
+        return;
+      } catch (e) {
+        linaLog(logArea, '指令热更新被拒（$e），重建会话');
+      }
+    }
+    _connected = false;
+    _retireSession();
+    await _openSession(replay: true);
   }
 
   @override
   Future<void> close() async {
-    _audioEndTimer?.cancel();
-    _pendingTimer?.cancel();
-    _transportAlive = false;
-    await _sub?.cancel();
-    await _transport?.close();
-    _transport = null;
-    _slot.clear();
-    await audioSink.flush();
+    if (_closed) return;
+    _closed = true;
+    _connected = false;
+    _clearPendingReply();
+    _playOverTimer?.cancel();
+    _retireSession();
+    await audioSink.flush().catchError((Object _) {});
     await _events.close();
   }
 }
+
+/// 等着补发的一条回复。
+class _PendingReply {
+  const _PendingReply(this.priority, this.maxTokens, this.expiresAt);
+
+  final ObservationPriority priority;
+  final int? maxTokens;
+  final DateTime? expiresAt;
+}
+
+/// 回复阶段：只由服务端事件推进，出站 create/cancel 据此串行化。
+enum _ResponsePhase { idle, creating, active, cancelling }

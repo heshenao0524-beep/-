@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
@@ -10,9 +11,10 @@ import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/voice/realtime/audio_sink.dart';
 import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
+import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'dart:convert';
+
+import '../voice/fake_transport.dart';
 
 class Obs {
   Obs(this.text, this.respond, this.priority);
@@ -86,17 +88,6 @@ class NoMic implements MicInput {
   }
 }
 
-class _QuietTransport implements RealtimeTransport {
-  final incoming = StreamController<String>();
-  final sent = <Map<String, dynamic>>[];
-  @override
-  Stream<String> get messages => incoming.stream;
-  @override
-  void send(String json) => sent.add(jsonDecode(json) as Map<String, dynamic>);
-  @override
-  Future<void> close() async {}
-}
-
 class _CountingSink implements AudioSink {
   int written = 0;
   int flushed = 0;
@@ -104,6 +95,24 @@ class _CountingSink implements AudioSink {
   void write(Uint8List pcm16) => written++;
   @override
   Future<void> flush() async => flushed++;
+}
+
+class _FakeEngine implements TrainingSpeechEngine {
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<void> speak(String text) async {}
+  @override
+  Future<void> stop() async {}
+}
+
+/// 走完准备四步到组中：报数只在 guiding 被接受。
+void toGuiding(CoachRuntime rt) {
+  rt.machine
+    ..go(TrainingState.prepareCameraGuide)
+    ..go(TrainingState.prepareReadyCheck)
+    ..go(TrainingState.prepareCountdown)
+    ..go(TrainingState.guiding);
 }
 
 const _action = {
@@ -123,8 +132,11 @@ const _facts = OpeningFacts(
 Future<void> pump() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  // 默认的系统 TTS / 录音插件要有测试绑定才能构造。
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test(
-    'start connects, marks ready and sends the opening observation',
+    'start connects and marks ready; the opening is asked at the ready check',
     () async {
       final bridge = FakeBridge();
       final link = ValueNotifier(CoachLink.idle);
@@ -133,7 +145,7 @@ void main() {
 
       final rt = await CoachRuntime.start(
         action: _action,
-        prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+        prompt: const TrainingPromptInput(),
         facts: _facts,
         link: link,
         bridgeOverride: bridge,
@@ -142,8 +154,20 @@ void main() {
 
       expect(rt, isNotNull);
       expect(seen, [CoachLink.connecting, CoachLink.ready]);
-      expect(rt!.machine.state, TrainingState.opening);
+      expect(rt!.machine.state, TrainingState.prepareDemo);
       expect(bridge.prompt, contains('蝴蝶机夹胸'));
+      // 开场观察不在 start 发：页面走到 prepareReadyCheck 时才问。
+      expect(bridge.observations, isEmpty);
+      rt.machine
+        ..go(TrainingState.prepareCameraGuide)
+        ..go(TrainingState.prepareReadyCheck);
+      rt.session.askReady(
+        exerciseName: _facts.exerciseName,
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        partOfDay: '晚上',
+      );
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
       expect(obs.text, contains('当天第一个动作：蝴蝶机夹胸'));
@@ -222,22 +246,23 @@ void main() {
     final bridge = FakeBridge();
     final rt = (await CoachRuntime.start(
       action: _action,
-      prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+      prompt: const TrainingPromptInput(),
       facts: _facts,
       link: ValueNotifier(CoachLink.idle),
       bridgeOverride: bridge,
       mic: NoMic(),
       tone: () {},
+      localSpeech: TrainingSpeech(engine: _FakeEngine()),
     ))!;
     rt.prompt = const TrainingPromptInput(
-      exerciseName: '侧平举',
-      preferences: ['组中少说点'],
+      goal: '增肌',
+      injuryNotes: '膝盖旧伤',
     );
     bridge.controller.add(const Disconnected('closed'));
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     expect(bridge.rollovers, 1);
-    expect(bridge.prompt, contains('侧平举'));
-    expect(bridge.prompt, contains('组中少说点'));
+    expect(bridge.prompt, contains('增肌'));
+    expect(bridge.prompt, contains('膝盖旧伤'));
     await rt.dispose();
   });
 
@@ -255,6 +280,7 @@ void main() {
         bridgeOverride: bridge,
         mic: NoMic(),
         tone: () => tones++,
+        localSpeech: TrainingSpeech(engine: _FakeEngine()),
       ))!;
       bridge.observations.clear();
 
@@ -273,7 +299,7 @@ void main() {
   );
 
   test(
-    'after a reconnect during review the coach is not asked to speak',
+    'after a reconnect during rest the coach is not asked to speak',
     () async {
       final bridge = FakeBridge();
       final link = ValueNotifier(CoachLink.idle);
@@ -285,13 +311,10 @@ void main() {
         bridgeOverride: bridge,
         mic: NoMic(),
         tone: () {},
+        localSpeech: TrainingSpeech(engine: _FakeEngine()),
       ))!;
-      rt.machine
-        ..go(TrainingState.ready)
-        ..go(TrainingState.countdown)
-        ..go(TrainingState.inSet)
-        ..go(TrainingState.setEnd)
-        ..go(TrainingState.review);
+      toGuiding(rt);
+      rt.machine.go(TrainingState.resting);
       bridge.observations.clear();
 
       bridge.controller.add(const Disconnected('closed'));
@@ -303,17 +326,18 @@ void main() {
   );
 
   test(
-    'a corrected count: the screen and the coach keep saying the same number',
+    'the screen counts confirmed reps, the coach counts peaks',
     () async {
       final bridge = FakeBridge();
       final rt = (await CoachRuntime.start(
         action: _action,
-        prompt: const TrainingPromptInput(exerciseName: '推胸'),
+        prompt: const TrainingPromptInput(),
         facts: _facts,
         link: ValueNotifier(CoachLink.idle),
         bridgeOverride: bridge,
         mic: NoMic(),
       ))!;
+      toGuiding(rt);
       rt.onSetStarted(12);
       bridge.observations.clear();
 
@@ -347,20 +371,14 @@ void main() {
       }
       toPeak(); // 第 4 次到顶点，还没确认
       expect(lastSpoken(), 4);
-
-      // 他说“只做了 2 次”：屏幕和教练一起改。
-      screen.correctTo(2);
-      rt.correctRepCount(2);
-      expect(rt.session.orchestrator.repCount, 2);
-
-      confirm(); // 第 4 次确认，屏幕数到 3
       expect(screen.shown, 3);
-      toPeak();
-      expect(lastSpoken(), screen.shown + 1, reason: '教练报的是屏幕的下一个数');
-      confirm();
+
+      confirm(); // 第 4 次确认，屏幕数到 4
       expect(screen.shown, 4);
       toPeak();
-      expect(lastSpoken(), 5);
+      expect(lastSpoken(), 5, reason: '教练报的是屏幕的下一个数');
+      confirm();
+      expect(screen.shown, 5);
       await rt.dispose();
     },
   );
@@ -378,7 +396,7 @@ void main() {
         final bridge = FakeBridge();
         final rt = (await CoachRuntime.start(
           action: _action,
-          prompt: const TrainingPromptInput(exerciseName: '推胸'),
+          prompt: const TrainingPromptInput(),
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
           bridgeOverride: bridge,
@@ -393,7 +411,7 @@ void main() {
           }),
           isTrue,
         );
-        rt.session.machine.go(TrainingState.ready);
+        toGuiding(rt);
         rt.onSetStarted(12);
         rt.onFrame({
           'row': {'valid': true, 'phase': 'RAISING'},
@@ -443,7 +461,7 @@ void main() {
     test('frames are ignored until a later switch succeeds', () async {
       final bridge = FakeBridge();
       final rt = await start(bridge);
-      rt.session.machine.go(TrainingState.ready);
+      toGuiding(rt);
       rt.onSetStarted(12);
       expect(rt.switchAction({'x': 1}), isFalse);
       rt.suspendPerception();
@@ -485,13 +503,13 @@ void main() {
       final bridge = FakeBridge();
       final rt = await CoachRuntime.start(
         action: _action,
-        prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+        prompt: const TrainingPromptInput(),
         facts: _facts,
         link: ValueNotifier(CoachLink.idle),
         bridgeOverride: bridge,
         mic: NoMic(),
       );
-      rt!.session.machine.go(TrainingState.ready);
+      toGuiding(rt!);
       rt.onSetStarted(12);
       return (rt, bridge);
     }
@@ -553,33 +571,37 @@ void main() {
     test(
       'coach mute reaches the real bridge: silent, and he can unmute',
       () async {
-        final transport = _QuietTransport();
+        final transport = FakeTransport();
         final sink = _CountingSink();
         final rt = (await CoachRuntime.start(
           action: _action,
-          prompt: const TrainingPromptInput(exerciseName: '蝴蝶机夹胸'),
+          prompt: const TrainingPromptInput(),
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
           bridgeOverride: QwenRealtimeBridge(
-            transportFactory: () async => transport,
+            transportFactory: transportFor(transport),
             audioSink: sink,
+            credentialFetch: stubCredential,
           ),
           mic: NoMic(),
         ))!;
-        String delta() => base64Encode(Uint8List.fromList([1, 2, 3, 4]));
+        Uint8List frame() => Uint8List.fromList([1, 2, 3, 4]);
 
         // 开口前就按了静音：开场白不出声。
         rt.setCoachMuted(true);
-        transport.incoming.add(
-          jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
-        );
+        transport.emit('response.created', {'response': {'id': 'r1'}});
+        transport.emit('response.audio.delta', {
+          'response_id': 'r1',
+          'delta': base64Encode(frame()),
+        });
         await pump();
         expect(sink.written, 0);
 
         rt.setCoachMuted(false);
-        transport.incoming.add(
-          jsonEncode({'type': 'response.audio.delta', 'delta': delta()}),
-        );
+        transport.emit('response.audio.delta', {
+          'response_id': 'r1',
+          'delta': base64Encode(frame()),
+        });
         await pump();
         expect(sink.written, 1);
         await rt.dispose();
@@ -588,7 +610,9 @@ void main() {
 
     test('errors are dropped outside a set, not told to the coach', () async {
       final (rt, bridge) = await started();
+      // 收尾后页面把状态迁到休息：休息里不做纠正。
       rt.onSetStopped();
+      rt.machine.go(TrainingState.resting);
       final before = bridge.observations.length;
       rt.onWristAlert(repId: 1, right: true);
       expect(bridge.observations.length, before);

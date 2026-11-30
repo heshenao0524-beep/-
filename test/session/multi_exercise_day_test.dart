@@ -12,7 +12,9 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class Obs {
   Obs(this.text, this.respond);
@@ -69,6 +71,17 @@ class NoMic implements MicInput {
   Future<Stream<Uint8List>?> start() async => null;
   @override
   Future<void> dispose() async {}
+}
+
+/// 替身系统 TTS：立即完成，不碰平台通道。真实 FlutterTts 在测试里 stop()
+/// 永远不返回，dispose 会留下 5 秒超时计时器，测试结束时被判挂起。
+class NoTts implements TrainingSpeechEngine {
+  @override
+  Future<void> initialize() async {}
+  @override
+  Future<void> speak(String text) async {}
+  @override
+  Future<void> stop() async {}
 }
 
 const squat = PlannedExercise(
@@ -138,10 +151,10 @@ void main() {
       required prompt,
       required facts,
       required link,
-      transportFactory,
       bridgeOverride,
       tone,
       mic,
+      machine,
     }) {
       started.add(facts.exerciseName);
       return CoachRuntime.start(
@@ -151,6 +164,11 @@ void main() {
         link: link,
         bridgeOverride: bridge,
         mic: NoMic(),
+        machine: machine,
+        localSpeech: TrainingSpeech(
+          engine: NoTts(),
+          cooldown: const Duration(milliseconds: 1500),
+        ),
       );
     };
   }
@@ -182,7 +200,26 @@ void main() {
     await pumpAsync(t);
   }
 
+  /// 走完准备阶段：机位引导 → 准备好了吗 → 3-2-1 倒计时 → guiding。
+  Future<void> throughPrepare(WidgetTester t) async {
+    await t.tap(find.text('摆好了，开始'));
+    await pumpAsync(t);
+    await t.tap(find.text('准备好了'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
+  }
+
+  /// 下一组的 3-2-1 倒计时走完，进入 guiding。
+  Future<void> throughCountdown(WidgetTester t) async {
+    await t.pump();
+    await t.pump(const Duration(seconds: 3));
+    await t.pump();
+  }
+
   setUp(() {
+    // 快照同步会摸 SharedPreferences，提供内存替身，避免插件缺失异常。
+    SharedPreferences.setMockInitialValues({});
     rootBundle.clear();
     memory = MemoryService(
       store: LocalMemoryStore(MemoryKeyValueStore()),
@@ -240,18 +277,19 @@ void main() {
       final obsBefore = bridge.observations.length;
       await t.tap(find.text('看完了，摆放手机'));
       await pumpAsync(t);
+      await throughPrepare(t);
       await waitFor(t, () => bridge.observations.length > obsBefore);
       expect(
         bridge.observations.length,
         greaterThan(obsBefore),
-        reason: 'coach says something when exercise $e starts',
+        reason: 'coach asks ready when exercise $e starts',
       );
       expect(
         bridge.observations
             .skip(obsBefore)
             .any((o) => o.text.contains(list[e].name)),
         isTrue,
-        reason: 'announcement names ${list[e].name}',
+        reason: 'ready check names ${list[e].name}',
       );
       adapters.add(coach().adapter);
 
@@ -270,7 +308,7 @@ void main() {
           await t.pump();
         } else {
           await t.tap(find.text('开始第 ${s + 2} 组'));
-          await t.pump();
+          await throughCountdown(t);
         }
       }
     }
@@ -290,7 +328,7 @@ void main() {
     final second = adapters[1] as SdkPerceptionAdapter;
     expect([first.effortPhase, first.returnPhase], ['CLOSING', 'OPENING']);
     expect([second.effortPhase, second.returnPhase], ['RAISING', 'LOWERING']);
-    expect(phases.every((p) => p.endsWith('inSet')), isTrue, reason: '$phases');
+    expect(phases.every((p) => p.endsWith('guiding')), isTrue, reason: '$phases');
     // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
     await t.pump(const Duration(seconds: 9));
   });

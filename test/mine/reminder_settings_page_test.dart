@@ -6,6 +6,7 @@ import 'package:flutter_lina/call/reminder_scheduler.dart';
 import 'package:flutter_lina/call/reminder_system.dart';
 import 'package:flutter_lina/call/reminder_settings_store.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
+import 'package:flutter_lina/models/v1/lina_settings.dart';
 import 'package:flutter_lina/pages/mine/reminder_settings_page.dart';
 import 'package:flutter_lina/pages/mine/setting_page.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,10 +15,15 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   late MemoryKeyValueStore kv;
   late ReminderSettingsStore store;
+  // 契约设置假实现：页面现在以 /api/v1/user/settings 为准，本机只是镜像。
+  late LinaSettings contract;
 
   setUp(() {
+    // 一次性迁移标记走 PrefsKeyValueStore，需要 mock shared_preferences。
+    SharedPreferences.setMockInitialValues({});
     kv = MemoryKeyValueStore();
     store = ReminderSettingsStore(store: kv, userId: 'u1');
+    contract = const LinaSettings();
   });
 
   Future<void> open(
@@ -42,6 +48,8 @@ void main() {
           permissionStatus: permission,
           openSystemSettings: openSettings,
           requestPermission: request,
+          settingsLoader: () async => contract,
+          settingsSaver: (next) async => contract = next,
         ),
       ),
     );
@@ -61,7 +69,7 @@ void main() {
       isTrue,
     );
     expect(
-      t.widget<ChoiceChip>(find.byKey(const ValueKey('lead-10'))).selected,
+      t.widget<ChoiceChip>(find.byKey(const ValueKey('lead-15'))).selected,
       isFalse,
     );
     expect(on(t, 'quiet-switch'), isFalse);
@@ -85,11 +93,11 @@ void main() {
 
   testWidgets('picking a lead time saves it', (t) async {
     await open(t);
-    await t.tap(find.byKey(const ValueKey('lead-45')));
+    await t.tap(find.byKey(const ValueKey('lead-60')));
     await t.pumpAndSettle();
-    expect((await store.load()).leadTime, const Duration(minutes: 45));
+    expect((await store.load()).leadTime, const Duration(minutes: 60));
     expect(
-      t.widget<ChoiceChip>(find.byKey(const ValueKey('lead-45'))).selected,
+      t.widget<ChoiceChip>(find.byKey(const ValueKey('lead-60'))).selected,
       isTrue,
     );
     expect(

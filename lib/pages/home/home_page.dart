@@ -3,13 +3,16 @@ import 'package:flutter/services.dart';
 
 import '../../api/business/plan_template_api.dart';
 import '../../api/business/schedule_api.dart';
+import '../../api/v1/plan_v1_api.dart';
 import '../../app/app_tabs.dart';
 import '../../app/home_refresh.dart';
 import '../../app/app_session.dart';
 import '../../app/modal.dart';
 import '../../coach/session_loader.dart';
+import '../../coach/session_plan.dart';
 import '../../models/plan_template.dart';
 import '../../models/user_plan_schedule.dart';
+import '../../models/v1/today_plan.dart';
 import '../../utils/ui.dart';
 import '../plan/training_plan_page.dart';
 import '../session/session_page.dart';
@@ -21,14 +24,15 @@ import 'exercise_detail_page.dart';
 /// 骨架依次是：深色品牌顶栏 → 问候语 / 头像 → 本周日历 → 今日训练主卡 →
 /// 教练建议入口 → 当日动作列表。底部导航由 [MainShell] 提供，这里不再重复。
 ///
-/// 数据来自 `GET /app/business/schedule/mine`：一次拉取本周（周一至周日）的
-/// UserPlanSchedule，按日期分组后同时驱动周历小标和「今日动作」列表；
+/// 今日计划来自契约接口 `GET /api/v1/plan/today`（TodayPlan / PlannedAction）；
+/// 其余日期仍展示 `GET /app/business/schedule/mine` 的本周排期，
 /// 切换日期只切换本地展示，不重新请求。
 class HomePage extends StatefulWidget {
   const HomePage({
     super.key,
     this.scheduleApi,
     this.planTemplateApi,
+    this.planApi,
     this.sessionLoader,
     this.sessionBuilder,
   });
@@ -38,6 +42,9 @@ class HomePage extends StatefulWidget {
 
   /// 计划详情接口（带动作项），默认走 [PlanTemplateApi.instance]。
   final PlanTemplateApi? planTemplateApi;
+
+  /// 今日计划契约接口，默认走 [PlanV1Api.instance]；测试可注入。
+  final PlanV1Api? planApi;
 
   /// 把今日计划补齐成可训练的动作；默认走真实接口，测试可注入。
   final SessionLoader? sessionLoader;
@@ -57,6 +64,8 @@ class _HomePageState extends State<HomePage> {
   PlanTemplateApi get _planApi =>
       widget.planTemplateApi ?? PlanTemplateApi.instance;
 
+  PlanV1Api get _todayApi => widget.planApi ?? PlanV1Api.instance;
+
   /// 今天（只保留年月日）。
   late final DateTime _today = _dateOnly(DateTime.now());
 
@@ -70,6 +79,10 @@ class _HomePageState extends State<HomePage> {
 
   List<UserPlanSchedule> _schedules = const [];
 
+  /// 今日计划（契约 v1），null 表示还没拉到。拉取失败（后端还没上线这个接口）时
+  /// 一直为 null，今天的动作和「开始 AI 指导」退回用本周排期。
+  TodayPlan? _todayPlan;
+
   /// 计划详情缓存（planTemplateId → 计划模板，含动作项）。
   final Map<int, PlanTemplate> _plans = {};
 
@@ -77,7 +90,13 @@ class _HomePageState extends State<HomePage> {
   final Set<int> _failedPlanIds = {};
 
   /// 有排期的日期，用于周历上的小圆点。
-  Set<DateTime> _plannedDates = const {};
+  Set<DateTime> _scheduleDates = const {};
+
+  /// 今日计划有动作时，今天也点亮小圆点。
+  Set<DateTime> get _plannedDates => {
+    ..._scheduleDates,
+    if ((_todayPlan?.actions ?? const []).isNotEmpty) _today,
+  };
 
   bool _loading = false;
   bool _startingAi = false;
@@ -102,6 +121,7 @@ class _HomePageState extends State<HomePage> {
     super.initState();
     HomeRefresh.tick.addListener(_onRefreshRequested);
     _loadSchedules();
+    _loadTodayPlan();
   }
 
   @override
@@ -113,6 +133,24 @@ class _HomePageState extends State<HomePage> {
   void _onRefreshRequested() {
     if (mounted) {
       _loadSchedules();
+      _loadTodayPlan();
+    }
+  }
+
+  /// 下拉刷新：今日计划与本周排期一起刷新。
+  Future<void> _refresh() async {
+    await Future.wait([_loadSchedules(), _loadTodayPlan()]);
+  }
+
+  /// 拉取今日计划（契约 `GET /api/v1/plan/today`）。
+  Future<void> _loadTodayPlan() async {
+    try {
+      final plan = await _todayApi.getTodayPlan();
+      if (!mounted) return;
+      setState(() => _todayPlan = plan);
+    } catch (error, stackTrace) {
+      // 接口没上线（404）、断网都走这里：今天照常用排期里的动作，不显示报错。
+      logUiError('加载今日计划失败', error, stackTrace);
     }
   }
 
@@ -137,7 +175,7 @@ class _HomePageState extends State<HomePage> {
       };
       setState(() {
         _schedules = schedules;
-        _plannedDates = {
+        _scheduleDates = {
           for (final schedule in schedules) _dateOnly(schedule.scheduledDate),
         };
         _plans.clear();
@@ -189,14 +227,47 @@ class _HomePageState extends State<HomePage> {
     return id == null ? null : _plans[id];
   }
 
+  /// 契约动作 → 训练加载器需要的计划项：只映射契约里有的字段，
+  /// 缺失的组数 / 次数交给加载器用默认值补齐。
+  static PlanTemplateItem _toPlanItem(PlannedAction action) {
+    return PlanTemplateItem(
+      exerciseCode: action.code.isEmpty ? null : action.code,
+      exerciseName: action.name.isEmpty ? null : action.name,
+      targetSets: action.sets > 0 ? action.sets : null,
+      targetReps: action.reps > 0 ? action.reps : null,
+      targetType: 'reps',
+      recordMode: 'ai_coaching',
+    );
+  }
+
+  /// 用契约里的组间休息 / 动作要点补齐加载结果（加载器不认识这些字段）。
+  static PlannedExercise _withContract(
+    PlannedExercise planned,
+    PlannedAction? action,
+  ) {
+    if (action == null) return planned;
+    return PlannedExercise(
+      name: planned.name,
+      code: planned.code,
+      sets: planned.sets,
+      reps: planned.reps,
+      restSeconds: action.restSeconds > 0
+          ? action.restSeconds
+          : planned.restSeconds,
+      keyPoints: planned.keyPoints.isNotEmpty
+          ? planned.keyPoints
+          : [for (final point in action.keyPoints) (title: point, detail: '')],
+    );
+  }
+
   /// 已完成 / 已跳过的排期不能再从按钮开始。
   /// 状态值依据：plan_editor、reminder_planner 用 'planned' / 'done'，
-  /// 排期列表徽章和计划页用 'done' / 'skipped'；代码里没有 completed / cancelled。
+  /// 排期列表徽章和计划页用 'done' / 'skipped'。
   static bool _isStartable(UserPlanSchedule s) =>
       s.status != 'done' && s.status != 'skipped';
 
-  /// 可开始指导的动作：只取未完成的排期；同一计划内按 orderNo 稳定排序，
-  /// 没有 orderNo 的排在后面并保持接口顺序。
+  /// 契约接口拿不到时，今天可开始指导的动作：只取未完成的排期；
+  /// 同一计划内按 orderNo 稳定排序，没有 orderNo 的排在后面并保持接口顺序。
   List<PlanTemplateItem> _startableItemsOn(DateTime date) {
     final result = <PlanTemplateItem>[];
     for (final schedule in _schedulesOn(date)) {
@@ -212,18 +283,24 @@ class _HomePageState extends State<HomePage> {
     return result;
   }
 
-  /// 这一天有没有可以做 AI 指导的动作。
-  bool _hasAiItems(DateTime date) =>
-      _startableItemsOn(date).any((i) => i.isAiCoaching);
+  /// 今天的动作：契约接口有数据就用它，否则用本周排期里今天的。
+  List<PlanTemplateItem> _todayItems() {
+    final actions = _todayPlan?.actions;
+    return actions != null
+        ? [for (final action in actions) _toPlanItem(action)]
+        : _startableItemsOn(_today);
+  }
 
-  /// 底部「开始 AI 指导」：把今天所有 AI 动作连起来做。
+  bool get _todayStartable =>
+      (_todayPlan?.actions ?? const <PlannedAction>[]).isNotEmpty ||
+      (_todayPlan == null && _startableItemsOn(_today).isNotEmpty);
+
+  /// 底部「开始 AI 指导」：把今日计划里的动作连起来做。
   Future<void> _startAiGuidance() async {
     if (_startingAi) return;
-    final startable = _startableItemsOn(_today);
-    final items = startable.where((i) => i.isAiCoaching).toList();
-    final manualCount = startable.length - items.length;
+    final items = _todayItems();
     if (items.isEmpty) {
-      Modal.of(context).msg('今天没有支持 AI 指导的动作');
+      Modal.of(context).msg('今天还没有训练安排');
       return;
     }
     setState(() => _startingAi = true);
@@ -247,25 +324,37 @@ class _HomePageState extends State<HomePage> {
       Modal.of(context).msg(why);
       return;
     }
-    if (result.skipped.isNotEmpty || manualCount > 0) {
-      // 有被跳过 / 需要自己练的：弹确认框，用户知情后再开始（toast 会随页面跳转消失）。
-      final lines = [
-        if (result.skipped.isNotEmpty)
-          '已跳过：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}',
-        if (manualCount > 0) '另有 $manualCount 个手动动作需要你自己练，不在这次指导里',
-      ];
-      final go = await Modal.of(
-        context,
-      ).confirm(lines.join('\n'), title: '这次指导的范围', confirmText: '开始');
+    if (result.skipped.isNotEmpty) {
+      // 有被跳过的：弹确认框，用户知情后再开始（toast 会随页面跳转消失）。
+      final go = await Modal.of(context).confirm(
+        '已跳过：${result.skipped.map((s) => '${s.name}（${s.reason}）').join('、')}',
+        title: '这次指导的范围',
+        confirmText: '开始',
+      );
       if (!go || !mounted) return;
     }
+    // 按动作编码回填契约字段，保持加载器与流程页代码不动。
+    final byCode = {
+      for (final action in _todayPlan?.actions ?? const <PlannedAction>[])
+        action.code: action,
+    };
+    final merged = SessionLoadResult(
+      entries: [
+        for (final entry in result.entries)
+          SessionEntry(
+            planned: _withContract(entry.planned, byCode[entry.planned.code]),
+            exercise: entry.exercise,
+          ),
+      ],
+      skipped: result.skipped,
+    );
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) =>
-            widget.sessionBuilder?.call(result) ??
+            widget.sessionBuilder?.call(merged) ??
             SessionPage(
-              exercises: [for (final e in result.entries) e.planned],
-              exerciseModels: [for (final e in result.entries) e.exercise],
+              exercises: [for (final e in merged.entries) e.planned],
+              exerciseModels: [for (final e in merged.entries) e.exercise],
               nickname: AppSessionScope.of(context).name,
             ),
       ),
@@ -297,7 +386,7 @@ class _HomePageState extends State<HomePage> {
             const _BrandHeader(),
             Expanded(
               child: RefreshIndicator(
-                onRefresh: _loadSchedules,
+                onRefresh: _refresh,
                 child: ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: const EdgeInsets.fromLTRB(_gutter, 16, _gutter, 28),
@@ -322,10 +411,7 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
-            if (day.isToday &&
-                _loaded &&
-                _error == null &&
-                _hasAiItems(day.date))
+            if (day.isToday && _todayStartable)
               _StartAiBar(busy: _startingAi, onTap: _startAiGuidance),
           ],
         ),
@@ -333,13 +419,17 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// 当天的动作列表：把计划详情里的动作项按计划顺序摊平；
-  /// 计划详情没拉到（比如没权限）时退回显示计划本身。
+  /// 当天的动作列表：契约接口给出今日计划时，今天用它；否则今天和其他日期
+  /// 一样，把计划详情里的动作项按计划顺序摊平，详情没拉到（比如没权限）时
+  /// 退回显示计划本身。
   List<Widget> _buildDaySchedule(
     BuildContext context,
     _WeekDay day,
     List<UserPlanSchedule> schedules,
   ) {
+    if (day.isToday && _todayPlan != null) {
+      return _buildTodayPlan(context);
+    }
     if (_error != null) {
       return [_ScheduleError(message: _error!, onRetry: _loadSchedules)];
     }
@@ -379,6 +469,32 @@ class _HomePageState extends State<HomePage> {
     }
 
     return widgets;
+  }
+
+  /// 今日动作列表：契约 TodayPlan 的动作，带建议重量 / 理由 / 提示。
+  List<Widget> _buildTodayPlan(BuildContext context) {
+    final plan = _todayPlan;
+    if (plan == null) return const [_ScheduleLoading()];
+    if (plan.actions.isEmpty) {
+      return const [_EmptySchedule(isToday: true)];
+    }
+    return [
+      for (var i = 0; i < plan.actions.length; i++)
+        _PlannedActionTile(
+          action: plan.actions[i],
+          tint: i,
+          onTap: () => _openPlannedExercise(context, plan.actions[i]),
+        ),
+    ];
+  }
+
+  /// 今日动作 → 动作详情：沿用现有详情页，把契约动作映射成计划项带过去。
+  void _openPlannedExercise(BuildContext context, PlannedAction action) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => ExerciseDetailPage(item: _toPlanItem(action)),
+      ),
+    );
   }
 
   /// 今日动作 → 动作详情，把计划项（含今日组数 / 次数）带过去。
@@ -430,6 +546,11 @@ DateTime _dateOnly(DateTime date) => DateTime(date.year, date.month, date.day);
 
 bool _isSameDate(DateTime a, DateTime b) =>
     a.year == b.year && a.month == b.month && a.day == b.day;
+
+/// 建议重量：整数不带小数，其余保留一位。
+String _formatWeight(double value) => value == value.roundToDouble()
+    ? value.toStringAsFixed(0)
+    : value.toStringAsFixed(1);
 
 // ────────────────────────────────────────────────────────────── 深色品牌顶栏
 
@@ -999,6 +1120,133 @@ class _ActionTile extends StatelessWidget {
                     if (item.isAiCoaching) ...[
                       const SizedBox(height: 6),
                       const _Badge(text: 'AI 指导', color: _brandInk),
+                    ],
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, size: 16, color: _hint),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 今日计划里的一个动作（契约 PlannedAction）：名称 + 组数/次数，
+/// 建议重量（或区间）、建议理由、附加提示有则显示。
+class _PlannedActionTile extends StatelessWidget {
+  const _PlannedActionTile({
+    required this.action,
+    required this.tint,
+    required this.onTap,
+  });
+
+  final PlannedAction action;
+
+  /// 缩略图配色下标，让相邻两条颜色交错。
+  final int tint;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final warm = tint.isOdd;
+    final target = action.sets > 0
+        ? action.reps > 0
+              ? '${action.sets} 组 × ${action.reps} 次'
+              : '${action.sets} 组'
+        : action.reps > 0
+        ? '每组 ${action.reps} 次'
+        : '按计划完成';
+    final weight = action.suggestedWeight != null
+        ? '建议 ${_formatWeight(action.suggestedWeight!)} kg'
+        : (action.weightRange == null ? null : '建议 ${action.weightRange}');
+    final reason = action.reason?.trim() ?? '';
+    final note = action.note?.trim() ?? '';
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          decoration: const BoxDecoration(
+            border: Border(bottom: BorderSide(color: _line)),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 62,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: warm ? _sky : _mint,
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                child: Icon(
+                  Icons.fitness_center,
+                  size: 26,
+                  color: warm ? _blue : _brandInk,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      action.name.isEmpty
+                          ? (action.code.isEmpty ? '未命名动作' : action.code)
+                          : action.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _ink,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      target,
+                      style: const TextStyle(color: _hint, fontSize: 11.5),
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 5,
+                      runSpacing: 5,
+                      children: [
+                        const _Badge(text: 'AI 指导', color: _brandInk),
+                        if (weight != null)
+                          _Badge(text: weight, color: _blue),
+                      ],
+                    ),
+                    if (reason.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        reason,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _hint,
+                          fontSize: 11,
+                          height: 1.4,
+                        ),
+                      ),
+                    ],
+                    if (note.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        note,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: _brandInk,
+                          fontSize: 11,
+                          height: 1.4,
+                        ),
+                      ),
                     ],
                   ],
                 ),

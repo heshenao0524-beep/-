@@ -13,8 +13,10 @@ import 'edit_profile_page.dart';
 import 'help_page.dart';
 import 'profile_info_page.dart';
 import 'setting_page.dart';
+import 'training_profile_page.dart';
 import 'training_records_page.dart';
 import 'user_preferences_page.dart';
+import 'video_library_page.dart';
 
 /// 个人中心：底部导航第三个 Tab。
 ///
@@ -70,6 +72,13 @@ class _MinePageState extends State<MinePage> {
                         onTap: () => _openPreferencesOrLogin(context, session),
                       ),
                       _SettingEntry(
+                        icon: Icons.assignment_ind_outlined,
+                        title: '训练资料',
+                        subtitle: '经验等级、伤病与训练时间',
+                        onTap: () =>
+                            _openTrainingProfileOrLogin(context, session),
+                      ),
+                      _SettingEntry(
                         icon: Icons.monitor_weight_outlined,
                         title: '身体数据',
                         subtitle: '查看体重与体脂变化',
@@ -87,6 +96,13 @@ class _MinePageState extends State<MinePage> {
                         title: '训练计划',
                         subtitle: '你安排的每一次训练计划',
                         onTap: () => _openTrainingPlan(context, session),
+                      ),
+                      _SettingEntry(
+                        icon: Icons.video_library_outlined,
+                        title: '训练视频',
+                        subtitle: '回放训练录像，复盘动作细节',
+                        onTap: () =>
+                            _openVideoLibraryOrLogin(context, session),
                       ),
                     ],
                   ),
@@ -203,6 +219,15 @@ class _MinePageState extends State<MinePage> {
     _push(context, const UserPreferencesPage());
   }
 
+  /// 训练资料：契约训练档案，未登录时先去登录。
+  void _openTrainingProfileOrLogin(BuildContext context, AppSession session) {
+    if (!session.isLoggedIn) {
+      _gotoLogin(context);
+      return;
+    }
+    _push(context, const TrainingProfilePage());
+  }
+
   /// 身体数据：接口需要登录态，未登录时先去登录。
   void _openBodyMetricsOrLogin(BuildContext context, AppSession session) {
     if (!session.isLoggedIn) {
@@ -228,6 +253,15 @@ class _MinePageState extends State<MinePage> {
       return;
     }
     _push(context, const TrainingPlanPage());
+  }
+
+  /// 训练视频管理：接口需要登录态，未登录时先去登录。
+  void _openVideoLibraryOrLogin(BuildContext context, AppSession session) {
+    if (!session.isLoggedIn) {
+      _gotoLogin(context);
+      return;
+    }
+    _push(context, const VideoLibraryPage());
   }
 
   /// 未登录时清掉主框架直接回登录页，避免进来还是一屏空数据。

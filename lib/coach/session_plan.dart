@@ -28,7 +28,7 @@ class SetResult {
     this.weightKg,
     this.errors = const {},
     this.stoppedEarly = false,
-    this.forcedReview = false,
+    this.forcedPause = false,
   });
 
   final int setIndex;
@@ -42,30 +42,12 @@ class SetResult {
   /// 用户做不动、提前结束。
   final bool stoppedEarly;
 
-  /// 教练强制复盘（动作暂停页）。
-  final bool forcedReview;
+  /// 本组中途进入过强制暂停（阈值触发或用户主动暂停）。
+  final bool forcedPause;
 
   bool get completed => reps >= targetReps;
   int get errorTypes => errors.length;
 
   /// 出现错误的次数合计（同一次动作多个错误只算一次）。
   int get repsWithErrors => {for (final r in errors.values) ...r}.length;
-}
-
-/// 训练流程中的页面阶段。
-enum SessionStage {
-  /// 动作演示页（静音）。
-  demo,
-
-  /// 正在做组。
-  inSet,
-
-  /// 动作暂停页（强制复盘）。
-  forcedReview,
-
-  /// 组间复盘与休息。
-  rest,
-
-  /// 全部完成。
-  done,
 }

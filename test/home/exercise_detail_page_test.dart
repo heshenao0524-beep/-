@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 import 'package:flutter_lina/api/business/exercise_api.dart';
@@ -20,6 +21,33 @@ void main() {
   setUp(rootBundle.clear);
   tearDown(rootBundle.clear);
 
+  setUp(() {
+    // 进入训练页会读本机设置 / 记忆（MemoryProvider → PrefsKeyValueStore），
+    // 不补 mock 会抛 MissingPluginException(shared_preferences getAll)。
+    SharedPreferences.setMockInitialValues({});
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    // 训练页演示完成后会尝试连接语音教练：测试环境没有原生录音 / PCM
+    // 实现，补空实现让连接按“失败降级”路径走，不影响计数页断言。
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('com.llfbandit.record/messages'),
+      (call) async {
+        switch (call.method) {
+          case 'hasPermission':
+          case 'isRecording':
+          case 'isPaused':
+            return false;
+          default:
+            return null;
+        }
+      },
+    );
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('flutter_pcm_sound/methods'),
+      (call) async => null,
+    );
+  });
+
   Future<void> startGuidance(WidgetTester tester, Finder outcome) async {
     await tester.tap(find.text('开始 AI 指导'));
     // Bundle IO can finish after the first pumpAndSettle.
@@ -33,10 +61,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// 点“开始 AI 指导”后先进入演示页，再点“看完了，摆放手机”才进做组页。
+  /// 点“开始 AI 指导”后先进入演示页，再点“看完了，摆放手机”，
+  /// 依次经过机位引导、准备好确认和 3-2-1 倒计时，才进做组页。
   Future<void> startThroughDemo(WidgetTester tester) async {
     await startGuidance(tester, find.text('看完了，摆放手机'));
     await tester.tap(find.text('看完了，摆放手机'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('摆好了，开始'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('准备好了'));
+    await tester.pump();
+    // 倒计时是每秒一次的定时器，pumpAndSettle 不会等它，显式推进 3 秒。
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
     for (
       var i = 0;
       i < 150 && find.byType(ExerciseCounterScreen).evaluate().isEmpty;

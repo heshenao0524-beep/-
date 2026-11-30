@@ -142,6 +142,14 @@ public final class SwiftYOLOPlatformView: NSObject,
         ])
       }
 
+      // 录像被安全停止/异常中断（切摄像头、暂停、出错）时回报给 Dart，与 Android 的
+      // {type:"recordingStopped", path, reason} 事件保持一致。
+      yoloView?.onRecordingStopped = { [weak self] path, reason in
+        var event: [String: Any] = ["type": "recordingStopped", "reason": reason]
+        if let path { event["path"] = path }
+        self?.sendStreamDataToFlutter(event)
+      }
+
       // Register this view with the factory
       if let yoloView = yoloView {
         SwiftYOLOPlatformViewFactory.register(yoloView, for: Int(viewId))
@@ -473,6 +481,38 @@ public final class SwiftYOLOPlatformView: NSObject,
               code: "invalid_args", message: "Invalid arguments for tapToFocus", details: nil))
         }
 
+      // ── 训练录像（仅视频，不占用麦克风）──
+      case "startRecording":
+        if let args = call.arguments as? [String: Any],
+          let filePath = args["filePath"] as? String, !filePath.isEmpty
+        {
+          self.yoloView?.startVideoRecording(filePath: filePath) { success, errorCode in
+            if success {
+              result(true)
+            } else {
+              // 明确错误码（如 recording_not_supported），不崩溃、不影响识别。
+              let code = errorCode ?? "recording_failed"
+              result(
+                FlutterError(
+                  code: code, message: "Failed to start recording: \(code)", details: nil))
+            }
+          }
+        } else {
+          result(
+            FlutterError(
+              code: "invalid_args", message: "filePath is required for startRecording", details: nil))
+        }
+
+      case "stopRecording":
+        if let view = self.yoloView {
+          view.stopVideoRecording { path in result(path) }
+        } else {
+          result(nil)
+        }
+
+      case "isRecording":
+        result(self.yoloView?.isRecordingVideo ?? false)
+
       // Additional methods can be added here in the future
 
       default:
@@ -549,6 +589,7 @@ public final class SwiftYOLOPlatformView: NSObject,
     yoloView?.onZoomChanged = nil
     yoloView?.onLensChanged = nil
     yoloView?.onFocusTapped = nil
+    yoloView?.onRecordingStopped = nil
     yoloView?.setStreamCallback(nil)
 
     // Remove from factory registry
@@ -581,6 +622,7 @@ public final class SwiftYOLOPlatformView: NSObject,
       yoloViewToClean?.onZoomChanged = nil
       yoloViewToClean?.onLensChanged = nil
       yoloViewToClean?.onFocusTapped = nil
+      yoloViewToClean?.onRecordingStopped = nil
       yoloViewToClean?.setStreamCallback(nil)
 
       // Remove from factory registry

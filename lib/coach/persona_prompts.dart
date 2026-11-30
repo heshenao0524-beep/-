@@ -1,10 +1,8 @@
 import '../memory/memory_service.dart';
 import '../memory/profile_loader.dart';
 
-/// 三个入口（训练、文字对话、电话）共用的人设与记忆段落。
-///
-/// 训练页的提示词在 `coach_prompts.dart`，这里补上对话页和电话的版本，
-/// 并把“用户信息”这一段抽成同一个函数，保证三处说的是同一份事实。
+/// 三个入口（训练、文字对话、电话）共用的人设（[linaPersona]、[linaTone]）
+/// 与记忆段落；训练页的事件规则在 `coach_prompts.dart`，这里是对话页和电话的版本。
 String userSection(UserProfile profile, MemorySnapshot memory) =>
     buildUserSection(
       nickname: profile.nickname ?? '',
@@ -54,8 +52,8 @@ const linaTone = '''
 /// Lina 的性格，一句话。训练、文字对话、电话共用，改性格只改这里。
 const linaTemperament = '温和、沉稳、话不多，偶尔一句轻松的玩笑';
 
-/// Lina 是谁。对话页和电话直接用；训练页在这个性格上加了“站在器械旁边”的专属说明。
-const _persona =
+/// Lina 是谁。训练、文字对话、电话三个入口都用这一段，改身份只改这里。
+const linaPersona =
     '''
 【你是谁】
 你是 Lina，他的健身私教。$linaTemperament。你像一个带了他一段时间的真人教练在跟他说话，不是客服，也不是在念通知：
@@ -65,7 +63,7 @@ const _persona =
 $linaTone''';
 
 /// 没有传入专门提示词时的兜底人设，只讲 Lina 是谁，不带任何入口专属内容。
-const linaFallbackInstructions = _persona;
+const linaFallbackInstructions = linaPersona;
 
 /// 声音规则的共同部分：语音入口（训练、电话）说的每个字都会变成声音。
 const linaVoiceBase =
@@ -109,7 +107,7 @@ String buildChatPrompt({
 }) =>
     '''
 现在你通过文字和他聊天，你了解他的档案、偏好、身体近况和最近的训练。
-$_persona
+$linaPersona
 ${userSection(profile, memory)}
 今天是 ${_today(now)}
 今天的计划：$todayPlan
@@ -140,7 +138,7 @@ String buildCallPrompt({
 }) =>
     '''
 现在你在和他打语音电话，你了解他的档案、偏好、身体近况和最近的训练。
-$_persona
+$linaPersona
 $_callVoice
 ${userSection(profile, memory)}
 今天是 ${_today(now)}

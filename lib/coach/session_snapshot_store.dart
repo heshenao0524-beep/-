@@ -1,0 +1,46 @@
+import 'dart:convert';
+
+import '../memory/memory_store.dart';
+import '../memory/prefs_key_value_store.dart';
+import '../models/v1/session_snapshot.dart';
+
+/// 训练会话快照的本地持久化：杀进程 / 断网后先从本机恢复进度，
+/// 再与 `GET /api/v1/session/recover` 的服务端快照合并。
+///
+/// 与记忆存储（LocalMemoryStore）同一套路：基于 SharedPreferences 的键值存储，
+/// 按用户 id 隔离，换账号不会串。userId 由调用方传入（登录态 AppSession.id）。
+class SessionSnapshotStore {
+  SessionSnapshotStore([KeyValueStore? kv]) : _kv = kv ?? PrefsKeyValueStore();
+
+  static final instance = SessionSnapshotStore();
+
+  final KeyValueStore _kv;
+
+  static String _key(String userId) => 'lina_session_snapshot_v1_$userId';
+
+  /// 保存快照。未登录（userId 为空）时不落盘。
+  Future<void> save(String userId, SessionSnapshot snapshot) async {
+    if (userId.isEmpty) return;
+    await _kv.write(_key(userId), jsonEncode(snapshot.toJson()));
+  }
+
+  /// 读取快照。没有快照或存储损坏时返回 null，不能让训练起不来。
+  Future<SessionSnapshot?> load(String userId) async {
+    if (userId.isEmpty) return null;
+    try {
+      final raw = await _kv.read(_key(userId));
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return SessionSnapshot.fromJson(Map<String, Object?>.from(decoded));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 清除快照（会话正常结束或用户放弃恢复时调用）。
+  Future<void> clear(String userId) async {
+    if (userId.isEmpty) return;
+    await _kv.delete(_key(userId));
+  }
+}

@@ -15,7 +15,7 @@ void main() {
 
   setUp(() {
     bridge = FakeBridge();
-    machine = TrainingStateMachine(initial: TrainingState.ready);
+    machine = TrainingStateMachine(initial: TrainingState.prepareReadyCheck);
     orchestrator = Orchestrator(bridge: bridge, machine: machine)
       ..targetReps = 3;
     runner = ReplayRunner(orchestrator: orchestrator, machine: machine);
@@ -38,8 +38,8 @@ void main() {
   test('a full set counts every rep and ends with a wrap-up', () async {
     final steps = parseReplay('''
 [
-  {"t": 0, "state": "countdown"},
-  {"t": 3000, "state": "inSet"},
+  {"t": 0, "state": "prepareCountdown"},
+  {"t": 3000, "state": "guiding"},
   {"t": 4000, "peak": 1},
   {"t": 6000, "peak": 2},
   {"t": 8000, "peak": 3},
@@ -52,19 +52,20 @@ void main() {
       expect(counts[i].text, contains('第${i + 1}/3次'));
     }
     expect(bridge.sent.last.text, contains('一句收尾'));
-    expect(machine.state, TrainingState.setEnd);
+    // 收尾只发观察，guiding → resting 的迁移由页面在语音播完后执行。
+    expect(machine.state, TrainingState.guiding);
   });
 
-  test('errors in review and ready never reach the coach', () async {
+  test('errors outside guiding never reach the coach', () async {
     final steps = parseReplay('''
 [
   {"t": 0, "error": "塌腕", "rep": 1},
-  {"t": 100, "state": "countdown"},
+  {"t": 100, "state": "prepareCountdown"},
   {"t": 200, "error": "塌腕", "rep": 1},
-  {"t": 300, "state": "inSet"},
+  {"t": 300, "state": "guiding"},
   {"t": 400, "peak": 1},
   {"t": 500, "endSet": true},
-  {"t": 600, "state": "review"},
+  {"t": 600, "state": "resting"},
   {"t": 700, "error": "耸肩", "rep": 1},
   {"t": 800, "error": "耸肩", "rep": 2}
 ]''');
@@ -79,14 +80,14 @@ void main() {
   test('a new set resets the per-set stats', () async {
     final steps = parseReplay('''
 [
-  {"t": 0, "state": "countdown"},
-  {"t": 10, "state": "inSet"},
+  {"t": 0, "state": "prepareCountdown"},
+  {"t": 10, "state": "guiding"},
   {"t": 20, "error": "塌腕", "rep": 1},
   {"t": 30, "peak": 1},
   {"t": 40, "endSet": true},
-  {"t": 50, "state": "review"},
-  {"t": 60, "state": "countdown"},
-  {"t": 70, "state": "inSet"},
+  {"t": 50, "state": "resting"},
+  {"t": 60, "state": "prepareCountdown"},
+  {"t": 70, "state": "guiding"},
   {"t": 80, "peak": 1}
 ]''');
     await runner.run(steps);

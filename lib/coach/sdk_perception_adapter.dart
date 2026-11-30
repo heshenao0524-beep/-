@@ -1,3 +1,4 @@
+import 'coach_config.dart';
 import 'perception_event.dart';
 
 /// 把 SDK 的逐帧结果转成 [PerceptionEvent]。
@@ -10,6 +11,7 @@ class SdkPerceptionAdapter {
     required this.effortPhase,
     required this.returnPhase,
     this.personLostAfterMs = 5000,
+    this.lowConfidenceAfterMs = 8000,
   });
 
   /// 从动作配置里取相位标签。
@@ -20,12 +22,17 @@ class SdkPerceptionAdapter {
   ///
   /// 真机问题：蝴蝶机夹胸是最早的动作，配置里没有 phase_labels，之前直接返回空，
   /// 教练整段不启用，首页“开始 AI 指导”显示教练不在线。
-  static SdkPerceptionAdapter? fromAction(Map<String, dynamic> action) {
+  static SdkPerceptionAdapter? fromAction(
+    Map<String, dynamic> action, {
+    CoachConfig config = const CoachConfig(),
+  }) {
+    final lowMs = config.lowConfidenceAfter.inMilliseconds;
     final labels = _find(action, 'phase_labels');
     if (labels is List && labels.length == 2) {
       return SdkPerceptionAdapter(
         effortPhase: '${labels[0]}',
         returnPhase: '${labels[1]}',
+        lowConfidenceAfterMs: lowMs,
       );
     }
     final cycle = '${_find(action, 'rep_cycle') ?? ''}';
@@ -33,12 +40,14 @@ class SdkPerceptionAdapter {
       return SdkPerceptionAdapter(
         effortPhase: 'CLOSING',
         returnPhase: 'OPENING',
+        lowConfidenceAfterMs: lowMs,
       );
     }
     if (cycle.isNotEmpty) {
       return SdkPerceptionAdapter(
         effortPhase: 'PUSHING',
         returnPhase: 'RETURNING',
+        lowConfidenceAfterMs: lowMs,
       );
     }
     return null;
@@ -47,6 +56,9 @@ class SdkPerceptionAdapter {
   final String effortPhase;
   final String returnPhase;
   final int personLostAfterMs;
+
+  /// 关键点长期低置信的判定时长（§8），阈值走 CoachConfig。
+  final int lowConfidenceAfterMs;
 
   int _completed = 0;
   int _peaks = 0;
@@ -77,6 +89,10 @@ class SdkPerceptionAdapter {
   int? _effortStartMs;
   int? _invalidSinceMs;
   bool _personLostSent = false;
+
+  /// 低置信（人在但关键点看不清）从什么时候开始；已经提示过调整机位。
+  int? _lowConfSinceMs;
+  bool _lowConfSent = false;
   final _reported = <String>{};
 
   /// 暂停后恢复：丢弃暂停前未完成的那一次，下一帧重新对齐。
@@ -87,6 +103,7 @@ class SdkPerceptionAdapter {
     // 暂停前半截动作的翻转时长和无效计时不能带进恢复后的第一次。
     _latestFlipMs = null;
     _invalidSinceMs = null;
+    _lowConfSinceMs = null;
   }
 
   /// 他说数错了：对外的次数改成 [n]，之后接着往上。
@@ -117,6 +134,8 @@ class SdkPerceptionAdapter {
     _effortStartMs = null;
     _invalidSinceMs = null;
     _personLostSent = false;
+    _lowConfSinceMs = null;
+    _lowConfSent = false;
     _reported.clear();
   }
 
@@ -137,6 +156,7 @@ class SdkPerceptionAdapter {
     }
 
     _trackPerson(row, nowMs, out);
+    _trackViewQuality(row, nowMs, out);
 
     final phase = row['valid'] == true ? '${row['phase']}' : null;
     if (phase != null) {
@@ -233,6 +253,30 @@ class SdkPerceptionAdapter {
         nowMs - _invalidSinceMs! >= personLostAfterMs) {
       _personLostSent = true;
       out.add(PersonEvent(nowMs, present: false));
+    }
+  }
+
+  /// 关键点长期低置信（§8）：人在画面里但持续看不清（置信度不足、观测不足等，
+  /// 不含 no_person——那人离开走 personLost）。超过阈值发一次 ViewQualityEvent，
+  /// 由 CoachSession 提示调整机位、暂停纠错但保留会话；恢复清晰再发一次解除。
+  void _trackViewQuality(Map row, int nowMs, List<PerceptionEvent> out) {
+    if (row['valid'] == true) {
+      _lowConfSinceMs = null;
+      if (_lowConfSent) {
+        _lowConfSent = false;
+        out.add(ViewQualityEvent(nowMs, poor: false));
+      }
+      return;
+    }
+    if (row['reason'] == 'no_person') {
+      // 人不在画面不算低置信，计时中断；回来后再看不清重新累计。
+      _lowConfSinceMs = null;
+      return;
+    }
+    _lowConfSinceMs ??= nowMs;
+    if (!_lowConfSent && nowMs - _lowConfSinceMs! >= lowConfidenceAfterMs) {
+      _lowConfSent = true;
+      out.add(ViewQualityEvent(nowMs, poor: true));
     }
   }
 

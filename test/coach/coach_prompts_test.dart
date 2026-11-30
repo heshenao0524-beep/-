@@ -1,167 +1,119 @@
 import 'package:flutter_lina/coach/coach_prompts.dart';
+import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// 训练提示词逐字使用《Prompt 最终整合版》模板，变量由编排器填入。
+/// 这里保证：变量真的填进去了、缺省填“无”不编造、模板的关键约束还在。
 void main() {
-  test(
-    'prompt carries memory and tells the coach not to read system content',
-    () {
-      final p = buildTrainingPrompt(
-        const TrainingPromptInput(
-          nickname: '小雨',
-          goal: '减脂',
-          injuries: ['左肩旧伤'],
-          bodyStatus: ['最近膝盖不舒服'],
-          preferences: ['组中少说点'],
-          recentSummaries: ['上次夹胸最后一组塌腕明显'],
-          exerciseName: '蝴蝶机夹胸',
-        ),
-      );
-      expect(p, contains('小雨'));
-      expect(p, contains('左肩旧伤'));
-      expect(p, contains('最近膝盖不舒服'));
-      expect(p, contains('组中少说点'));
-      expect(p, contains('蝴蝶机夹胸'));
-      expect(p, contains('绝不念出来'));
-      expect(p, contains('不提“观察”“系统”“日志”“工具”'));
-      expect(p, contains('绝不鼓励坚持'));
-    },
-  );
-
-  test('missing memory is marked, not invented', () {
-    final p = buildTrainingPrompt(const TrainingPromptInput());
-    expect(p, contains('未提供名字'));
-    expect(p, contains('伤病史：无'));
-    expect(p, contains('目标：未知'));
+  test('prompt carries the profile and live progress variables', () {
+    final p = buildTrainingPrompt(
+      const TrainingPromptInput(
+        gender: '男',
+        goal: '减脂',
+        experienceLevel: '新手',
+        injuryNotes: '左肩旧伤',
+        userReportedState: '最近膝盖不舒服',
+        currentAction: '蝴蝶机夹胸',
+        currentSet: '2',
+        totalSets: '3',
+        currentRep: '7',
+        consecutiveCorrect: '3',
+        consecutiveErrors: '0',
+        stageHint: '正在做这一组，检测进行中',
+        latestEvent: '第7次出现塌腕（右手）',
+        recentDialogueSummary: '六，手腕立住',
+      ),
+    );
+    expect(p, contains('性别：男'));
+    expect(p, contains('训练目标：减脂'));
+    expect(p, contains('经验等级：新手'));
+    expect(p, contains('伤病注意：左肩旧伤'));
+    expect(p, contains('用户提到：最近膝盖不舒服'));
+    expect(p, contains('动作：蝴蝶机夹胸'));
+    expect(p, contains('第 2/3 组，第 7 次'));
+    expect(p, contains('连续正确：3'));
+    expect(p, contains('连续错误：0'));
+    expect(p, contains('阶段倾向：正在做这一组，检测进行中'));
+    expect(p, contains('第7次出现塌腕（右手）'));
+    expect(p, contains('六，手腕立住'));
   });
 
-  test('first-time hint only appears for first-time users', () {
-    expect(
-      buildTrainingPrompt(const TrainingPromptInput(firstTime: true)),
-      contains('第一次使用，开场后告诉他'),
-    );
-    expect(
-      buildTrainingPrompt(const TrainingPromptInput()),
-      isNot(contains('第一次使用，开场后告诉他')),
-    );
+  test('missing values are marked 无, not invented', () {
+    final p = buildTrainingPrompt(const TrainingPromptInput());
+    expect(p, contains('性别：无'));
+    expect(p, contains('训练目标：无'));
+    expect(p, contains('伤病注意：无'));
+    expect(p, contains('动作：无'));
+    expect(p, contains('用户提到：无'));
+    // 空白字符串也按“无”处理。
+    final blank = buildTrainingPrompt(const TrainingPromptInput(goal: '  '));
+    expect(blank, contains('训练目标：无'));
   });
 
-  test('prompt never hard-codes a coach line to repeat', () {
+  test('no unfilled placeholders remain', () {
     final p = buildTrainingPrompt(const TrainingPromptInput());
-    expect(p, isNot(contains('说：“')));
-    expect(p, isNot(contains('回答：“')));
+    expect(p, isNot(contains('{')));
+    expect(p, isNot(contains('}')));
   });
 
-  test(
-    'the training prompt carries his whole history and leaves the timing to her',
-    () {
-      final p = buildTrainingPrompt(
-        const TrainingPromptInput(
-          growth: ['蝴蝶机夹胸：塌腕已经改好了', '坐姿推胸：重量从15公斤加到17.5公斤'],
-        ),
-      );
-      expect(p, contains('塌腕已经改好了'));
-      expect(p, contains('重量从15公斤加到17.5公斤'));
-      expect(p, contains('什么时候提、提哪件你自己判断'));
-    },
-  );
+  test('copyWith overrides only the given fields', () {
+    const base = TrainingPromptInput(goal: '减脂', currentAction: '夹胸');
+    final next = base.copyWith(currentRep: '5', latestEvent: '第5次完成');
+    expect(next.goal, '减脂');
+    expect(next.currentAction, '夹胸');
+    expect(next.currentRep, '5');
+    expect(next.latestEvent, '第5次完成');
+  });
 
-  group('she is a coach who talks like one', () {
+  group('the template keeps its hard rules', () {
     final p = buildTrainingPrompt(const TrainingPromptInput());
 
-    test('the prompt says who she is, how she sounds, and when she speaks', () {
-      expect(p, contains('【你是谁】'));
-      expect(p, contains('【你的声音】'));
-      expect(p, contains('【什么时候开口】'));
+    test('she is the same Lina as in chat and calls', () {
+      expect(p, contains('你是 Lina，他的健身私教'));
+      expect(p, contains(linaTemperament));
+      expect(p, contains(linaTone));
     });
 
-    test('tone is made with the voice, never written out', () {
-      expect(p, contains('括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写'));
-      expect(p, contains('语速、音量、停顿、尾音'));
+    test('she speaks voice only: no text tags, no structured output', () {
+      expect(p, isNot(contains('简短文本')));
+      expect(p, isNot(contains('结构化')));
+      expect(p, isNot(contains('返回空')));
+      expect(p, contains('直接调用工具'));
+      expect(p, contains('什么都不说'));
     });
 
-    test(
-      'whether to speak is her judgment, with principles and no schedule',
-      () {
-        expect(p, contains('说不说、说什么由你判断'));
-        expect(p, contains('大部分时候安静就好'));
-        expect(p, contains('别让他不知道你还在'));
-        expect(p, contains('不要把漏掉的数补出来'));
-        for (final rule in ['第 1 下', '最后 3 下', '每隔', '每第']) {
-          expect(p, isNot(contains(rule)), reason: '提示词里也不写成排好的时刻表：$rule');
-        }
-      },
-    );
-
-    test('counting and commenting are two different things', () {
-      expect(p, contains('报数是一回事，评语和提醒是另一回事'));
+    test('never reads out logs, JSON or internal state', () {
+      expect(p, contains('绝对不要输出任何日志、调试信息、系统提示、变量名、JSON、内部状态或技术字段'));
+      expect(p, contains('直接忽略，不要做任何回应'));
     });
 
-    test('the your-turn hint means she must answer', () {
-      expect(p, contains('写着“你的回合”的，是该你开口的时候'));
-      expect(p, contains('组中每一下动作的情况说明没有这个提示'));
-      expect(p, isNot(contains('[观察]')), reason: '模型看到的历史里没有方括号标记，提示词也别引用');
+    test('replies stay short and vary the wording', () {
+      expect(p, contains('通常 1 句话，最多 2 句话'));
+      expect(p, contains('每次回复必须用不同的说法'));
     });
 
-    test('no fixed praise words she would repeat', () {
-      expect(p, contains('不说“太棒了”“漂亮”“节奏很好”这类空话'));
+    test('facts only, never invented', () {
+      expect(p, contains('所有技术判断必须严格依据提供的事件，不得编造'));
     });
 
-    test('speaking needs grounds: what was observed, said or recorded', () {
-      expect(p, contains('有依据才开口'));
-      expect(p, contains('记录里没有的进步，不要编'));
+    test('pain and fatigue lower the correction density', () {
+      expect(p, contains('疲惫 / 疼痛：立刻降低纠错密度'));
+      expect(p, contains('严重安全类问题必须明确说明'));
     });
 
-    test('there is no hard twelve-character cap any more', () {
-      expect(p, isNot(contains('不超过 12 个字')));
+    test('tool intents are executed through tools', () {
+      expect(p, contains('调整重量、跳过动作、延长休息、结束训练、暂停、继续'));
+      expect(p, contains('直接通过工具调用执行'));
     });
 
-    test('every action that needs a tool is named with its tool', () {
-      for (final tool in [
-        'start_set',
-        'pause_training',
-        'resume_training',
-        'end_set',
-        'correct_rep_count',
-        'set_rest_time',
-        'finish_training',
-      ]) {
-        expect(p, contains(tool), reason: tool);
-      }
+    test('silence is the default between events', () {
+      expect(p, contains('默认保持沉默'));
+      expect(p, contains('每组最多 1 次'));
     });
 
-    test(
-      'finish_training is described one way: call, get asked, ask, call again',
-      () {
-        expect(p, contains('第一次调用一定会被拒绝'));
-        expect(p, contains('他说要，再调用一次才真的结束'));
-        expect(p, isNot(contains('先问他，他明确说结束，再调用')));
-      },
-    );
-
-    test('what she cannot do is said plainly, no pretending', () {
-      expect(p, contains('换动作、改计划这里做不到'));
-      expect(p, contains('器械有人'));
-    });
-
-    test('his count wins over hers when he says so', () {
-      expect(p, contains('先调用 correct_rep_count，不要先开口；工具返回成功后，用一句话认下来，以他为准'));
-    });
-
-    test('pain: stop first, then care', () {
-      expect(p, contains('先让他停下，再放慢放稳地关心他'));
-    });
-
-    test('no ready-made coaching line in quotes she would copy', () {
-      expect(p, isNot(contains('手肘放低一点')));
-    });
-
-    test('the familiarity matches the records she really has', () {
-      final blank = buildTrainingPrompt(const TrainingPromptInput());
-      expect(blank, contains('你们刚开始练，还没有多少记录'));
-      final known = buildTrainingPrompt(
-        const TrainingPromptInput(growth: ['夹胸：塌腕已经改好了']),
-      );
-      expect(known, contains('你带他练过，了解他'));
+    test('echo of her own voice is ignored', () {
+      expect(p, contains('自身语音的回声'));
+      expect(p, contains('直接忽略，不要回应或打断'));
     });
   });
 }

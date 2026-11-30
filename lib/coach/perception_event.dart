@@ -45,3 +45,10 @@ class PersonEvent extends PerceptionEvent {
   const PersonEvent(super.t, {required this.present});
   final bool present;
 }
+
+/// 画面质量：人在画面里但关键点长期低置信（poor=true），或恢复清晰（false）。
+/// 处理策略（§8）：提示调整机位，暂停纠错但保留会话，不进 forcedPause。
+class ViewQualityEvent extends PerceptionEvent {
+  const ViewQualityEvent(super.t, {required this.poor});
+  final bool poor;
+}

@@ -551,6 +551,13 @@ class PecFlyConfig {
   final Map<dynamic, dynamic> realtime;
   final bool realtimeEnabled;
 
+  // 有效重复计次开关（rules.rep_counting，可选块，旧配置不传时使用默认值）。
+  /// 一次重复期间主关键点平均置信度低于该阈值则不计为有效重复；0 表示关闭该闸门。
+  final double confidenceMin;
+
+  /// 开启后，本次重复若含 high 级（安全相关 / 严重代偿）错误则不计次。
+  final bool severeErrorNoCount;
+
   PecFlyConfig._({
     required this.calibration,
     required this.rules,
@@ -592,6 +599,8 @@ class PecFlyConfig {
     required this.imageBorderFraction,
     required this.realtime,
     required this.realtimeEnabled,
+    required this.confidenceMin,
+    required this.severeErrorNoCount,
   });
 
   /// The normalization mode string the baseline echoes in normalization_state (e.g.
@@ -877,6 +886,24 @@ class PecFlyConfig {
       if (!ok) throw ConfigError('Invalid realtime endpoint confirmation settings.');
     }
 
+    // 有效重复计次开关：rules.rep_counting 为可选块，缺省时 confidence_min=0.6、
+    // severe_error_no_count=false，旧配置无需改动即可保持原有计次行为。
+    final repCounting = (rules['rep_counting'] as Map?) ?? const {};
+    final rawConfidenceMin = repCounting['confidence_min'];
+    if (rawConfidenceMin != null &&
+        (rawConfidenceMin is! num ||
+            !rawConfidenceMin.isFinite ||
+            rawConfidenceMin < 0 ||
+            rawConfidenceMin > 1)) {
+      throw ConfigError('rep_counting.confidence_min must be a finite number within [0,1].');
+    }
+    final confidenceMin = (rawConfidenceMin as num?)?.toDouble() ?? 0.6;
+    final rawSevereNoCount = repCounting['severe_error_no_count'];
+    if (rawSevereNoCount != null && rawSevereNoCount is! bool) {
+      throw ConfigError('rep_counting.severe_error_no_count must be a boolean.');
+    }
+    final severeErrorNoCount = (rawSevereNoCount as bool?) ?? false;
+
     final phaseLabels = projected
         ? (action!['motion_feature']['phase_labels'] as List).cast<String>()
         : (usesEffortCycle ? const ['PUSHING', 'RETURNING'] : const ['CLOSING', 'OPENING']);
@@ -929,6 +956,8 @@ class PecFlyConfig {
       imageBorderFraction: imageBorderFraction,
       realtime: realtime,
       realtimeEnabled: realtimeEnabled,
+      confidenceMin: confidenceMin,
+      severeErrorNoCount: severeErrorNoCount,
     );
   }
 }

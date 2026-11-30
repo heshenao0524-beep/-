@@ -121,9 +121,9 @@ void main() {
 
     test('where the page goes next is a fact, not praise or an order', () {
       final review = build();
-      expect(review, contains('接下来：进复盘页'));
+      expect(review, contains('接下来：进入组间休息'));
       final stay = build(clean: true);
-      expect(stay, contains('接下来：不进复盘页，留在训练画面休息'));
+      expect(stay, contains('接下来：留在训练画面休息'));
       // 休息多久页面自己定（计划里的时间、教练调长的时间），观察里不写一个可能不对的数。
       expect(review, isNot(contains('90')));
       expect(stay, isNot(contains('90')));
@@ -142,9 +142,9 @@ void main() {
     });
   });
 
-  group('opening', () {
+  group('ready check', () {
     test('first exercise of the day gives the full context', () {
-      final text = builder.opening(
+      final text = builder.readyCheck(
         exerciseName: '蝴蝶机夹胸',
         firstExerciseOfDay: true,
         targetReps: 12,
@@ -164,13 +164,14 @@ void main() {
       expect(text, contains('他最近说过：最近膝盖不舒服'));
       expect(text, contains('第一次使用'));
       expect(text, contains('3组，每组12次'));
-      // 只给事实，不写“先打招呼、再说练什么”这样的稿子；怎么开口由她定。
-      expect(text, endsWith('[需要回应] 该你开口了'));
+      // 只给事实，怎么开口由她定；要她做的是问“准备好了吗”。
+      expect(text, contains('[需要回应]'));
+      expect(text, contains('准备好了吗'));
       expect(text, isNot(contains('打招呼')));
     });
 
     test('later exercises only ask for a short intro', () {
-      final text = builder.opening(
+      final text = builder.readyCheck(
         exerciseName: '坐姿推胸',
         firstExerciseOfDay: false,
         targetReps: 12,
@@ -182,11 +183,22 @@ void main() {
       expect(text, contains('换到下一个动作：坐姿推胸'));
       expect(text, isNot(contains('小雨')));
       expect(text, isNot(contains('现在是')));
-      expect(text, endsWith('[需要回应] 该你开口了'));
+      expect(text, contains('准备好了吗'));
+    });
+
+    test('a later exercise still gets its own last-time note', () {
+      final text = builder.readyCheck(
+        exerciseName: '坐姿推胸',
+        firstExerciseOfDay: false,
+        targetReps: 12,
+        totalSets: 3,
+        lastTimeNote: '昨天做了3组',
+      );
+      expect(text, contains('这个动作上次的情况：昨天做了3组'));
     });
 
     test('missing facts are left out, never invented', () {
-      final text = builder.opening(
+      final text = builder.readyCheck(
         exerciseName: '蝴蝶机夹胸',
         firstExerciseOfDay: true,
         targetReps: 12,
@@ -198,9 +210,9 @@ void main() {
       expect(text, isNot(contains('第一次使用')));
     });
 
-    test('opening carries no system words', () {
+    test('ready check carries no system words', () {
       final detector = LeakDetector();
-      final text = builder.opening(
+      final text = builder.readyCheck(
         exerciseName: '蝴蝶机夹胸',
         firstExerciseOfDay: true,
         targetReps: 12,

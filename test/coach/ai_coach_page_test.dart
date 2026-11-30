@@ -9,56 +9,52 @@ import 'package:flutter_lina/api/business/schedule_api.dart';
 import 'package:flutter_lina/call/chat_inbox.dart';
 import 'package:flutter_lina/call/plan_editor.dart';
 import 'package:flutter_lina/call/plan_tools.dart';
+import 'package:flutter_lina/models/qwen_realtime_credential.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/voice/realtime/audio_sink.dart';
+import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';
 import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/pages/coach/ai_coach_page.dart';
-import 'package:flutter_lina/voice/qwen_realtime_client.dart';
-import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class FakeTransport implements RealtimeTransport {
-  FakeTransport() {
-    // 客户端一订阅就立刻收到 session.created，和真服务一样；不依赖任何计时器。
-    incoming = StreamController<String>(
-      onListen: () => scheduleMicrotask(handshake),
-    );
-  }
+import '../voice/fake_transport.dart';
 
-  late final StreamController<String> incoming;
-  final sent = <Map<String, dynamic>>[];
-
+/// 收到文字提问就像真服务一样回一句“好的”。
+class _AutoReplyTransport extends FakeTransport {
   @override
-  Stream<String> get messages => incoming.stream;
+  void send(String json) {
+    super.send(json);
+    if ((jsonDecode(json) as Map)['type'] != 'response.create') return;
+    scheduleMicrotask(() => replyText('好的'));
+  }
+}
+
+/// 第一次提问回一个服务端 error 事件（像密钥无效那样），之后正常。
+class _ErrorTransport extends FakeTransport {
+  bool _failed = false;
 
   @override
   void send(String json) {
-    final e = jsonDecode(json) as Map<String, dynamic>;
-    sent.add(e);
-    // 像真服务一样：收到 response.create 就回一句话并结束。
-    if (e['type'] == 'response.create') {
-      scheduleMicrotask(() {
-        push({'type': 'response.text.delta', 'delta': '好的'});
-        push({'type': 'response.done'});
-      });
+    super.send(json);
+    if ((jsonDecode(json) as Map)['type'] != 'response.create' || _failed) {
+      return;
     }
+    _failed = true;
+    scheduleMicrotask(
+      () => emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'code': 'invalid_api_key',
+          'message': 'invalid api key',
+        },
+      }),
+    );
   }
-
-  @override
-  Future<void> close() async {
-    if (!incoming.isClosed) await incoming.close();
-  }
-
-  void push(Map<String, Object?> e) {
-    if (!incoming.isClosed) incoming.add(jsonEncode(e));
-  }
-
-  void handshake() => push({'type': 'session.created'});
 }
 
 class FakeSchedule extends ScheduleApi {
@@ -113,13 +109,16 @@ void main() {
   late FakeSchedule schedules;
   late FakeSink sink;
   late MemoryService memory;
-  late FakeTransport transport;
+  /// 每个客户端一个新通道：页面重建客户端时，旧通道已经关了。
+  late FakeTransport Function() makeTransport;
+  final transports = <FakeTransport>[];
 
   /// 页面一共建了几个客户端：失败后是否重建会话，看这个数。
   var clientsBuilt = 0;
 
-  /// 设了它，客户端每次建连都走它（用来模拟没网、服务端报错、第二次才成功）。
-  Future<RealtimeTransport> Function()? transportBuilder;
+  /// 设了它，客户端每次建连取凭证都走它（用来模拟没网、第二次才成功）。
+  late Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  fetchCredential;
   String? capturedInstructions;
   String? capturedVoice;
   List<Map<String, Object?>>? capturedTools;
@@ -136,8 +135,9 @@ void main() {
         );
     kv = MemoryKeyValueStore();
     memory = MemoryService(store: LocalMemoryStore(kv), userId: 'u1');
-    transport = FakeTransport();
-    transportBuilder = null;
+    makeTransport = _AutoReplyTransport.new;
+    transports.clear();
+    fetchCredential = stubCredential;
     clientsBuilt = 0;
     capturedInstructions = null;
     capturedVoice = null;
@@ -151,6 +151,25 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('flutter_tts'), null);
   });
+
+  RealtimeChatClient buildClient({
+    required String instructions,
+    required List<Map<String, Object?>> tools,
+    required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
+    onToolCall,
+    String? voice,
+  }) => RealtimeChatClient(
+    instructions: instructions,
+    tools: tools,
+    onToolCall: onToolCall,
+    voice: voice,
+    transportFactory: ({required credential, required model}) async {
+      final t = makeTransport();
+      transports.add(t);
+      return t;
+    },
+    credentialFetch: fetchCredential,
+  );
 
   Future<void> open(WidgetTester t, {UserProfile? profile}) async {
     t.view.physicalSize = const Size(900, 2400);
@@ -179,13 +198,11 @@ void main() {
                 capturedVoice = voice;
                 capturedTools = tools;
                 toolHandler = onToolCall;
-                return QwenRealtimeClient(
+                return buildClient(
                   instructions: instructions,
                   tools: tools,
                   onToolCall: onToolCall,
                   voice: voice,
-                  transportFactory: () =>
-                      transportBuilder?.call() ?? Future.value(transport),
                 );
               },
         ),
@@ -277,10 +294,9 @@ void main() {
       await open(t);
       await send(t, '你好');
       expect(capturedVoice, isNull);
-      final update = transport.sent.firstWhere(
-        (e) => e['type'] == 'session.update',
-      );
-      expect((update['session'] as Map).containsKey('voice'), isFalse);
+      final session =
+          transports.single.sentOf('session.update').single['session'] as Map;
+      expect(session['voice'], isNull);
     });
   });
 
@@ -671,11 +687,10 @@ void main() {
                   voice,
                 }) {
                   capturedInstructions = instructions;
-                  return QwenRealtimeClient(
+                  return buildClient(
                     instructions: instructions,
                     tools: tools,
                     onToolCall: onToolCall,
-                    transportFactory: () async => transport,
                   );
                 },
           ),
@@ -853,7 +868,8 @@ void main() {
       testWidgets('no network: a plain notice with a retry, no coaching text', (
         t,
       ) async {
-        transportBuilder = () async => throw StateError('no network');
+        fetchCredential = ({bool forceRefresh = false}) async =>
+            throw StateError('no network');
         await open(t);
         await send(t, question);
         expect(find.text(notice), findsOneWidget);
@@ -868,7 +884,7 @@ void main() {
       });
 
       testWidgets('a server error event is shown the same way', (t) async {
-        transportBuilder = () async => _ErrorTransport();
+        makeTransport = _ErrorTransport.new;
         await open(t);
         await send(t, '你好');
         expect(find.text(notice), findsOneWidget);
@@ -882,10 +898,10 @@ void main() {
         'retry sends the same question again without duplicating it',
         (t) async {
           var attempts = 0;
-          transportBuilder = () async {
+          fetchCredential = ({bool forceRefresh = false}) async {
             attempts++;
             if (attempts == 1) throw StateError('no network');
-            return transport;
+            return stubCredential();
           };
           await open(t);
           await send(t, question);
@@ -903,8 +919,7 @@ void main() {
       testWidgets('a server error keeps the session and its context', (
         t,
       ) async {
-        final erroring = _ErrorTransport();
-        transportBuilder = () async => erroring;
+        makeTransport = _ErrorTransport.new;
         await open(t);
         await send(t, '你好');
         expect(find.text(notice), findsOneWidget);
@@ -917,10 +932,10 @@ void main() {
         t,
       ) async {
         var attempts = 0;
-        transportBuilder = () async {
+        fetchCredential = ({bool forceRefresh = false}) async {
           attempts++;
           if (attempts == 1) throw StateError('no network');
-          return transport;
+          return stubCredential();
         };
         await open(t);
         await send(t, question);
@@ -933,10 +948,10 @@ void main() {
 
       testWidgets('retry does not wipe what he is typing meanwhile', (t) async {
         var attempts = 0;
-        transportBuilder = () async {
+        fetchCredential = ({bool forceRefresh = false}) async {
           attempts++;
           if (attempts == 1) throw StateError('no network');
-          return transport;
+          return stubCredential();
         };
         await open(t);
         await send(t, question);
@@ -953,10 +968,10 @@ void main() {
         t,
       ) async {
         var attempts = 0;
-        transportBuilder = () async {
+        fetchCredential = ({bool forceRefresh = false}) async {
           attempts++;
           if (attempts == 1) throw StateError('no network');
-          return transport;
+          return stubCredential();
         };
         await open(t);
         await send(t, question);
@@ -971,7 +986,8 @@ void main() {
         final old = debugPrint;
         debugPrint = (String? m, {int? wrapWidth}) => logs.add(m ?? '');
         try {
-          transportBuilder = () async => throw StateError('no network');
+          fetchCredential = ({bool forceRefresh = false}) async =>
+              throw StateError('no network');
           await open(t);
           await send(t, question);
         } finally {
@@ -1007,30 +1023,14 @@ void main() {
     testWidgets('a typed message does not speak', (t) async {
       await open(t);
       await send(t, '你好');
-      final creates = transport.sent
-          .where((e) => e['type'] == 'response.create')
-          .toList();
-      expect(creates.single.containsKey('response'), isFalse);
       expect(sink.written, isEmpty);
+      expect(
+        transports.single.sentOf('input_audio_buffer.append'),
+        isEmpty,
+        reason: '文字提问不上传音频',
+      );
     });
   });
-}
-
-/// 收到 response.create 就回一个服务端 error 事件，像密钥无效时那样。
-class _ErrorTransport extends FakeTransport {
-  @override
-  void send(String json) {
-    final e = jsonDecode(json) as Map<String, dynamic>;
-    sent.add(e);
-    if (e['type'] == 'response.create') {
-      scheduleMicrotask(
-        () => push({
-          'type': 'error',
-          'error': {'message': 'invalid api key'},
-        }),
-      );
-    }
-  }
 }
 
 class _BrokenStore implements MemoryStore {
@@ -1038,7 +1038,7 @@ class _BrokenStore implements MemoryStore {
   Future<UserMemory> load(String userId) async => throw StateError('disk');
   @override
   Future<void> save(String userId, UserMemory memory) async =>
-      throw StateError('disk');
+    throw StateError('disk');
   @override
   Future<void> clear(String userId) async => throw StateError('disk');
 }
@@ -1046,7 +1046,7 @@ class _BrokenStore implements MemoryStore {
 class _ThrowingProfile implements ProfileLoader {
   @override
   Future<UserProfile> load({String? fallbackNickname}) async =>
-      throw StateError('network');
+    throw StateError('network');
 }
 
 class _BrokenKv implements KeyValueStore {
@@ -1054,7 +1054,7 @@ class _BrokenKv implements KeyValueStore {
   Future<String?> read(String key) async => throw StateError('disk');
   @override
   Future<void> write(String key, String value) async =>
-      throw StateError('disk');
+    throw StateError('disk');
   @override
   Future<void> delete(String key) async => throw StateError('disk');
 }

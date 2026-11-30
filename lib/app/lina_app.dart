@@ -25,11 +25,14 @@ class _LiNaMobileAppState extends State<LiNaMobileApp> {
   void initState() {
     super.initState();
     LiNaApiClient.instance.onSessionExpired = _handleSessionExpired;
+    // 登记全局会话：训练快照同步等无 context 的模块从这里取 userId。
+    AppSession.current = _session;
   }
 
   @override
   void dispose() {
     LiNaApiClient.instance.onSessionExpired = null;
+    if (AppSession.current == _session) AppSession.current = null;
     super.dispose();
   }
 

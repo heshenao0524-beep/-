@@ -1,24 +1,12 @@
 import 'dart:async';
-import 'dart:io';
 
-import '../../api/business/qwen_realtime_api.dart';
-import '../qwen_realtime_client.dart';
 import '../../models/qwen_realtime_credential.dart';
 import '../../utils/lina_log.dart';
-
-/// 与千问之间的 JSON 文本通道。抽出来是为了让桥接层可以用假通道做单测。
-abstract interface class RealtimeTransport {
-  Stream<String> get messages;
-  void send(String json);
-  Future<void> close();
-}
-
-typedef TransportFactory = Future<RealtimeTransport> Function();
 
 /// 握手超时：服务端或网络没响应时不能一直挂着。
 const realtimeConnectTimeout = Duration(seconds: 10);
 
-/// 心跳间隔：连接悄悄断了（切网、息屏）时，靠它让底层发现并关闭，上层才能收到断线事件。
+/// 心跳间隔：空闲时靠 ping 保活，免得中间设备悄悄断连。
 const realtimePingInterval = Duration(seconds: 20);
 
 /// 握手是不是被服务端以凭证问题拒绝（401/403，dart:io 报 “was not upgraded to websocket”）。
@@ -78,44 +66,4 @@ Future<T> connectWithCredentialRetry<T>({
       rethrow;
     }
   }
-}
-
-/// 真实 WebSocket 通道：用后台下发的临时凭证建连，模型换成 flash。
-Future<RealtimeTransport> connectQwenTransport({
-  String model = QwenRealtimeClient.defaultModel,
-}) {
-  return connectWithCredentialRetry<WebSocket>(
-    fetch: ({bool forceRefresh = false}) =>
-        fetchQwenRealtimeCredential(forceRefresh: forceRefresh),
-    open: (credential) {
-      final url = QwenRealtimeClient.applyModel(credential.websocketUrl, model);
-      // 只记主机和模型，不记路径里的其他参数，更不记凭证。
-      final u = Uri.tryParse(url);
-      linaLog('net', '连接语音服务 ${u?.host} model=${u?.queryParameters['model']}');
-      return WebSocket.connect(
-        url,
-        headers: {'Authorization': credential.authorizationHeader},
-      );
-    },
-    onLate: (socket) => unawaited(socket.close().catchError((Object _) {})),
-  ).then((socket) {
-    socket.pingInterval = realtimePingInterval;
-    return _SocketTransport(socket);
-  });
-}
-
-class _SocketTransport implements RealtimeTransport {
-  _SocketTransport(this._socket);
-
-  final WebSocket _socket;
-
-  @override
-  Stream<String> get messages =>
-      _socket.where((e) => e is String).cast<String>();
-
-  @override
-  void send(String json) => _socket.add(json);
-
-  @override
-  Future<void> close() => _socket.close();
 }

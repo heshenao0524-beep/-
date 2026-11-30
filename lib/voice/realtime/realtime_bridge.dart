@@ -6,6 +6,13 @@ enum ObservationPriority { safety, high, normal }
 /// 收音模式：full 正常对话；intentOnly 只取转写不自动回复；muted 不收音。
 enum ListenMode { full, intentOnly, muted }
 
+/// 实时双工模型。
+const defaultRealtimeModel = 'qwen-audio-3.1-realtime-flash';
+
+/// Lina 的音色（服务端音色名）。为空时用服务端默认音色。
+/// 构建时可用 `--dart-define=LINA_COACH_VOICE=<音色名>` 指定。
+const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
+
 /// 教练工具定义（JSON Schema 参数）。
 class ToolDef {
   const ToolDef({
@@ -94,7 +101,7 @@ abstract interface class RealtimeBridge {
   });
 
   /// 发送一条观察。[respond] 为 true 时显式触发教练开口。
-  /// [expiresAt] 之前仍没开口则作废（毫秒时间戳，单调时钟）。
+  /// [expiresAt] 之前仍没开口则作废（本地时间）。
   void sendObservation(
     String text, {
     required bool respond,
@@ -103,7 +110,7 @@ abstract interface class RealtimeBridge {
     DateTime? expiresAt,
   });
 
-  /// 取消当前回复并清空本地播放缓冲。
+  /// 本地打断：清空播放、丢弃当前回复；服务端确认还在生成中才发一次 response.cancel。
   void cancelCurrentResponse();
 
   void setListenMode(ListenMode mode);

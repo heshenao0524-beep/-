@@ -11,6 +11,10 @@ import 'cache.dart';
 class AppSession extends ChangeNotifier {
   AppSession();
 
+  /// 当前登录会话的全局引用（App 根节点创建时登记）。
+  /// 训练快照同步等拿不到页面 context 的模块用它取 userId。
+  static AppSession? current;
+
   static const _tokenKey = 'auth_token';
   static const _profileKey = 'auth_profile';
 

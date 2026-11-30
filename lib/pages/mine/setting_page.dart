@@ -10,6 +10,8 @@ import '../../app/app_config.dart';
 import '../../app/app_session.dart';
 import '../../app/modal.dart';
 import '../../app/system_settings.dart';
+import '../../memory/memory_provider.dart';
+import '../../models/v1/lina_settings.dart';
 import '../../utils/ui.dart';
 import '../auth/auth_page.dart';
 import '../common/web_link_page.dart';
@@ -86,6 +88,8 @@ class SettingPage extends StatelessWidget {
                           ),
                         ),
                       ),
+                      const Divider(height: 1, thickness: 1, color: _line),
+                      const _VideoConsentRow(),
                       const Divider(height: 1, thickness: 1, color: _line),
                       _NavRow(
                         icon: Icons.psychology_outlined,
@@ -446,6 +450,128 @@ class _NavRow extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// 训练视频上传授权（契约字段 video_consent）。
+///
+/// 只有用户明确同意后，训练时才会录制视频并上传到服务器用于复盘分析；
+/// 关闭时不录制、不上传。开启前弹窗二次确认，保存失败自动回滚。
+class _VideoConsentRow extends StatefulWidget {
+  const _VideoConsentRow();
+
+  @override
+  State<_VideoConsentRow> createState() => _VideoConsentRowState();
+}
+
+class _VideoConsentRowState extends State<_VideoConsentRow> {
+  LinaSettings _settings = MemoryProvider.settings;
+  bool _loaded = false;
+  bool _saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final settings = await MemoryProvider.loadSettings();
+    if (!mounted) return;
+    setState(() {
+      _settings = settings;
+      _loaded = true;
+    });
+  }
+
+  /// 开启前必须确认隐私说明；关闭随时允许，无需确认。
+  Future<void> _toggle(bool value) async {
+    if (_saving) return;
+    if (value) {
+      final confirmed = await Modal.of(context).confirm(
+        '开启后，训练时会录制视频并上传到服务器，仅用于动作复盘与训练分析，'
+        '可随时在「训练视频」中删除。关闭时不录制、不上传。',
+        title: '上传训练视频',
+        confirmText: '同意并开启',
+      );
+      if (!confirmed || !mounted) return;
+    }
+    final previous = _settings;
+    final next = LinaSettings(
+      memoryEnabled: previous.memoryEnabled,
+      videoConsent: value,
+      reminderCallEnabled: previous.reminderCallEnabled,
+      reminderAdvanceMinutes: previous.reminderAdvanceMinutes,
+    );
+    setState(() {
+      _settings = next;
+      _saving = true;
+    });
+    try {
+      await MemoryProvider.saveSettings(next);
+    } catch (error, stackTrace) {
+      logUiError('保存视频上传授权失败', error, stackTrace);
+      if (mounted) {
+        setState(() => _settings = previous);
+        Modal.of(context).msgError('这次没存上，再试一次');
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 14),
+      child: Row(
+        children: [
+          Container(
+            width: 36,
+            height: 36,
+            decoration: BoxDecoration(
+              color: _mint,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Icon(
+              Icons.videocam_outlined,
+              size: 19,
+              color: _brandInk,
+            ),
+          ),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '训练视频上传',
+                  style: TextStyle(
+                    color: _ink,
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.2,
+                  ),
+                ),
+                SizedBox(height: 5),
+                Text(
+                  '同意后才录制并上传训练视频用于复盘，关闭时不录制、不上传',
+                  style: TextStyle(color: _hint, fontSize: 11.5, height: 1.4),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Switch(
+            key: const ValueKey('video-consent-switch'),
+            value: _settings.videoConsent,
+            onChanged: _loaded && !_saving ? _toggle : null,
+            activeThumbColor: Colors.white,
+            activeTrackColor: _brand,
+          ),
+        ],
       ),
     );
   }

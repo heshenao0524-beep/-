@@ -72,8 +72,8 @@ class LiveOverlay extends StatelessWidget {
   final String? status;
   final bool statusOk;
 
-  /// 连续同类错误次数，只是显示事实。什么时候强制复盘由教练判断（start_review），
-  /// 不是数到某个数就触发。
+  /// 连续错误次数，只是显示事实。达到硬阈值（预警/强制暂停）由代码触发，
+  /// 不是教练判断，也不是数到某个数就随口提醒。
   final int consecutiveErrors;
 
   /// 做不动时的结束本组入口。

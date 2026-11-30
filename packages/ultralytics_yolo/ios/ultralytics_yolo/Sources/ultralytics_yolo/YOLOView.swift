@@ -206,7 +206,8 @@ public class YOLOView: UIView, VideoCaptureDelegate {
   }
 
   // Flag to control bounding box overlay visibility
-  private var _showOverlays: Bool = true
+  // 骨骼线/预测overlay默认关闭（Guiding 模式禁止骨骼线）；复盘页通过 setShowOverlays(true) 显式开启。
+  private var _showOverlays: Bool = false
 
   /// Property to get or set the visibility of bounding box overlays
   public var showOverlays: Bool {
@@ -491,6 +492,8 @@ public class YOLOView: UIView, VideoCaptureDelegate {
   /// Pause the camera session, first snapshotting the next frame into `pausedShareImage` so `capturePhoto` can return
   /// it without re-running the session. Mirrors upstream YOLO iOS `pauseTapped`.
   public func pause(completion: (() -> Void)? = nil) {
+    // 暂停会停止会话：先安全收尾录像（保留已录文件并回报 recordingStopped 事件）。
+    videoCapture.stopRecordingSafely(reason: "camera_paused")
     videoCapture.captureNextFrame { [weak self] image in
       self?.pausedShareImage = image
       self?.videoCapture.stop()
@@ -1433,6 +1436,9 @@ public class YOLOView: UIView, VideoCaptureDelegate {
       return
     }
 
+    // 切换摄像头会重配会话输入（方向/镜像随之改变）：先安全停止录像并回报，已录内容保留。
+    videoCapture.stopRecordingSafely(reason: "camera_switched")
+
     // Visual polish: snapshot+blur the preview while the session
     // reconfigures (port of yolo-ios-app YOLOView.swift).
     showCameraTransition()
@@ -1520,6 +1526,40 @@ public class YOLOView: UIView, VideoCaptureDelegate {
 
   public func setInferenceFlag(ok: Bool) {
     videoCapture.inferenceOK = ok
+  }
+
+  // MARK: - 训练录像（video-only，麦克风归语音 SDK，绝不占用）
+
+  /// 录像被安全停止/异常中断时回调 (path, reason)，主线程触发；由平台视图转发到 Flutter 事件通道。
+  public var onRecordingStopped: ((String?, String) -> Void)? {
+    get { videoCapture.onRecordingStopped }
+    set { videoCapture.onRecordingStopped = newValue }
+  }
+
+  /// 是否正在录制训练视频。
+  public var isRecordingVideo: Bool { videoCapture.isRecordingVideo }
+
+  /// 开始录制训练视频到 [filePath]（仅视频）。completion: (success, errorCode)，主线程回调。
+  public func startVideoRecording(filePath: String, completion: @escaping (Bool, String?) -> Void) {
+    let url = URL(fileURLWithPath: filePath)
+    do {
+      // 确保父目录存在；同名旧文件先移除（AVCaptureMovieFileOutput 不覆盖已有文件）。
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if FileManager.default.fileExists(atPath: url.path) {
+        try FileManager.default.removeItem(at: url)
+      }
+    } catch {
+      NSLog("YOLOView: failed to prepare recording path: %@", error.localizedDescription)
+      completion(false, "recording_failed")
+      return
+    }
+    videoCapture.startRecording(to: url, completion: completion)
+  }
+
+  /// 停止录制；completion 返回实际落盘文件路径（未在录制或收尾出错时为 nil），主线程回调。
+  public func stopVideoRecording(completion: @escaping (String?) -> Void) {
+    videoCapture.stopRecording(completion: completion)
   }
 
   deinit {

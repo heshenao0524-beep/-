@@ -14,4 +14,5 @@ dependencies:
 
 dev_dependencies:
   test: ^1.25.0
-  lints: ^5.0.0
+  # 放宽至本地缓存可用的 6.x（仅 dev 依赖，不影响运行时）；recommended 规则集兼容。
+  lints: '>=5.0.0 <7.0.0'

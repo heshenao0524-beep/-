@@ -106,13 +106,22 @@ class MemoryService {
     required this.store,
     required this.userId,
     this.limits = const MemoryLimits(),
+    this.contractEnabled,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
 
   final MemoryStore store;
   final String userId;
   final MemoryLimits limits;
+
+  /// 契约设置闸门（LinaSettings.memory_enabled），由 [MemoryProvider] 注入。
+  /// 返回 false 时不记录新记忆、不给教练快照；为 null 时不启用闸门
+  /// （测试与纯本地场景），行为与旧版一致。
+  final bool Function()? contractEnabled;
+
   final DateTime Function() _now;
+
+  bool _gateOpen() => contractEnabled?.call() ?? true;
 
   UserMemory? _cache;
 
@@ -188,7 +197,7 @@ class MemoryService {
     final clean = _clean(text);
     if (clean == null) return;
     await _update((m) {
-      if (!m.enabled) return null;
+      if (!m.enabled || !_gateOpen()) return null;
       return m.copyWith(
         preferences: _addNote(
           m.preferences,
@@ -221,7 +230,7 @@ class MemoryService {
     final clean = _clean(text);
     if (clean == null) return;
     await _update((m) {
-      if (!m.enabled) return null;
+      if (!m.enabled || !_gateOpen()) return null;
       return m.copyWith(
         bodyStatus: _addNote(m.bodyStatus, clean, source, limits.maxBodyStatus),
       );
@@ -232,7 +241,7 @@ class MemoryService {
     final clean = _clean(text);
     if (clean == null) return;
     await _update((m) {
-      if (!m.enabled) return null;
+      if (!m.enabled || !_gateOpen()) return null;
       final list = [
         ...m.summaries,
         SessionSummary(text: clean, at: _now(), source: source),
@@ -243,7 +252,7 @@ class MemoryService {
 
   /// 记一组的历史。
   Future<void> recordSet(SetHistory h) => _update((m) {
-    if (!m.enabled) return null;
+    if (!m.enabled || !_gateOpen()) return null;
     final all = [...m.history, h];
     if (all.length <= limits.maxHistory) return m.copyWith(history: all);
     // 超出上限：被挤出的最旧记录折进月统计，不直接丢掉。
@@ -260,7 +269,7 @@ class MemoryService {
   });
 
   Future<void> markFirstTimeDone() => _update((m) {
-    if (m.firstTimeDone) return null;
+    if (!_gateOpen() || m.firstTimeDone) return null;
     return m.copyWith(firstTimeDone: true);
   });
 
@@ -271,7 +280,7 @@ class MemoryService {
   /// [exerciseCode] 给了就附上这个动作上次的情况。
   Future<MemorySnapshot> snapshot({String? exerciseCode}) async {
     final m = await _load();
-    if (!m.enabled) {
+    if (!m.enabled || !_gateOpen()) {
       // 关闭记忆：教练当作什么都不记得，也不当作“第一次使用”去做首次引导。
       return const MemorySnapshot(enabled: false, firstTimeUser: false);
     }
@@ -323,7 +332,7 @@ class MemoryService {
     final q = query.trim().toLowerCase();
     if (q.isEmpty) return null;
     final m = await _load();
-    if (!m.enabled || m.history.isEmpty) return null;
+    if (!_gateOpen() || !m.enabled || m.history.isEmpty) return null;
     final now = _now();
     final byCode = <String, List<SetHistory>>{};
     for (final h in m.history) {
@@ -354,8 +363,8 @@ class MemoryService {
     return code == q || name.contains(q) || q.contains(name);
   }
 
-  /// 记忆是否开启。默认开启。
-  Future<bool> isEnabled() async => (await _load()).enabled;
+  /// 记忆是否开启。默认开启；契约设置关闭时同样视为关闭。
+  Future<bool> isEnabled() async => (await _load()).enabled && _gateOpen();
 
   Future<void> setEnabled(bool value) => _update((m) {
     if (m.enabled == value) return null;

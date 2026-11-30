@@ -43,7 +43,7 @@ class ReplayRunner {
         case StateStep():
           if (machine.tryGo(step.state)) {
             report.states.add(step.state);
-            if (step.state == TrainingState.inSet) {
+            if (step.state == TrainingState.guiding) {
               // 进入新一组时重置本组统计，保留目标次数。
               orchestrator.startSet(targetReps: orchestrator.targetReps);
             }

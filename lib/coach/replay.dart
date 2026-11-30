@@ -34,7 +34,7 @@ class EndSetStep extends ReplayStep {
 /// 从 JSON 读取回放脚本。格式：
 /// ```json
 /// [
-///   {"t": 0, "state": "inSet"},
+///   {"t": 0, "state": "guiding"},
 ///   {"t": 1200, "peak": 1},
 ///   {"t": 1300, "error": "塌腕", "rep": 2, "side": "right"},
 ///   {"t": 5000, "says": "我膝盖有点疼"},

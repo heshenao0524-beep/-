@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_lina/api/business/plan_template_api.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
+import 'package:flutter_lina/api/v1/plan_v1_api.dart';
 import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/coach/session_loader.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/models/plan_template.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
+import 'package:flutter_lina/models/v1/today_plan.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/pages/home/home_page.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +31,24 @@ class FakePlans extends PlanTemplateApi {
 
   @override
   Future<PlanTemplate> getTemplate(Object id) async => plan;
+}
+
+/// 今日计划契约接口（GET /api/v1/plan/today）的假实现。
+class FakeTodayPlan extends PlanV1Api {
+  FakeTodayPlan(this.plan) : super(LiNaApiClient(baseUrl: 'http://localhost'));
+  final TodayPlan plan;
+
+  @override
+  Future<TodayPlan> getTodayPlan() async => plan;
+}
+
+/// 契约接口还没在后端上线：真机实测返回 HTTP 404。
+class NotFoundTodayPlan extends PlanV1Api {
+  NotFoundTodayPlan() : super(LiNaApiClient(baseUrl: 'http://localhost'));
+
+  @override
+  Future<TodayPlan> getTodayPlan() async =>
+      throw const LiNaRequestException('系统接口404异常');
 }
 
 class FakeLoader implements SessionLoader {
@@ -64,6 +84,7 @@ Future<void> open(
   required SessionLoader loader,
   List<String>? built,
   String status = 'planned',
+  PlanV1Api? todayPlanApi,
 }) async {
   t.view.physicalSize = const Size(900, 3200);
   t.view.devicePixelRatio = 2.0;
@@ -72,6 +93,28 @@ Future<void> open(
     t.view.resetDevicePixelRatio();
   });
   final today = DateTime.now();
+  // 今日计划走契约接口（GET /api/v1/plan/today）：只含 AI 动作、按计划顺序
+  // （orderNo 升序，没有 orderNo 的排最后）返回；已完成的排期不再返回动作。
+  final ai = [
+    for (var i = 0; i < items.length; i++)
+      if (items[i].isAiCoaching) (i, items[i]),
+  ]..sort((a, b) {
+    final c = (a.$2.orderNo ?? 1 << 30).compareTo(b.$2.orderNo ?? 1 << 30);
+    return c != 0 ? c : a.$1.compareTo(b.$1);
+  });
+  final todayPlan = status == 'done'
+      ? const TodayPlan()
+      : TodayPlan(
+          actions: [
+            for (final (_, item) in ai)
+              PlannedAction(
+                code: item.exerciseCode ?? '',
+                name: item.exerciseName ?? '',
+                sets: item.targetSets ?? 0,
+                reps: item.targetReps ?? 0,
+              ),
+          ],
+        );
   await t.pumpWidget(
     AppSessionScope(
       session: AppSession()..name = '林一',
@@ -86,6 +129,7 @@ Future<void> open(
             ),
           ]),
           planTemplateApi: FakePlans(PlanTemplate(id: 7, items: items)),
+          planApi: todayPlanApi ?? FakeTodayPlan(todayPlan),
           sessionLoader: loader,
           sessionBuilder: (result) {
             built?.addAll(result.entries.map((e) => e.planned.name));
@@ -196,21 +240,18 @@ void main() {
     expect(find.text('流程页'), findsNothing);
   });
 
-  testWidgets('manual actions are announced before starting', (t) async {
+  testWidgets('manual actions stay out of the AI session', (t) async {
+    // 契约今日计划只含 AI 动作，手动动作不进计划、也不进这次指导；
+    // 没有被跳过的动作时不弹确认框，直接进入流程页。
+    final loader = FakeLoader(SessionLoadResult(entries: [entry('坐姿推胸')]));
     await open(
       t,
-      items: [
-        item('坐姿推胸'),
-        item('平板推胸', mode: 'manual'),
-      ],
-      loader: FakeLoader(SessionLoadResult(entries: [entry('坐姿推胸')])),
+      items: [item('坐姿推胸'), item('平板推胸', mode: 'manual')],
+      loader: loader,
     );
     await t.tap(find.byKey(start));
     await t.pumpAndSettle();
-    expect(find.textContaining('另有 1 个手动动作'), findsOneWidget);
-    expect(find.text('流程页'), findsNothing);
-    await t.tap(find.text('开始'));
-    await t.pumpAndSettle();
+    expect(loader.asked!.map((i) => i.exerciseName), ['坐姿推胸']);
     expect(find.text('流程页'), findsOneWidget);
   });
 
@@ -231,6 +272,28 @@ void main() {
     await t.pumpAndSettle();
     expect(loader.asked!.map((i) => i.exerciseName), ['坐姿推胸', '后飞鸟', '坐姿推肩']);
   });
+
+  testWidgets(
+    'a 404 from the today plan falls back to the week schedule',
+    (t) async {
+      final loader = FakeLoader(
+        SessionLoadResult(entries: [entry('坐姿推胸')]),
+      );
+      await open(
+        t,
+        items: [item('坐姿推胸')],
+        loader: loader,
+        todayPlanApi: NotFoundTodayPlan(),
+      );
+      expect(find.text('系统接口404异常'), findsNothing);
+      expect(find.text('坐姿推胸'), findsWidgets);
+      expect(find.byKey(start), findsOneWidget);
+      await t.tap(find.byKey(start));
+      await t.pumpAndSettle();
+      expect(loader.asked!.map((i) => i.exerciseName), ['坐姿推胸']);
+      expect(find.text('流程页'), findsOneWidget);
+    },
+  );
 
   testWidgets('a done schedule cannot be started again', (t) async {
     await open(

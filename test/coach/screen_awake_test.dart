@@ -41,8 +41,8 @@ void main() {
   test('rapid on then off ends off, calls never overlap', () async {
     final w = GatedWakelock();
     final a = ScreenAwake(backend: w);
-    final f1 = a.update(TrainingState.inSet);
-    final f2 = a.update(TrainingState.closing);
+    final f1 = a.update(TrainingState.guiding);
+    final f2 = a.update(TrainingState.completed);
     await Future<void>.delayed(Duration.zero);
     expect(w.log, ['on'], reason: '上一个调用没完成前不发下一个');
     w.gates[0].complete();
@@ -54,15 +54,15 @@ void main() {
   });
 
   test(
-    'stays on through a whole session, including pause and review',
+    'stays on through a whole session, including forced pause and rest',
     () async {
       final w = FakeWakelock();
       final a = ScreenAwake(backend: w);
       for (final s in [
-        TrainingState.opening,
-        TrainingState.inSet,
-        TrainingState.paused,
-        TrainingState.review,
+        TrainingState.prepareDemo,
+        TrainingState.guiding,
+        TrainingState.forcedPause,
+        TrainingState.resting,
       ]) {
         await a.update(s);
       }
@@ -71,11 +71,11 @@ void main() {
     },
   );
 
-  test('releases when there is no session or it is closing', () async {
+  test('releases when training is completed', () async {
     final w = FakeWakelock();
     final a = ScreenAwake(backend: w);
-    await a.update(TrainingState.inSet);
-    await a.update(TrainingState.closing);
+    await a.update(TrainingState.guiding);
+    await a.update(TrainingState.completed);
     expect(w.log, ['on', 'off']);
     expect(a.isOn, isFalse);
   });
@@ -83,10 +83,10 @@ void main() {
   test('a failure does not throw and is retried on the next update', () async {
     final w = FakeWakelock()..failEnable = true;
     final a = ScreenAwake(backend: w);
-    await a.update(TrainingState.inSet);
+    await a.update(TrainingState.guiding);
     expect(a.isOn, isFalse);
     w.failEnable = false;
-    await a.update(TrainingState.inSet);
+    await a.update(TrainingState.guiding);
     expect(a.isOn, isTrue);
   });
 

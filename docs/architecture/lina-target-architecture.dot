@@ -1,0 +1,140 @@
+// Lina 目标架构图（文档目标，非当前实现）
+// 来源：AI健身应用-工程开发文档-1.md §0-§10；Lina实时指导Prompt最终版-1.md
+// 渲染：dot -Tsvg lina-target-architecture.dot -o lina-target-architecture.svg
+// 说明：节点为附件定义的目标要求（语音簇已按当前实现更新）；虚线=强制约束/检查点。
+digraph LinaTargetArchitecture {
+  rankdir=TB;
+  compound=true;
+  nodesep=0.35;
+  ranksep=0.55;
+  fontname="Helvetica";
+  node [shape=box, style="rounded,filled", fillcolor="#E8F0FE", color="#7BAAF7", fontname="Helvetica", fontsize=11];
+  edge [color="#5F6368", fontname="Helvetica", fontsize=9];
+
+  subgraph cluster_entry {
+    label="用户入口（目标）";
+    style="rounded";
+    color="#C7CBD1";
+    profile [label="注册 / 档案\n经验·伤病·生理期·训练时间"];
+    plan [label="今日计划 / 动作库\n连续训练 / 单动作"];
+    reminder [label="主动电话提醒\n可设置关闭 / 提前分钟"];
+    settings [label="设置\nmemory_enabled / video_consent"];
+    replay [label="训练报告 / 视频复盘\n已同意视频可回看"];
+  }
+
+  subgraph cluster_state {
+    label="会话状态机：严格 8 状态，不得新增/跳过";
+    style="rounded";
+    color="#C7CBD1";
+    s_demo [label="Prepare_Demo\n演示+要点，不得检测"];
+    s_camera [label="Prepare_CameraGuide\n机位引导图/动画"];
+    s_ready [label="Prepare_ReadyCheck\n语音+文字确认"];
+    s_count [label="Prepare_Countdown\n3-2-1，不接受复杂指令"];
+    s_guiding [label="Guiding\n实时检测/指导，禁止骨骼线"];
+    s_rest [label="Resting\n组间休息，不纠错"];
+    s_forced [label="ForcedPause\n连续错误阈值触发"];
+    s_done [label="Completed\n报告 / 复盘"];
+    s_demo -> s_camera -> s_ready -> s_count -> s_guiding;
+    s_guiding -> s_rest [label="一组完成"];
+    s_guiding -> s_forced [label="连续错误≥6（默认）"];
+    s_rest -> s_guiding [label="休息结束/提前开始"];
+    s_forced -> s_guiding [label="再试/跳过"];
+    s_rest -> s_done;
+    s_forced -> s_done;
+    s_guiding -> s_done [label="用户结束"];
+  }
+
+  subgraph cluster_vision {
+    label="端侧感知与指导规则（目标）";
+    style="rounded";
+    color="#C7CBD1";
+    yolo [label="YOLO 姿态识别\n关键点置信度阈值"];
+    rules [label="动作规则引擎\n完整阶段：下降→底部→上升"];
+    valid [label="有效重复判定\n阶段完整 + 置信度 + 可选严重错误不计次"];
+    err [label="连续错误阈值\n4 预警 / 6 ForcedPause，可配置"];
+    nosk [label="Guiding 视觉反馈\n语音 + ≤12字短文字；不渲染骨骼线"];
+    yolo -> rules -> valid;
+    rules -> err;
+    err -> nosk;
+  }
+
+  subgraph cluster_voice {
+    label="千问实时 WebSocket + 系统 AEC（现状，已替换 NUI SDK）";
+    style="rounded";
+    color="#C7CBD1";
+    model [label="qwen-audio-3.1-realtime-flash"];
+    prompt [label="附件完整 Prompt\n核心约束不可改"];
+    tools [label="工具调用\nadjust_weight / skip_action / end_session / pause / resume"];
+    aec [label="系统 AEC / 降噪\nrecord echoCancel + noiseSuppress"];
+    ref [label="系统语音通话通道\nAndroid voiceCommunication / iOS VoiceChat"];
+    turn [label="轮次裁判在服务端\nsmart_turn_v2（对话页 null）"];
+    empty [label="空回复不播放语音\n日志不得入模型"];
+    model -> prompt -> tools;
+    aec -> ref -> turn;
+    turn -> model [label="双工轮次"];
+    tools -> empty;
+  }
+
+  subgraph cluster_backend {
+    label="后端契约 /api/v1/**（目标，后端同事实现）";
+    style="rounded";
+    color="#C7CBD1";
+    api_user [label="user/profile · user/settings"];
+    api_plan [label="plan/today · plan/update"];
+    api_session [label="session/start · snapshot · recover · event · end"];
+    api_report [label="reports · reports/{id}"];
+    api_video [label="video/upload · video/list · video/{id}"];
+    api_memory [label="memory · memory/{item_id} 删除"];
+    api_config [label="config/actions · config/rules\n含错误-关节映射"];
+    api_call [label="主动电话：定时调度\n呼叫结果记录 · 配合推送"];
+  }
+
+  subgraph cluster_data {
+    label="数据 / 安全 / 异常（目标）";
+    style="rounded";
+    color="#C7CBD1";
+    snapshot [label="会话快照本地持久化\nsession_id/action/set/rep/errors/weights/status"];
+    consent [label="video_consent 检查\n短时效签名 URL"];
+    memory_gate [label="memory_enabled 检查"];
+    token [label="Token 鉴权 / user_id 隔离\n资源归属校验"];
+    offline [label="断网：端侧继续计数\n语音降级本地短提示"];
+    recover [label="App 被杀：启动提示恢复会话"];
+    lowconf [label="长期低置信：提示机位\n暂停纠错保留会话"];
+    away [label="长时间离开：自动暂停询问"];
+    hotupdate [label="配置热更新（§11）\n带 version · 启动/训练前/语音会话前拉取\n失败用旧缓存，不阻塞用户"];
+  }
+
+  plan -> s_demo [label="开始训练"];
+  reminder -> plan [label="提醒后进入"];
+  settings -> memory_gate;
+  settings -> consent;
+  s_guiding -> yolo [label="实时检测"];
+  s_guiding -> model [label="语音指导"];
+  err -> s_forced [label="阈值触发", style=dashed];
+  nosk -> s_guiding [label="视觉约束", style=dashed];
+  s_done -> api_report [label="结束报告"];
+  s_done -> replay [label="复盘入口"];
+  replay -> api_video [label="已上传视频"];
+  api_video -> consent [label="上传前检查", style=dashed];
+  api_video -> nosk [label="仅复盘回放渲染骨骼线", style=dashed];
+  s_guiding -> api_session [label="snapshot/event"];
+  recover -> api_session [label="recover"];
+  snapshot -> recover;
+  profile -> api_user;
+  plan -> api_plan;
+  settings -> api_user;
+  replay -> api_report;
+  model -> api_config [label="动作/规则配置"];
+  api_config -> hotupdate [label="版本化下发", style=dashed];
+  hotupdate -> err [label="阈值可热更", style=dashed];
+  hotupdate -> model [label="Prompt 版本", style=dashed];
+  reminder -> api_call [label="后端调度（目标）", style=dashed];
+  memory_gate -> api_memory;
+  token -> api_user [style=dashed];
+  token -> api_session [style=dashed];
+  token -> api_video [style=dashed];
+  token -> api_report [style=dashed];
+  offline -> s_guiding [label="降级", style=dashed];
+  lowconf -> s_guiding [label="保留会话", style=dashed];
+  away -> s_rest [label="自动暂停", style=dashed];
+}

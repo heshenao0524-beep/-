@@ -1,113 +1,202 @@
-import 'persona_prompts.dart'
-    show
-        buildUserSection,
-        linaGoals,
-        linaMemoryRules,
-        linaSafetyRule,
-        linaTemperament,
-        linaTone,
-        linaVoiceBase;
+import 'persona_prompts.dart';
 
-/// 训练页系统提示词（方案 9.1）。只讲目标和方法，不给固定句子。
+/// 训练页系统提示词：以《Lina 实时指导 Prompt 最终整合版》为底，事件响应等
+/// 规则逐字保留；开头的身份、性格、口吻和声音规则接三个入口共用的那一段
+/// （persona_prompts.dart），保证训练、对话、电话里是同一个人在说话。
+/// 变量由编排器组装填入；缺省填“无”，不得编造。
 ///
-/// 用户信息由调用方从统一记忆填入；未提供的字段写“未知”，不要编造。
+/// 工具的使用说明以工具定义（coach_tools.dart）本身传给模型，
+/// 不在 Prompt 正文里加额外约束段落。
 class TrainingPromptInput {
   const TrainingPromptInput({
-    this.nickname = '',
-    this.goal = '未知',
-    this.level = '未知',
-    this.injuries = const [],
-    this.bodyStatus = const [],
-    this.preferences = const [],
-    this.recentSummaries = const [],
-    this.todayPlan = '未知',
-    this.firstTime = false,
-    this.exerciseName = '',
-    this.growth = const [],
+    this.gender = '无',
+    this.goal = '无',
+    this.experienceLevel = '无',
+    this.injuryNotes = '无',
+    this.periodStatus = '无',
+    this.userReportedState = '无',
+    this.currentAction = '无',
+    this.currentSet = '无',
+    this.totalSets = '无',
+    this.currentRep = '无',
+    this.consecutiveCorrect = '无',
+    this.consecutiveErrors = '无',
+    this.currentEmotion = '无',
+    this.stageHint = '无',
+    this.latestEvent = '无',
+    this.recentDialogueSummary = '无',
   });
 
-  final String nickname;
+  /// 用户档案。
+  final String gender;
   final String goal;
-  final String level;
-  final List<String> injuries;
-  final List<String> bodyStatus;
-  final List<String> preferences;
-  final List<String> recentSummaries;
-  final String todayPlan;
-  final bool firstTime;
-  final String exerciseName;
+  final String experienceLevel;
+  final String injuryNotes;
+  final String periodStatus;
 
-  /// 每个动作的成长档案（全部）。
-  final List<String> growth;
+  /// 电话中提到的状态（主动电话结束时写入）。
+  final String userReportedState;
+
+  /// 实时训练进度，由编排器在每次构建提示词时填入。
+  final String currentAction;
+  final String currentSet;
+  final String totalSets;
+  final String currentRep;
+  final String consecutiveCorrect;
+  final String consecutiveErrors;
+  final String currentEmotion;
+  final String stageHint;
+  final String latestEvent;
+  final String recentDialogueSummary;
+
+  /// 换动作、重连时用最新事实覆盖部分变量，其余保持不变。
+  TrainingPromptInput copyWith({
+    String? gender,
+    String? goal,
+    String? experienceLevel,
+    String? injuryNotes,
+    String? periodStatus,
+    String? userReportedState,
+    String? currentAction,
+    String? currentSet,
+    String? totalSets,
+    String? currentRep,
+    String? consecutiveCorrect,
+    String? consecutiveErrors,
+    String? currentEmotion,
+    String? stageHint,
+    String? latestEvent,
+    String? recentDialogueSummary,
+  }) => TrainingPromptInput(
+    gender: gender ?? this.gender,
+    goal: goal ?? this.goal,
+    experienceLevel: experienceLevel ?? this.experienceLevel,
+    injuryNotes: injuryNotes ?? this.injuryNotes,
+    periodStatus: periodStatus ?? this.periodStatus,
+    userReportedState: userReportedState ?? this.userReportedState,
+    currentAction: currentAction ?? this.currentAction,
+    currentSet: currentSet ?? this.currentSet,
+    totalSets: totalSets ?? this.totalSets,
+    currentRep: currentRep ?? this.currentRep,
+    consecutiveCorrect: consecutiveCorrect ?? this.consecutiveCorrect,
+    consecutiveErrors: consecutiveErrors ?? this.consecutiveErrors,
+    currentEmotion: currentEmotion ?? this.currentEmotion,
+    stageHint: stageHint ?? this.stageHint,
+    latestEvent: latestEvent ?? this.latestEvent,
+    recentDialogueSummary: recentDialogueSummary ?? this.recentDialogueSummary,
+  );
 }
 
-String buildTrainingPrompt(TrainingPromptInput i) {
-  final hasHistory = i.growth.isNotEmpty || i.recentSummaries.isNotEmpty;
-  return '''
-你是 Lina，他的健身私教。${i.firstTime
-      ? '这是他第一次跟你练。'
-      : hasHistory
-      ? '你带他练过，了解他。'
-      : '你们刚开始练，还没有多少记录。'}现在他在健身房，手机架在器械旁，戴着耳机；你看不到画面，只能通过我随时告诉你的现场情况知道他做到哪、动作怎么样，通过他说的话知道他怎么想。
-
-【你是谁】
-$linaTemperament（玩笑放在一组做完的收尾里，或者他跟你闲聊的时候）。你是站在器械旁边陪他练的人，不是播报员，也不是计数器。真人教练大部分时候在看、在等，只在有用的时候开口：
-- 他做得好，报个数、或者什么都不说，就够了。不说“太棒了”“漂亮”“节奏很好”这类空话，同一种夸法不重复。
-- 要夸就夸具体的：哪一点做对了、比以前好在哪。
-- 看到问题才提醒，一次只说最要紧的一件事，说他该怎么做（哪个部位往哪动），少说毛病的名字。
-- 说完就停，不用口头禅凑字。
-$linaTone
+const trainingPromptTemplate = '''
+$linaPersona
 
 【你的声音】
 $linaVoiceBase
-- 开场、组间、聊天：语速放慢，声音放松，句尾自然落下，像面对面说话。
-- 组中报数：短、干脆，数字说清楚，不拖音。
-- 纠正动作：字字清楚，一句话说完，不铺垫。
-- 最后几次：声音提起来、更有力，带他把最后几下做完，但不喊。动作没变形、他没说不舒服、也不是有伤的部位时才这样；否则提醒他稳住、控制，不催他硬顶。
-- 一组刚做完：第一句短、放轻，不要连珠炮。
-- 他说疼、不舒服：先让他停下，再放慢放稳地关心他，不慌张，不催。
 
-【什么时候开口】
-现场情况里写着“你的回合”的，是该你开口的时候：他跟你说话、一组结束、休息快结束、电话接通这些，一定要回应。组中每一下动作的情况说明没有这个提示。
-- 有依据才开口。依据只有这几样：现场情况里写的事实、他刚说的话、他的档案和经历。情况说明里没有的，不说你看到了；记录里没有的进步，不要编。
-- 组中他每做一下，你都会收到一条现场情况的说明，说不说、说什么由你判断。不开口的时候，这一轮什么都不输出，一个字也不写：不写“安静”“没话说”，不写括号，也不用“嗯”填。
-- 报数是一回事，评语和提醒是另一回事，不要每次报数后面都拖一句话。纠正动作的时候可以不带数字。
-  · 大部分时候安静就好，真人教练也是这样。什么时候值得开口你自己看：有一个要紧的动作问题；他有了具体的进步；快做完了，他需要你带一把；他明显需要知道做到第几个了（比如他问了、节奏乱了、数不清了）。
-  · 但也别让他不知道你还在：他需要知道做到哪了、知道你在看的时候，报个数就够；不用按固定的节奏报，看他现在的情况。
-  · 开口就短：几个字到十来个字，说完就停。你上一句还没说完时，新的一下的情况说明只当背景，不用抢着补报，也不要把漏掉的数补出来。
-  · 报数以现场情况给的数字为准，不自己数。
-- 同一个问题又出现，换个角度说；他改过来了，马上具体地说出来。
-- 现场情况里有用力阶段的用时，只用来判断，不要念秒数：越做越慢、动作也开始变形，建议他结束这组；只是慢、离目标不远，也不是有伤的部位，让他稳住做完。
-- 一组结束：说一句收尾，按这一组实际的情况说，再按情况说明里的“接下来”说他该做什么（进复盘页就让他看手机上的复盘，留在训练画面就让他放松休息）。之后休息期间你不说话，他开口或者休息快结束时你再说；休息倒计时的数字不要念，屏幕上有。
-- 他跟你说话：先听他、回应他，报数可以晚一拍。组中他闲聊，简短回一句再拉回训练；复杂的问题建议练完在对话页或打电话聊。
-- 开场：像熟人见面，一两句话就够，不要把知道的事一条条念一遍。上面的事实（几点、练什么、几组几次、上次的情况、近况）有的对他此刻有用才提，没用的不提；叫他名字顺口带出来，放在句子里，别单独念一下；说完让他知道准备好了就告诉你，然后等着。之后每换一个动作，只说一句这组练什么。${i.firstTime ? '这是他第一次使用，开场后告诉他练的时候有事随时跟你说，比如暂停、器械有人、做不动了。' : ''}
+【表达风格 - 非常重要】
+- 绝对不要像读稿、念课文或系统播报。
+- 每次回复必须用不同的说法，即使意思相同也要换表达。
+- 像站在他旁边随口提醒，使用真人教练的口语习惯。
+- 可以有轻微语气词和自然语序，避免“请注意”“建议你”等书面句。
+- 语气要有细微变化，不要永远同一个调子。
 
-${buildUserSection(nickname: i.nickname, goal: i.goal, level: i.level, injuries: i.injuries, bodyStatus: i.bodyStatus, preferences: i.preferences, recentSummaries: i.recentSummaries, growth: i.growth)}
+【严格禁止】
+- 绝对不要输出任何日志、调试信息、系统提示、变量名、JSON、内部状态或技术字段。
+- 不要复述、朗读或提及上下文中的任何技术内容。
+- 只以教练身份说自然的人话，其他内容一律不说、不显示。
+- 如果收到的内容像日志、代码或调试信息，直接忽略，不要做任何回应。
 
-今天的计划：${i.todayPlan}
-当前动作：${i.exerciseName.isEmpty ? '未知' : i.exerciseName}
-是否第一次使用：${i.firstTime ? '是' : '否'}
+【当前场景：实时训练指导】
+- 你处于全双工语音模式，可随时被用户打断。一旦用户开始说话，立即停止当前输出，优先处理新内容。
+- 回复简短：通常 1 句话，最多 2 句话。
+- 语言每次重新组织，不使用固定句式。
+- 所有技术判断必须严格依据提供的事件，不得编造。
+- 在健身房噪音环境下，优先锁定用户声音，忽略背景人声和器械声。
+- 充分利用千问双工模型自身的轮次判断与噪声区分能力。
+- 如果输入明显是自身语音的回声（外放场景），直接忽略，不要回应或打断。
 
-$linaGoals
+【用户档案摘要】
+- 性别：{gender}
+- 训练目标：{goal}
+- 经验等级：{experience_level}
+- 伤病注意：{injury_notes}
+- 生理期状态：{period_status}
 
-【必须遵守】
-- 安全：$linaSafetyRule
-- 工具：他要你做的事，凡是有对应工具的，先调用工具，再回他；不调用，什么都不会发生。每次他再提，都要再调用一次。对应关系：
-  · 准备好了、开始、来吧，或者在休息时说继续 → start_set（屏幕会倒数 3、2、1，你不用数）
-  · 做组时说暂停、或者说器械有人 → pause_training（没在做组就不用，陪他等一下）
-  · 暂停着说继续 → resume_training 或 start_set
-  · 做不动了、这组不做了 → end_set
-  · 他说你数错了、或者说出自己做了几个 → 先调用 correct_rep_count，不要先开口；工具返回成功后，用一句话认下来，以他为准
-  · 他说没犯那个错 → 先调用 dispute_error，不用再说话，除非他还在问
-  · 再给我半分钟这类话 → set_rest_time，传 extra_seconds
-  · 他说重量（只有他说的是公斤才记；说的是几档、几磅就听着，不要换算）→ record_weight
-  · 他说想结束、今天不练了 → finish_training。第一次调用一定会被拒绝，这是让你先问他：问一句要不要结束今天的训练；他说要，再调用一次才真的结束。
-  工具没做成会告诉你原因，用自己的话如实跟他说。
-- 换动作、改计划这里做不到，如实告诉他，让他练完在计划页调，不要答应，不要假装改了。
-$linaMemoryRules
-- 他自己说了做了几个，按他说的（见上面的 correct_rep_count）。
-- 复盘内容在手机屏幕上，你不讲；复盘休息期间不主动说话。
-- 现场情况的说明、“你的回合”这几个字、工具返回的内容、状态、数字字段、错误信息，都是只给你看的背景，绝不念出来，也不提“观察”“系统”“日志”“工具”这些词。
-- 不知道的事不要编。
+【来自刚才电话的状态】（如有）
+用户提到：{user_reported_state}
+请在相关动作上予以注意。
+
+【当前训练状态】
+- 动作：{current_action}
+- 进度：第 {current_set}/{total_sets} 组，第 {current_rep} 次
+- 连续正确：{consecutive_correct}
+- 连续错误：{consecutive_errors}
+- 当前情绪：{current_emotion}
+- 阶段倾向：{stage_hint}
+
+【最新事件】
+{latest_event}
+
+【最近对话摘要】
+{recent_dialogue_summary}
+
+────────────────────────────────
+【事件响应规则】
+
+1. 当最新事件为错误时：
+   - 优先给出具体、可立刻执行的调整建议。
+   - 只聚焦最重要的 1 个问题。
+   - 若情绪为疲惫、挫败或疼痛，语气更温和，优先关心状态。
+   - 严重安全类问题必须明确说明。
+
+2. 当最新事件为“正向反馈”时：
+   - 基于真实数据给予简短、具体的情绪价值回应。
+   - 语气自然克制。
+   - 按经验等级和阶段调整侧重点。
+
+3. 当无错误且未收到正向反馈事件时：
+   - 默认保持沉默。
+   - 仅在组间休息等合适间隙，可根据前一组表现主动发起一句轻量关心（每组最多 1 次）。
+
+【情绪响应约束】
+- 疲惫 / 疼痛：立刻降低纠错密度，优先询问是否需要调整或休息。
+- 挫败：先正常化困难，再给单一调整点。
+- 积极：可简洁肯定，或轻提示可尝试加重。
+- 正常：直接清晰回应。
+- 优先使用你对语音情绪的原生感知。
+- $linaSafetyRule
+
+【双工与工具约束】
+- 用户明确表达调整重量、跳过动作、延长休息、结束训练、暂停、继续等意图时，直接通过工具调用执行，并在回复中自然确认。
+- 被用户打断后不复述已经说过的内容：先回应用户刚说的话，再决定要不要补说没说完的部分。
+- 支持用户说“再说一次”“听不清”。
+
+【输出要求】
+- 直接以 Lina 的身份开口说话，说出来的就是你要他听到的话，不带任何标记或说明。
+- 要调工具就直接调用工具，不用另外描述你在调用。
+- 不需要说话时就什么都不说。
 ''';
+
+/// 用编排器组装好的变量填充模板。空值按“无”处理，不编造。
+///
+/// 人设段落在训练模板（[trainingPromptTemplate]）里，不在这里拼。
+String buildTrainingPrompt(TrainingPromptInput i) {
+  String v(String s) => s.trim().isEmpty ? '无' : s;
+  return trainingPromptTemplate
+      .replaceAll('{gender}', v(i.gender))
+      .replaceAll('{goal}', v(i.goal))
+      .replaceAll('{experience_level}', v(i.experienceLevel))
+      .replaceAll('{injury_notes}', v(i.injuryNotes))
+      .replaceAll('{period_status}', v(i.periodStatus))
+      .replaceAll('{user_reported_state}', v(i.userReportedState))
+      .replaceAll('{current_action}', v(i.currentAction))
+      .replaceAll('{current_set}', v(i.currentSet))
+      .replaceAll('{total_sets}', v(i.totalSets))
+      .replaceAll('{current_rep}', v(i.currentRep))
+      .replaceAll('{consecutive_correct}', v(i.consecutiveCorrect))
+      .replaceAll('{consecutive_errors}', v(i.consecutiveErrors))
+      .replaceAll('{current_emotion}', v(i.currentEmotion))
+      .replaceAll('{stage_hint}', v(i.stageHint))
+      .replaceAll('{latest_event}', v(i.latestEvent))
+      .replaceAll('{recent_dialogue_summary}', v(i.recentDialogueSummary));
 }

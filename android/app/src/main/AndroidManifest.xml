@@ -3,7 +3,7 @@
     <!-- YOLO 实时识别 -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <!-- 语音唤醒 / 语音转文字（sherpa-onnx） -->
+    <!-- 语音教练（系统收音 + 实时会话） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 

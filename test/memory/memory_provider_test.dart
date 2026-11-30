@@ -2,6 +2,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/memory/memory_provider.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
+import 'package:flutter_lina/models/v1/lina_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -60,6 +61,17 @@ void main() {
     expect(MemoryProvider.syncWithBackend, isTrue);
     MemoryProvider.setSync(false);
     expect(MemoryProvider.syncWithBackend, isFalse);
+  });
+
+  test('settings are local first: they come back without the server', () async {
+    SharedPreferences.setMockInitialValues({});
+    MemoryProvider.reset();
+    await MemoryProvider.saveSettings(const LinaSettings(videoConsent: true));
+    MemoryProvider.reset();
+    expect(MemoryProvider.settings.videoConsent, isFalse);
+    final loaded = await MemoryProvider.loadSettings();
+    expect(loaded.videoConsent, isTrue);
+    expect(MemoryProvider.settings.videoConsent, isTrue);
   });
 
   test(

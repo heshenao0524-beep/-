@@ -17,8 +17,9 @@ import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
 import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/realtime_transport.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../voice/fake_transport.dart';
 
 class Obs {
   Obs(this.text, this.respond, [this.maxTokens]);
@@ -327,46 +328,45 @@ void main() {
     expect(await inbox.all(), isEmpty);
   });
   group('speaker and echo', () {
-    test(
-      'a real call starts on speaker, with natural turns and the mic held while she talks',
-      () {
-        final b = CallSession.realBridge(
-          transport: () async => _NullTransport(),
-          sink: _NullSink(),
-        );
-        expect(b.serverVad, isTrue);
-        expect(b.halfDuplex, isTrue);
-      },
-    );
+    test('a real call lets the server judge turns and transcribes in Chinese', () async {
+      final transport = FakeTransport();
+      final b = CallSession.realBridge(
+        transportFactory: transportFor(transport),
+        sink: _NullSink(),
+        credentialFetch: stubCredential,
+      );
+      await b.connect(systemPrompt: 'p', tools: const []);
+      final session = transport.sentOf('session.update').single['session'] as Map;
+      // 回声消除交给系统（录音配置见 RecordMicInput.config），轮次由服务端裁决。
+      expect(session['turn_detection'], {'type': 'smart_turn_v2'});
+      expect(session['input_audio_transcription'], {'language': 'zh'});
+      await b.close();
+    });
 
-    test(
-      'switching to the earpiece lets him interrupt her; back to speaker holds the mic',
-      () async {
-        // 真机：外放时系统回声消除没消干净，她会把自己打断，所以外放时她说话期间不收音。
-        final real = QwenRealtimeBridge(
-          transportFactory: () async => _NullTransport(),
-          audioSink: _NullSink(),
-          serverVad: true,
-          halfDuplex: true,
-        );
-        final s = await CallSession.start(
-          mode: CallMode.userInitiated,
-          callId: 'c1',
-          memory: memory,
-          inbox: inbox,
-          editor: PlanEditor(api: FakeSchedule()),
-          profileLoader: StubProfile(const UserProfile()),
-          bridgeFactory: () => real,
-          mic: mic,
-        );
-        expect(real.halfDuplex, isTrue);
-        s.setSpeaker(false);
-        expect(real.halfDuplex, isFalse);
-        s.setSpeaker(true);
-        expect(real.halfDuplex, isTrue);
-        await s.dispose();
-      },
-    );
+    test('switching speaker/earpiece keeps the call running', () async {
+      // 全双工下外放/听筒都随时可以打断她，切换只改路由，不改会话。
+      final transport = FakeTransport();
+      final real = QwenRealtimeBridge(
+        transportFactory: transportFor(transport),
+        audioSink: _NullSink(),
+        credentialFetch: stubCredential,
+        logArea: 'call',
+      );
+      final s = await CallSession.start(
+        mode: CallMode.userInitiated,
+        callId: 'c1',
+        memory: memory,
+        inbox: inbox,
+        editor: PlanEditor(api: FakeSchedule()),
+        profileLoader: StubProfile(const UserProfile()),
+        bridgeFactory: () => real,
+        mic: mic,
+      );
+      s.setSpeaker(false);
+      s.setSpeaker(true);
+      expect(s.controller.phase, CallPhase.active);
+      await s.dispose();
+    });
   });
 }
 
@@ -385,13 +385,4 @@ class _NullSink implements AudioSink {
   void write(Uint8List pcm16) {}
   @override
   Future<void> flush() async {}
-}
-
-class _NullTransport implements RealtimeTransport {
-  @override
-  Stream<String> get messages => const Stream.empty();
-  @override
-  void send(String json) {}
-  @override
-  Future<void> close() async {}
 }

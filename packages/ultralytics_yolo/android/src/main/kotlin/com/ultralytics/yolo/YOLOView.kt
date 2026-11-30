@@ -23,6 +23,15 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.camera.video.FileOutputOptions
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
+import androidx.camera.video.VideoRecordEvent
+import java.io.File
 import android.util.SizeF
 import kotlin.math.abs
 import androidx.core.app.ActivityCompat
@@ -296,11 +305,26 @@ class YOLOView @JvmOverloads constructor(
     // Optional ImageCapture use-case (bound alongside Preview+Analysis when supported)
     private var imageCaptureUseCase: ImageCapture? = null
 
+    // ── 训练录像（仅视频）──
+    // 麦克风被语音 SDK 占用：绝不调用 PendingRecording.withAudioEnabled()，也不申请 RECORD_AUDIO。
+    // VideoCapture 只在 startRecording 时作为第三个 use case 绑入；重绑/暂停/停止时安全收尾并通过
+    // {type:"recordingStopped"} 事件回报，保证识别管线（Preview + ImageAnalysis）永不被录像破坏。
+    private var videoCaptureUseCase: VideoCapture<Recorder>? = null
+    private var activeRecording: Recording? = null
+    private var recordingFilePath: String? = null
+    private var pendingStopRecordingCallback: ((String?) -> Unit)? = null
+
+    /** 是否正在录制训练视频（Dart `isRecording` 的 native 来源）。 */
+    @Volatile
+    var isRecording: Boolean = false
+        private set
+
     // detection thresholds (can be changed externally via setters)
     private var confidenceThreshold = 0.25  // initial value
     private var iouThreshold = 0.7
     private var numItemsThreshold = 30
-    private var showOverlays = true
+    // 骨骼线/预测overlay默认关闭（Guiding 模式禁止骨骼线）；复盘页通过 setShowOverlays(true) 显式开启。
+    private var showOverlays = false
     private lateinit var zoomLabel: TextView
     private lateinit var cameraButton: TextView
     private lateinit var confidenceLabel: TextView
@@ -647,6 +671,7 @@ class YOLOView @JvmOverloads constructor(
         previewUseCase?.targetRotation = rotation
         imageAnalysisUseCase?.targetRotation = rotation
         imageCaptureUseCase?.targetRotation = rotation
+        videoCaptureUseCase?.targetRotation = rotation
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -688,6 +713,8 @@ class YOLOView @JvmOverloads constructor(
      */
     fun pauseCamera() {
         wristInference?.invalidate()
+        // 暂停会解除全部 use case 绑定：先安全收尾录像并回报。
+        safeStopRecording("camera_paused")
         isStopped = true
         intentionallyPaused = true
         try {
@@ -766,6 +793,10 @@ class YOLOView @JvmOverloads constructor(
                     if (isStopped) {
                         return@addListener
                     }
+
+                    // 重绑会 unbindAll 并重建分析管线，正在进行的录像无法跨绑定存活：
+                    // 先安全收尾（保留已录文件并回报 recordingStopped 事件），再走原有重绑流程。
+                    safeStopRecording("camera_rebind")
 
                     // Tear down the previous analyzer + executor before rebinding. Rebind paths (setLens/auto-snap,
                     // switchCamera, setLensFacing, onStart/onResume) reach startCamera() without going through stop(),
@@ -1032,6 +1063,8 @@ class YOLOView @JvmOverloads constructor(
     }
 
     fun switchCamera() {
+        // 切换摄像头必然重绑：先安全停止录像并回报（reason=camera_switched）。
+        safeStopRecording("camera_switched")
         preferWideBackCamera = false
         // Clear any sticky lens selection when the user explicitly flips cameras.
         clearLensSelection()
@@ -2548,11 +2581,192 @@ class YOLOView @JvmOverloads constructor(
         }
     }
 
+    // region 训练录像（video-only）
+
+    /**
+     * 开始录制训练视频到 [filePath]（mp4，仅视频、无音频）。
+     *
+     * 在现有 Preview + ImageAnalysis 绑定上追加 VideoCapture<Recorder>。部分中低端/LEGACY 设备不支持
+     * 三 use case 组合：绑定失败时回滚到原两路绑定并通过 [callback] 返回明确错误码（不崩溃、不断识别）。
+     * [callback] 参数为 null 表示成功，否则为错误码：
+     * `already_recording` / `camera_not_ready` / `recording_not_supported` / `recording_failed`。
+     */
+    fun startRecording(filePath: String, callback: (errorCode: String?) -> Unit) {
+        post {
+            if (isRecording) {
+                callback("already_recording")
+                return@post
+            }
+            val owner = lifecycleOwner
+            val preview = previewUseCase
+            val analysis = imageAnalysisUseCase
+            if (isStopped || camera == null || owner == null || preview == null || analysis == null ||
+                !::cameraProviderFuture.isInitialized
+            ) {
+                callback("camera_not_ready")
+                return@post
+            }
+            try {
+                val cameraProvider = cameraProviderFuture.get(1, TimeUnit.SECONDS)
+                val file = File(filePath)
+                file.parentFile?.mkdirs()
+
+                // 720p 优先：与分析管线并存时对编码器/带宽压力最小；设备不支持时按最近可用质量回退。
+                val recorder = Recorder.Builder()
+                    .setQualitySelector(
+                        QualitySelector.from(
+                            Quality.HD,
+                            FallbackStrategy.higherQualityOrLowerThan(Quality.HD),
+                        )
+                    )
+                    .build()
+                val video = VideoCapture.withOutput(recorder).apply {
+                    targetRotation = this@YOLOView.targetRotation
+                }
+                val selector = buildCameraSelector(cameraProvider)
+
+                try {
+                    cameraProvider.unbindAll()
+                    camera = cameraProvider.bindToLifecycle(owner, selector, preview, analysis, video)
+                } catch (e: Exception) {
+                    // 三 use case 组合不被支持：立刻回滚两路绑定，识别不受影响，向 Dart 报明确错误。
+                    Log.w(TAG, "Video use case binding failed (device may not support 3 use cases)", e)
+                    try {
+                        cameraProvider.unbindAll()
+                        camera = cameraProvider.bindToLifecycle(owner, selector, preview, analysis)
+                        preview.setSurfaceProvider(previewView.surfaceProvider)
+                    } catch (rollbackError: Exception) {
+                        Log.e(TAG, "Rollback to Preview+Analysis binding failed", rollbackError)
+                    }
+                    callback("recording_not_supported")
+                    return@post
+                }
+                preview.setSurfaceProvider(previewView.surfaceProvider)
+
+                // 不调用 withAudioEnabled()：只录视频，绝不抢麦。
+                val pending = video.output.prepareRecording(
+                    context,
+                    FileOutputOptions.Builder(file).build(),
+                )
+                recordingFilePath = file.absolutePath
+                videoCaptureUseCase = video
+                activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
+                    if (event is VideoRecordEvent.Finalize) {
+                        onRecordingFinalized(event.hasError())
+                    }
+                }
+                isRecording = true
+                Log.i(TAG, "Recording started: ${file.absolutePath}")
+                callback(null)
+            } catch (e: Exception) {
+                Log.e(TAG, "startRecording failed", e)
+                videoCaptureUseCase = null
+                recordingFilePath = null
+                callback("recording_failed")
+            }
+        }
+    }
+
+    /**
+     * 停止录制；[callback] 返回实际落盘的文件路径（未在录制或收尾出错时为 null）。
+     * 路径在 CameraX 的 Finalize 事件后返回，保证文件已完整写入。
+     */
+    fun stopRecording(callback: (String?) -> Unit) {
+        post {
+            val recording = activeRecording
+            if (!isRecording || recording == null) {
+                callback(null)
+                return@post
+            }
+            pendingStopRecordingCallback = callback
+            try {
+                recording.stop()
+            } catch (e: Exception) {
+                Log.e(TAG, "stopRecording failed", e)
+                pendingStopRecordingCallback = null
+                isRecording = false
+                activeRecording = null
+                callback(null)
+            }
+        }
+    }
+
+    /**
+     * 相机即将重绑/暂停/停止时安全收尾录像：停止写入、保留已录内容，并通过事件通道回报
+     * `{type:"recordingStopped", path, reason}`，让 Dart 层能提示用户并拿到已录文件。
+     */
+    private fun safeStopRecording(reason: String) {
+        if (!isRecording) return
+        val recording = activeRecording
+        val path = recordingFilePath
+        isRecording = false
+        activeRecording = null
+        // 置空后 Finalize 回调不会再把两路绑定重绑一遍（重绑由调用方负责）。
+        videoCaptureUseCase = null
+        try {
+            recording?.stop()
+        } catch (e: Exception) {
+            Log.w(TAG, "safeStopRecording: stop failed", e)
+        }
+        Log.i(TAG, "Recording safely stopped ($reason): $path")
+        emitEvent(
+            mapOf(
+                "type" to "recordingStopped",
+                "path" to (path ?: ""),
+                "reason" to reason,
+            )
+        )
+    }
+
+    /** CameraX Finalize 事件：文件已写完（或出错），回收状态并把路径交给等待中的 stopRecording。 */
+    private fun onRecordingFinalized(hasError: Boolean) {
+        val path = recordingFilePath
+        val callback = pendingStopRecordingCallback
+        val hadVideoUseCase = videoCaptureUseCase != null
+        pendingStopRecordingCallback = null
+        isRecording = false
+        activeRecording = null
+        videoCaptureUseCase = null
+        recordingFilePath = null
+
+        if (hasError) {
+            Log.e(TAG, "Recording finalized with error; file may be incomplete: $path")
+            callback?.invoke(null)
+            emitEvent(mapOf("type" to "recordingStopped", "path" to "", "reason" to "error"))
+        } else {
+            Log.i(TAG, "Recording finalized: $path")
+            callback?.invoke(path)
+        }
+
+        // 正常 stopRecording 后释放第三路 use case，恢复 Preview+Analysis 两路的性能档位。
+        // safeStopRecording 路径下 hadVideoUseCase 为 false（重绑由 startCamera/pause/stop 负责）。
+        if (hadVideoUseCase && !isStopped && camera != null && ::cameraProviderFuture.isInitialized) {
+            try {
+                val cameraProvider = cameraProviderFuture.get(1, TimeUnit.SECONDS)
+                val preview = previewUseCase
+                val analysis = imageAnalysisUseCase
+                val owner = lifecycleOwner
+                if (preview != null && analysis != null && owner != null) {
+                    val selector = buildCameraSelector(cameraProvider)
+                    cameraProvider.unbindAll()
+                    camera = cameraProvider.bindToLifecycle(owner, selector, preview, analysis)
+                    preview.setSurfaceProvider(previewView.surfaceProvider)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unbind video use case after recording", e)
+            }
+        }
+    }
+
+    // endregion
+
     /**
      * Stop camera and inference (can be restarted later)
      */
     fun stop() {
         wristInference?.invalidate()
+        // 停止前安全收尾录像，已录内容保留并回报事件。
+        safeStopRecording("stopped")
         // Set stopped flag first to prevent new frames from being processed
         isStopped = true
         // A full teardown is not an intentional pause; a later lifecycle restart should rebind normally.

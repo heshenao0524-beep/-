@@ -1,10 +1,11 @@
 import 'set_stats.dart';
 
-/// 把状态写成观察消息。只陈述事实，不规定措辞（方案 6.3 节）。
+/// 把状态写成观察消息。只陈述事实，不规定措辞（工程文档 §2/§3）。
 ///
 /// 观察是只给模型看的背景，提示词要求教练绝不念出来；
 /// 标记 `[观察]`、`[需要回应]` 是代码这一侧的记号，也是泄露检测的依据；
 /// 写进会话历史时桥接层会去掉方括号，模型看不到它们。
+/// 日志绝不进入观察内容。
 class ObservationBuilder {
   const ObservationBuilder();
 
@@ -66,8 +67,8 @@ class ObservationBuilder {
   /// 一组结束。
   ///
   /// 只写事实：做了几次、错误出现在第几次、每次用时、接下来页面去哪。
-  /// 这一组好不好、要不要夸、要不要看复盘，由教练自己判断，这里不下结论。
-  /// [clean] 只决定页面去向（留在训练画面还是进复盘页），作为事实告诉教练。
+  /// 这一组好不好、要不要夸，由教练自己判断，这里不下结论。
+  /// [clean] 只决定页面去向（留在训练画面还是进休息复盘页），作为事实告诉教练。
   String setEnd({
     required int setIndex,
     required int reps,
@@ -100,11 +101,11 @@ class ObservationBuilder {
     if (growth != null) b.writeln('他这个动作以前的经历：$growth');
     if (clean) {
       b.writeln(
-        '接下来：不进复盘页，留在训练画面休息；'
+        '接下来：留在训练画面休息；'
         '休息时你保持安静，剩10秒时系统会再叫你提醒他',
       );
     } else {
-      b.writeln('接下来：进复盘页，手机上会显示这一组的复盘和休息倒计时');
+      b.writeln('接下来：进入组间休息，手机上会显示这一组的成绩和休息倒计时');
     }
     b.write(
       '[需要回应] 一句收尾：真人教练会说的那种，按这一组实际的情况说；'
@@ -113,10 +114,9 @@ class ObservationBuilder {
     return b.toString();
   }
 
-  /// 开场。当天第一个动作完整问候，之后每个动作只说“这组是××”。
-  ///
-  /// 只给事实，不规定措辞。没有的信息不写，教练不能编。
-  String opening({
+  /// 准备好了吗（prepareReadyCheck）。当天第一个动作完整问候，
+  /// 之后每个动作只说“这组是××”。只给事实，不规定措辞。
+  String readyCheck({
     required String exerciseName,
     required bool firstExerciseOfDay,
     required int targetReps,
@@ -130,7 +130,7 @@ class ObservationBuilder {
   }) {
     final b = StringBuffer();
     if (firstExerciseOfDay) {
-      b.writeln('[观察] 训练开始，当天第一个动作：$exerciseName');
+      b.writeln('[观察] 机位已摆好，当天第一个动作：$exerciseName');
       if (partOfDay != null) b.writeln('现在是$partOfDay');
       if (nickname != null && nickname.isNotEmpty) b.writeln('他叫$nickname');
       if (todayBodyPart != null) b.writeln('今天练$todayBodyPart');
@@ -138,14 +138,33 @@ class ObservationBuilder {
       if (bodyStatusNote != null) b.writeln('他最近说过：$bodyStatusNote');
       if (firstTimeUser) b.writeln('他第一次使用，需要简单告诉他有事随时可以跟你说');
     } else {
-      b.writeln('[观察] 换到下一个动作：$exerciseName');
+      b.writeln('[观察] 机位已摆好，换到下一个动作：$exerciseName');
       if (lastTimeNote != null) b.writeln('这个动作上次的情况：$lastTimeNote');
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
-    b.writeln('他还没开始，等他说准备好了或点按钮');
-    b.write('[需要回应] 该你开口了');
+    b.write(
+      '[需要回应] 像真人教练一样问他“准备好了吗”，一两句话就够；'
+      '他说准备好或点按钮后系统会倒数3、2、1',
+    );
     return b.toString();
   }
+
+  /// 进入 3-2-1 倒计时（prepareCountdown）。
+  String countdown() =>
+      '[观察] 他确认准备好了，屏幕开始倒数3、2、1，倒数结束自动开始这一组\n'
+      '[需要回应] 用语音带他倒数3、2、1，短促有力，说完就停';
+
+  /// 连续错误达到预警阈值（默认 4 次，可配置）。同一连续段只发一次。
+  String errorWarning({required int consecutive}) =>
+      '[观察] 他的动作连续$consecutive次出现错误，达到预警线\n'
+      '[需要回应] 语音预警一次：指出最要紧的一个问题，告诉他再这样下去会先停下来调整；'
+      '语气稳，不吓他';
+
+  /// 连续错误达到强制暂停阈值（默认 6 次，可配置），系统已进入 forcedPause。
+  String forcedPause({required int consecutive}) =>
+      '[观察] 连续错误达到$consecutive次，系统已强制暂停这一组，'
+      '手机上进入暂停页，他可以选再试、跳过或结束\n'
+      '[需要回应] 先让他停下、放下重量、看手机，一两句，语气稳';
 
   /// 不需要开口、只更新上下文的信息，如重量记录成功。
   String context(String fact) => '[观察] $fact';

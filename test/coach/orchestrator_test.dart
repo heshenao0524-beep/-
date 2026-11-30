@@ -63,7 +63,7 @@ void main() {
 
   setUp(() {
     bridge = FakeBridge();
-    machine = TrainingStateMachine(initial: TrainingState.inSet);
+    machine = TrainingStateMachine(initial: TrainingState.guiding);
     o = Orchestrator(bridge: bridge, machine: machine, clock: () => now)
       ..startSet(targetReps: 12, weightKg: 20);
   });
@@ -142,8 +142,8 @@ void main() {
       expect(bridge.sent.last.maxTokens, 16);
     });
 
-    test('peaks outside inSet are ignored', () {
-      final m = TrainingStateMachine(initial: TrainingState.review);
+    test('peaks outside guiding are ignored', () {
+      final m = TrainingStateMachine(initial: TrainingState.resting);
       final o2 = Orchestrator(bridge: bridge, machine: m, clock: () => now);
       o2.onPerception(peak(1));
       expect(bridge.sent, isEmpty);
@@ -168,7 +168,7 @@ void main() {
     });
 
     for (final s in TrainingState.values.where(
-      (s) => s != TrainingState.inSet,
+      (s) => s != TrainingState.guiding,
     )) {
       test('errors are dropped and counted in $s', () {
         final m = TrainingStateMachine(initial: s);
@@ -179,41 +179,38 @@ void main() {
         expect(bridge.sent, isEmpty);
       });
     }
-
-    test('disputed error needs high confidence', () {
-      o.stats.dispute('塌腕');
-      o.onPerception(
-        const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, confidence: 0.6),
-      );
-      expect(o.droppedFormErrors, 1);
-      o.onPerception(
-        const FormErrorEvent(0, errorType: '塌腕', repIndex: 2, confidence: 0.95),
-      );
-      expect(o.stats.errors['塌腕']!.reps, [2]);
-    });
   });
 
   group('set end', () {
-    test('endSet moves to setEnd and asks for a wrap-up line', () {
+    test('endSet asks for a wrap-up line without moving the state', () {
       o.onPerception(peak(12));
       bridge.sent.clear();
       o.endSet();
-      expect(machine.state, TrainingState.setEnd);
+      // 状态迁移（guiding → resting）由页面在收尾播完后执行，编排器不动状态机。
+      expect(machine.state, TrainingState.guiding);
       final s = bridge.sent.single;
       expect(s.respond, isTrue);
       expect(s.priority, ObservationPriority.high);
       expect(s.text, contains('完成12次'));
-      expect(s.text, contains('接下来：进复盘页'));
+      expect(s.text, contains('接下来：进入组间休息'));
       expect(s.text, contains('目标12次'));
       expect(s.text, isNot(contains('让他去看手机')));
     });
 
-    test('endSet is ignored outside inSet', () {
-      final m = TrainingStateMachine(initial: TrainingState.review);
+    test('a clean set is told to rest in place', () {
+      o.onPerception(peak(12));
+      bridge.sent.clear();
+      o.endSet(clean: true);
+      expect(bridge.sent.single.text, contains('接下来：留在训练画面休息'));
+      expect(bridge.sent.single.text, contains('剩10秒时系统会再叫你'));
+    });
+
+    test('endSet is ignored outside guiding', () {
+      final m = TrainingStateMachine(initial: TrainingState.resting);
       final o2 = Orchestrator(bridge: bridge, machine: m, clock: () => now);
       o2.endSet();
       expect(bridge.sent, isEmpty);
-      expect(m.state, TrainingState.review);
+      expect(m.state, TrainingState.resting);
     });
   });
 
@@ -307,7 +304,7 @@ void main() {
     expect(text, isNot(contains('第3次')));
   });
 
-  test('continuing after a forced review keeps what the set already has', () {
+  test('continuing after a forced pause keeps what the set already has', () {
     o.onPerception(
       FormErrorEvent(0, errorType: '塌腕', repIndex: 2, side: 'right'),
     );
@@ -321,7 +318,7 @@ void main() {
         ),
       );
     }
-    // 复盘页点「继续训练」：从第 3 次接着做。
+    // 暂停页点「再试」：从第 3 次接着做。
     o.startSet(targetReps: 12, continuing: true);
     o.repCount = 3;
     o.onPerception(
@@ -340,31 +337,6 @@ void main() {
     );
     o.startSet(targetReps: 12);
     expect(o.stats.timedReps, isEmpty);
-  });
-
-  test('his corrected count wins, and the rest of the set follows from it', () {
-    for (var i = 1; i <= 8; i++) {
-      o.onPerception(
-        RepPhaseEvent(
-          0,
-          phase: RepPhase.peak,
-          repIndex: i,
-          concentricMs: 1000 + i * 10,
-        ),
-      );
-    }
-    o.onPerception(
-      FormErrorEvent(0, errorType: '塌腕', repIndex: 8, side: 'right'),
-    );
-    o.correctCount(7);
-    expect(o.repCount, 7);
-    expect(o.stats.timedReps.map((e) => e.$1).last, 7);
-    expect(o.stats.errors.containsKey('塌腕'), isFalse);
-    bridge.sent.clear();
-    o.endSet();
-    final text = bridge.sent.single.text;
-    expect(text, contains('完成7次'));
-    expect(text, isNot(contains('第8次')));
   });
 
   test('the coach never counts past the target', () {
@@ -431,15 +403,6 @@ void main() {
       expect(o.repCount, 2);
       o.onPerception(peak(3));
       expect(bridge.sent, hasLength(3));
-    });
-
-    test('after his correction the numbers go on from his count', () {
-      for (var i = 1; i <= 5; i++) {
-        o.onPerception(peak(i));
-      }
-      o.correctCount(3);
-      o.onPerception(peak(4));
-      expect(bridge.sent, hasLength(6));
     });
 
     test('the set end drops an announced rep the screen never confirmed', () {

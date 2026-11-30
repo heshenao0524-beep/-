@@ -15,6 +15,8 @@ import '../../coach/coach_link.dart';
 import '../../utils/lina_log.dart';
 import '../../coach/coach_runtime.dart';
 import '../../coach/rep_counter_offset.dart';
+import '../../coach/training_state.dart';
+import '../../coach/training_state_machine.dart';
 import '../../fitness/fitness_action.dart';
 import '../../fitness/fitness_worker.dart';
 import '../../fitness/pose_frame.dart';
@@ -24,6 +26,7 @@ import '../../fitness/wrist_frame_matcher.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
 import '../../models/exercise.dart';
+import '../../video/session_recorder.dart';
 import 'rule_tuning_dialog.dart';
 
 /// 本地姿态模型；规则中的像素量使用原生正立分析图像坐标。
@@ -45,7 +48,6 @@ const _wristModelPath = 'assets/models/wrist/seed123-75.tflite';
 /// 暂停时停止向识别器喂帧，已经数到的次数保留；恢复后，暂停瞬间正在做的那一次
 /// 动作作废（它是不完整的），从下一次开始数，次数在原来的基础上累加。
 class EmbeddedSetController {
-  void Function()? _go;
   void Function()? _pause;
   void Function()? _resume;
   void Function(String reason)? _stop;
@@ -68,23 +70,8 @@ class EmbeddedSetController {
   void pause() => _pause?.call();
   void resume() => _resume?.call();
 
-  /// 他说准备好了 / 点了开始：开始这一组。人还没选定时，选定后马上开始。
-  void go() => _go?.call();
-
-  /// 训练页挂上“开始”。
-  void attachGo(void Function() go) => _go = go;
-
-  /// 主动停止这一组（教练要求强制复盘等），原因会回报给流程页。
+  /// 主动停止这一组（用户结束本组等），原因会回报给流程页。
   void stop(String reason) => _stop?.call(reason);
-
-  bool Function(int count)? _setCount;
-
-  /// 训练页挂上“改次数”。
-  void attachSetCount(bool Function(int count) fn) => _setCount = fn;
-
-  /// 他说数错了：把这一组的次数改成 [count]（屏幕、记录、之后的计数都跟着变）。
-  /// 返回是否改成了；没在做组、或者已经在停止中，返回 false。
-  bool setCount(int count) => _setCount?.call(count) ?? false;
 }
 
 /// 流程页传给训练页的嵌入参数。
@@ -94,7 +81,6 @@ class EmbeddedSet {
     required this.onCount,
     required this.onSetStopped,
     required this.onStatus,
-    this.onSeen,
     this.onStarted,
     this.onAway,
     this.onAwayTooLong,
@@ -102,13 +88,18 @@ class EmbeddedSet {
     this.targetReps = 12,
     this.startFromRep = 0,
     this.controller,
+    this.recorder,
   });
 
-  /// 从第几次接着数。强制复盘后“继续训练”会从暂停的次数继续，而不是从 0。
+  /// 从第几次接着数。强制暂停后“再试”会从暂停的次数继续，而不是从 0。
   final int startFromRep;
 
   /// 流程页用它暂停、恢复识别。没有就不能暂停。
   final EmbeddedSetController? controller;
+
+  /// 流程页持有的训练录像器：这里只交出相机控制器和姿态帧，
+  /// 录不录、何时录由录像器按 consent 与流程状态决定。
+  final SessionRecorder? recorder;
 
   /// 流程页持有的教练运行时；训练页只往里喂帧，不创建不销毁。
   final CoachRuntime? Function() runtime;
@@ -122,19 +113,16 @@ class EmbeddedSet {
   /// 状态文字（“未检测到人”等），用于流程页的状态条。
   final void Function(String status, bool ok) onStatus;
 
-  /// 镜头里看到他了，等他说准备好。
-  final void Function()? onSeen;
-
-  /// 这一组真的开始数了（识别器已启动）。页面据此把“开始”按钮换成“暂停”。
+  /// 这一组真的开始数了（识别器已启动）。
   final void Function()? onStarted;
 
   /// 他离开画面（true）或回来了（false）。这一组不结束。
   final void Function(bool away)? onAway;
 
-  /// 离开太久（15 秒）：页面暂停这一组（不进复盘），等他回来继续。
+  /// 离开太久（15 秒）：页面强制暂停这一组，等他回来点“再试”继续。
   final void Function()? onAwayTooLong;
 
-  /// 选定训练者后自动开始，不需要点按钮。
+  /// 选定训练者后自动开始：倒计时结束进入 guiding 后，认出人就开数，不需要点按钮。
   final bool autoStart;
   final int targetReps;
 }
@@ -264,8 +252,6 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     final emb = widget.embedded;
     if (emb != null) {
       _counter = RepCounterOffset(startFrom: emb.startFromRep);
-      emb.controller?.attachGo(_go);
-      emb.controller?.attachSetCount(_correctCount);
       emb.controller?.attach(
         pause: _pauseRecognition,
         resume: _resumeRecognition,
@@ -287,7 +273,12 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      // 实时指导禁止渲染骨骼线/预测 overlay（工程文档 §3.2）。显式关闭，
+      // 平台视图 attach 时控制器会再同步一次，这里先设好保证任何时机都不画。
+      _controller.setShowOverlays(false);
       _controller.setNumItemsThreshold(5);
+      // 录像器接管相机控制器（consent 未开启时录像器不会碰录像接口）。
+      widget.embedded?.recorder?.attachCamera(_controller);
       unawaited(_loadAction());
     });
   }
@@ -454,15 +445,11 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
                   '画面里 ${frame.people.length} 个人）',
             );
             if (widget.embedded?.autoStart == true) {
-              // 看到人了：告诉流程页（教练说“看到你了，准备好跟我说”），
-              // 等他说准备好或点开始再开始。他已经说过了就直接开始。
-              widget.embedded?.onStatus('已识别到你 · 说“开始”或点开始', true);
-              widget.embedded?.onSeen?.call();
-              if (_goRequested) {
-                WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted) unawaited(_start());
-                });
-              }
+              // 倒计时已结束、进入 guiding：认出人就自动开始这一组，不再等“开始”按钮。
+              widget.embedded?.onStatus('已识别到你 · 开始这一组', true);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) unawaited(_start());
+              });
             }
           }
         }
@@ -470,6 +457,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     }
 
     _observeWristPose(frame);
+
+    // 录像轨迹：把本帧姿态交给录像器（未录制/未授权时内部空转）。
+    widget.embedded?.recorder?.onPoseFrame(frame, _selectedPerson);
 
     // ── UI 刷新 ────────────────────────────────────────────────────
     // 仅训练中需要逐帧刷新进度仪表；待开始/停止态仪表不显示，稳定后无需重绘，
@@ -608,23 +598,6 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
 
   static const awayPauseAfter = Duration(seconds: 15);
 
-  /// 他已经说了准备好 / 点了开始。
-  bool _goRequested = false;
-
-  void _go() {
-    // 已经在准备或做组时再说“开始”不用记着：这个标志只有 _start() 会清，
-    // 记下来的话这一组做完后重新认出人会自动再开一组。
-    if (_phase != _SetPhase.idle) return;
-    _goRequested = true;
-    if (_selectedPerson != null) {
-      unawaited(_start());
-    } else {
-      // 他说了开始，但镜头里还没认出人：告诉他原因，认出来就马上开始。
-      linaLog('counter', '他要开始，但镜头里还没认出人，等认出来就开始');
-      widget.embedded?.onStatus('还没看到你，站到镜头前就开始', false);
-    }
-  }
-
   int? _awaySinceMs;
   bool _awayPaused = false;
   int _rawDetections = 0;
@@ -675,9 +648,6 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         _action == null) {
       return;
     }
-    // “准备好了”只管这一次开始。不清掉的话，这一组结束后重新认出人会自动再开一组
-    // （目标次数到了以后，教练收尾的几秒里计数被重置）。
-    _goRequested = false;
     final selectedPerson = _selectedPerson!;
     setState(() {
       _phase = _SetPhase.preparing;
@@ -793,6 +763,8 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             link: _coachLink,
             prompt: ctx.prompt,
             facts: ctx.facts,
+            // 独立计数页没有流程页：直接以 guiding 起步，认出人就开数、报数。
+            machine: TrainingStateMachine(initial: TrainingState.guiding),
           );
         }();
         await _coachStarting;
@@ -823,7 +795,6 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     return CoachContextLoader(memory: memory, fallbackNickname: nickname).load(
       exerciseName: widget.exercise.name,
       exerciseCode: widget.exercise.code,
-      todayPlan: widget.exercise.name,
       // 目前页面只承载单个动作，按当天第一个动作处理。
       firstExerciseOfDay: true,
       targetReps: _defaultTargetReps,
@@ -845,17 +816,6 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     scheduleMicrotask(() {
       if (mounted && _running) unawaited(_stop('target_reached'));
     });
-  }
-
-  /// 他说数错了：次数改成 [n]，屏幕和回报给流程页的数都跟着变。
-  bool _correctCount(int n) {
-    // 停止中（_phase 已经不是 running）次数已经定了，不能再改。
-    if (!_running) return false;
-    _counter.correctTo(n);
-    final shown = _counter.shown;
-    _countVN.value = shown;
-    widget.embedded?.onCount(shown);
-    return true;
   }
 
   /// 暂停识别。只在做组中有效。
@@ -1204,6 +1164,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.embedded?.recorder?.detachCamera(_controller);
     _generation++;
     _phase = _SetPhase.idle;
     _disableWrist();

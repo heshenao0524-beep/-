@@ -77,6 +77,21 @@ class VideoCapture: NSObject, @unchecked Sendable {
   private var frameCaptureToken: UInt64 = 0
   private let imageContext = CIContext()
 
+  // ── 训练录像（仅视频）──
+  // 会话中只存在视频输入，从不添加音频输入、不请求麦克风权限（麦克风被语音 SDK 占用）。
+  // MovieFileOutput 在首次 startRecording 时懒加入会话，与 AVCaptureVideoDataOutput（识别）并存。
+  let movieFileOutput = AVCaptureMovieFileOutput()
+  // 以下录像状态只在 cameraQueue 上读写，与 frameCaptureCompletion 的线程约定一致。
+  private var recordingStartCompletion: ((Bool, String?) -> Void)?
+  private var recordingStopCompletion: ((String?) -> Void)?
+  private var recordingToken: UInt64 = 0
+  private var pendingAutoStopReason: String?
+  /// 录像被非 Dart 主动停止（切摄像头/暂停/出错）时回调 (path, reason)，主线程触发。
+  var onRecordingStopped: ((String?, String) -> Void)?
+
+  /// 是否正在录制训练视频。
+  var isRecordingVideo: Bool { movieFileOutput.isRecording }
+
   func setUp(
     sessionPreset: AVCaptureSession.Preset = .hd1280x720,
     position: AVCaptureDevice.Position,
@@ -229,6 +244,8 @@ class VideoCapture: NSObject, @unchecked Sendable {
   }
 
   func stop() {
+    // 停止会话会中断录像：先安全收尾（保留已录文件并通过 recordingStopped 事件回报）。
+    stopRecordingSafely(reason: "stopped")
     // Drain any pending `captureNextFrame` completion on the cameraQueue (the same queue that stores it in
     // captureNextFrame and fires it in captureOutput). Without this, stopping before the next sample buffer arrives
     // strands the completion forever, hanging the Dart `await` behind pause/capturePhoto.
@@ -243,6 +260,112 @@ class VideoCapture: NSObject, @unchecked Sendable {
         self.captureSession.stopRunning()
       }
     }
+  }
+
+  // MARK: - 训练录像（video-only）
+
+  /// 开始录制到本地文件（仅视频，无音轨）。completion: (success, errorCode)，主线程回调。
+  /// 错误码：camera_not_ready / already_recording / recording_not_supported / recording_failed / recording_timeout。
+  func startRecording(to url: URL, completion: @escaping (Bool, String?) -> Void) {
+    let completionBox = SendableBox(completion)
+    cameraQueue.async { [weak self] in
+      guard let self else {
+        DispatchQueue.main.async { completionBox.value(false, "camera_not_ready") }
+        return
+      }
+      func fail(_ code: String) {
+        DispatchQueue.main.async { completionBox.value(false, code) }
+      }
+      guard self.captureSession.isRunning else {
+        fail("camera_not_ready")
+        return
+      }
+      if self.movieFileOutput.isRecording {
+        fail("already_recording")
+        return
+      }
+
+      self.captureSession.beginConfiguration()
+      if !self.captureSession.outputs.contains(self.movieFileOutput) {
+        guard self.captureSession.canAddOutput(self.movieFileOutput) else {
+          // 当前会话配置无法并行容纳录像输出：明确报错，不动现有识别管线。
+          self.captureSession.commitConfiguration()
+          fail("recording_not_supported")
+          return
+        }
+        self.captureSession.addOutput(self.movieFileOutput)
+      }
+      // 方向/镜像与分析输出保持一致（前置摄像头镜像）。
+      if let connection = self.movieFileOutput.connection(with: .video) {
+        if let orientation = self.videoOutput.connection(with: .video)?.videoOrientation {
+          connection.videoOrientation = orientation
+        }
+        let currentInput = self.captureSession.inputs.first as? AVCaptureDeviceInput
+        self.configureVideoMirroring(connection, isMirrored: currentInput?.device.position == .front)
+      }
+      self.captureSession.commitConfiguration()
+
+      // 只录视频：会话内没有音频输入，MovieFileOutput 不会写入音轨。
+      self.recordingStartCompletion = completionBox.value
+      self.recordingToken &+= 1
+      let token = self.recordingToken
+      self.movieFileOutput.startRecording(to: url, recordingDelegate: self)
+      // 兜底：didStart/didFinish 均未在 5s 内到达（如会话被系统中断）时释放 Dart 侧的 await。
+      self.cameraQueue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+        guard let self, self.recordingToken == token,
+          let pending = self.recordingStartCompletion
+        else { return }
+        self.recordingStartCompletion = nil
+        let box = SendableBox(pending)
+        DispatchQueue.main.async { box.value(false, "recording_timeout") }
+      }
+    }
+  }
+
+  /// 停止录制；completion 返回实际落盘文件路径（未在录制或收尾出错时为 nil）。主线程回调。
+  func stopRecording(completion: @escaping (String?) -> Void) {
+    let completionBox = SendableBox(completion)
+    cameraQueue.async { [weak self] in
+      guard let self else {
+        DispatchQueue.main.async { completionBox.value(nil) }
+        return
+      }
+      guard self.movieFileOutput.isRecording else {
+        DispatchQueue.main.async { completionBox.value(nil) }
+        return
+      }
+      self.recordingStopCompletion = completionBox.value
+      self.recordingToken &+= 1
+      let token = self.recordingToken
+      self.movieFileOutput.stopRecording()
+      // 兜底：didFinish 未在 5s 内到达时释放 Dart 侧的 await，并按中断回报。
+      self.cameraQueue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
+        guard let self, self.recordingToken == token,
+          let pending = self.recordingStopCompletion
+        else { return }
+        self.recordingStopCompletion = nil
+        let box = SendableBox(pending)
+        DispatchQueue.main.async { box.value(nil) }
+        self.notifyRecordingStopped(path: nil, reason: "timeout")
+      }
+    }
+  }
+
+  /// 会话即将重配置/停止（切摄像头、pause、stop）时安全收尾录像：保留已录文件并回报原因。
+  /// 若 Dart 恰好正在等待 stopRecording，则路径照常交给该调用，不再重复发事件。
+  func stopRecordingSafely(reason: String) {
+    cameraQueue.async { [weak self] in
+      guard let self, self.movieFileOutput.isRecording else { return }
+      self.pendingAutoStopReason = reason
+      self.movieFileOutput.stopRecording()
+    }
+  }
+
+  /// 在主线程向上层回报录像已停止（非 Dart 主动停止的场景）。
+  private func notifyRecordingStopped(path: String?, reason: String) {
+    guard let callback = onRecordingStopped else { return }
+    let box = SendableBox(callback)
+    DispatchQueue.main.async { box.value(path, reason) }
   }
 
   func setZoomRatio(ratio: CGFloat) {
@@ -301,6 +424,9 @@ class VideoCapture: NSObject, @unchecked Sendable {
   }
 
   deinit {
+    if movieFileOutput.isRecording {
+      movieFileOutput.stopRecording()
+    }
     if captureSession.isRunning {
       captureSession.stopRunning()
     }
@@ -378,6 +504,54 @@ extension VideoCapture: ResultsListener, InferenceTimeListener {
     DispatchQueue.main.async {
       defer { self.predictor?.isUpdating = false }
       self.delegate?.onPredict(result: result)
+    }
+  }
+}
+
+// MARK: - AVCaptureFileOutputRecordingDelegate（训练录像收尾）
+
+extension VideoCapture: AVCaptureFileOutputRecordingDelegate {
+  func fileOutput(
+    _ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL,
+    from connections: [AVCaptureConnection]
+  ) {
+    cameraQueue.async { [weak self] in
+      guard let self, let pending = self.recordingStartCompletion else { return }
+      self.recordingStartCompletion = nil
+      let box = SendableBox(pending)
+      DispatchQueue.main.async { box.value(true, nil) }
+    }
+  }
+
+  func fileOutput(
+    _ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+    from connections: [AVCaptureConnection], error: Error?
+  ) {
+    cameraQueue.async { [weak self] in
+      guard let self else { return }
+      let success = (error == nil)
+      if let error {
+        NSLog("YOLO VideoCapture: recording finished with error: %@", error.localizedDescription)
+      }
+      // 启动即失败（didStart 从未到达）：把错误交还给 startRecording 的调用方。
+      if let startPending = self.recordingStartCompletion {
+        self.recordingStartCompletion = nil
+        let box = SendableBox(startPending)
+        DispatchQueue.main.async { box.value(false, "recording_failed") }
+      }
+      let path = success ? outputFileURL.path : nil
+      if let stopPending = self.recordingStopCompletion {
+        // Dart 主动 stopRecording：路径直接回给该调用。
+        self.recordingStopCompletion = nil
+        self.pendingAutoStopReason = nil
+        let box = SendableBox(stopPending)
+        DispatchQueue.main.async { box.value(path) }
+      } else {
+        // 安全停止（切摄像头/暂停/停止）或异常中断：通过事件回报上层。
+        let reason = self.pendingAutoStopReason ?? (success ? "interrupted" : "error")
+        self.pendingAutoStopReason = nil
+        self.notifyRecordingStopped(path: path, reason: reason)
+      }
     }
   }
 }

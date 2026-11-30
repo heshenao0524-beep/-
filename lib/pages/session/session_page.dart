@@ -23,10 +23,15 @@ import '../../memory/profile_loader.dart';
 import '../../memory/session_summary.dart';
 import '../../models/exercise.dart';
 import '../../utils/media_url.dart';
+import '../../video/session_recorder.dart';
+import '../../video/training_video_store.dart';
 import '../counter/exercise_counter_screen.dart';
+import 'camera_guide_page.dart';
+import 'countdown_page.dart';
 import 'demo_page.dart';
-import 'forced_review_page.dart';
+import 'forced_pause_page.dart';
 import 'live_overlay.dart';
+import 'ready_check_page.dart';
 import 'review_summary.dart';
 import 'rest_in_place.dart';
 import 'rest_review_page.dart';
@@ -40,13 +45,11 @@ class SetHooks {
   final EmbeddedSet embedded;
 }
 
-/// AI 实时训练流程页：把演示页、做组、动作暂停页、组间复盘页串起来，
-/// 并持有教练运行时（整个训练期间只建立一次连接）。
+/// AI 实时训练流程页：按 8 状态单轨渲染（演示 → 机位 → 准备好了吗 → 倒计时 →
+/// 实时指导 → 休息 / 强制暂停 → 结束），并持有教练运行时（整场只建一次连接）。
 ///
-/// 教练的语音边界由流程阶段决定：
-/// - 演示页：教练不说话、不收音（muted）。
-/// - 做组：正常。
-/// - 动作暂停页、组间复盘页：教练不主动开口，只听用户意图（intentOnly）。
+/// 状态的唯一来源是 [_machine]，页面与 [SessionFlow]、教练运行时共用同一个实例。
+/// 教练的收音和开口边界由状态机转移自动设定（见 CoachSession），页面不再手动切换。
 class SessionPage extends StatefulWidget {
   const SessionPage({
     super.key,
@@ -61,6 +64,7 @@ class SessionPage extends StatefulWidget {
     this.clock,
     this.memory,
     this.profileLoader,
+    this.videoRecorder,
     this.connectRetryDelays = const [
       Duration(seconds: 2),
       Duration(seconds: 4),
@@ -68,7 +72,6 @@ class SessionPage extends StatefulWidget {
   });
 
   /// 教练第一次连不上时自动再试的间隔（共 1 + 这么多次）。
-  /// 后端偶尔短暂失败，一次失败就整段没教练太可惜。
   final List<Duration> connectRetryDelays;
 
   /// 当天要做的动作（来自计划），已带组数、次数、休息和要领。
@@ -82,11 +85,10 @@ class SessionPage extends StatefulWidget {
   final Future<dynamic> Function(Map<String, dynamic>)? startWorker;
   final String? nickname;
 
-  /// 做组时的摄像头与识别页。默认是真实的训练页；测试传入替身，
-  /// 避免在没有摄像头插件的环境里创建原生视图。
+  /// 做组时的摄像头与识别页。默认是真实的训练页；测试传入替身。
   final Widget Function(BuildContext context, SetHooks hooks)? setBuilder;
 
-  /// 演示视频的画法。默认真实播放；测试可替换，用来检查拿到的地址。
+  /// 演示视频的画法。默认真实播放；测试可替换。
   final Widget Function(String url)? demoVideoBuilder;
 
   /// 记忆服务。默认取当前登录用户的；测试传入内存版。
@@ -98,11 +100,16 @@ class SessionPage extends StatefulWidget {
   /// 休息倒计时的时钟。默认真实时钟；测试传入固定时钟。
   final Duration Function()? clock;
 
+  /// 训练录像器。默认按 consent 闸门录真实视频；测试传入替身或关闭授权。
+  final SessionRecorder? videoRecorder;
+
   @override
   State<SessionPage> createState() => _SessionPageState();
 }
 
 class _SessionPageState extends State<SessionPage> {
+  /// 状态唯一来源：页面、流程、教练运行时共用。
+  late final TrainingStateMachine _machine;
   late final SessionFlow _flow;
   final ValueNotifier<CoachLink> _link = ValueNotifier(CoachLink.idle);
   CoachRuntime? _coach;
@@ -116,31 +123,57 @@ class _SessionPageState extends State<SessionPage> {
   final Map<String, List<int>> _setErrors = {};
   bool _forcedThisSet = false;
 
-  /// 强制复盘：等教练把“停下、放下重量、看手机”说完再停识别。
-  /// 教练 3 秒内没开口（不可用、被取消）就直接停；开口后最多等 8 秒。
-  final SpeechGate _reviewGate = SpeechGate(
+  /// 强制暂停的来源：用户主动暂停（文案区别于错误强制暂停）。
+  bool _forcedByUser = false;
+
+  /// 错误达阈值强制暂停：等教练把“停下、放下重量、看手机”说完再切页。
+  /// 教练 3 秒内没开口就直接切；开口后最多等 8 秒。
+  final SpeechGate _pauseGate = SpeechGate(
     noSpeechTimeout: Duration(seconds: 3),
     maxSpeech: Duration(seconds: 8),
   );
-  bool _pendingReview = false;
+  bool _pendingForcePause = false;
 
   /// 暂停、恢复识别的遥控。每次进入做组都换新的，避免连着旧的训练页。
   EmbeddedSetController _setController = EmbeddedSetController();
 
-  /// 续做时的起始次数（强制复盘后“继续训练”）。新的一组为 0。
+  /// 续做时的起始次数（强制暂停后“再试”）。新的一组为 0。
   int _resumeFrom = 0;
 
   // 每次进入做组都换一个 key，强制重建训练页，保证识别状态是干净的。
   int _setEpoch = 0;
 
+  /// 倒数 3、2、1：倒计时页的大数字。null 表示没在倒数。
+  int? _countdown;
+  Timer? _countdownTimer;
+
+  /// 已经在哪个动作问过“准备好了吗”，每个动作只问一次。
+  int _readyAskedFor = -1;
+
   StreamSubscription<dynamic>? _coachSub;
+
+  // ── 训练录像：guiding 录制，离开收尾，completed 后上传 ──
+  late final SessionRecorder _recorder;
+  late final TrainingVideoUploader _uploader;
+
+  /// 本次训练的录像目录名（文件按 session/动作/组组织）。
+  final String _videoSessionId =
+      's${DateTime.now().millisecondsSinceEpoch}';
+
+  /// 上一次流程状态：进出 guiding 的边沿触发录像开始/收尾。
+  TrainingState? _lastFlowState;
 
   @override
   void initState() {
     super.initState();
     assert(widget.exercises.length == widget.exerciseModels.length);
-    _flow = SessionFlow(exercises: widget.exercises, clock: widget.clock)
+    _machine = TrainingStateMachine();
+    _flow = SessionFlow(machine: _machine, exercises: widget.exercises, clock: widget.clock)
       ..addListener(_onFlow);
+    _recorder = widget.videoRecorder ??
+        SessionRecorder(store: TrainingVideoStore());
+    _uploader = TrainingVideoUploader(store: _recorder.store);
+    _link.addListener(_onLinkChanged);
     // 训练开始：对话页和电话此时不能改今天的计划。
     TrainingActivity.inProgress.value = true;
   }
@@ -167,14 +200,15 @@ class _SessionPageState extends State<SessionPage> {
     }
     _flow.removeListener(_onFlow);
     _flow.dispose();
-    _reviewGate.cancel();
+    _pauseGate.cancel();
     _retryTimer?.cancel();
     _countdownTimer?.cancel();
     if (!(_retryDone?.isCompleted ?? true)) _retryDone!.complete();
     _wrapTimer?.cancel();
     _wrapSub?.cancel();
     _coachSub?.cancel();
-    _coach?.stopTimers();
+    unawaited(_recorder.dispose());
+    _link.removeListener(_onLinkChanged);
     unawaited(_coach?.dispose() ?? Future<void>.value());
     _link.dispose();
     super.dispose();
@@ -183,21 +217,53 @@ class _SessionPageState extends State<SessionPage> {
   Exercise get _model => widget.exerciseModels[_flow.exerciseIndex];
 
   void _onFlow() {
-    if (_flow.stage == SessionStage.done) {
-      unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
+    final s = _flow.state;
+    final prev = _lastFlowState;
+    _lastFlowState = s;
+    // 进入 guiding：登记本组录像目标（consent 未开启时录像器内部直接忽略）。
+    if (s == TrainingState.guiding && prev != TrainingState.guiding) {
+      _recorder.arm(
+        sessionId: _videoSessionId,
+        exerciseCode: _model.code,
+        exerciseName: _flow.exercise.name,
+        setIndex: _flow.setIndex,
+        attempt: _setEpoch,
+        errors: () => _setErrors,
+      );
     }
-    _applyVoiceBoundary();
+    // 离开 guiding（休息 / 暂停 / 结束）：停录并收尾，错误记录随片段登记。
+    if (prev == TrainingState.guiding && s != TrainingState.guiding) {
+      unawaited(_recorder.stop());
+    }
+    if (s == TrainingState.completed) {
+      TrainingActivity.inProgress.value = false;
+      unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
+      // 上传本次录像（内部再次确认 consent）；失败不阻塞报告，本地保留待下次。
+      unawaited(_uploader.uploadPending());
+      _startFarewell();
+    }
+    if (s == TrainingState.prepareDemo) {
+      _readyAskedFor = -1; // 换动作：重新问一次准备好了吗。
+    }
+    if (s == TrainingState.prepareReadyCheck) {
+      unawaited(_maybeAskReady());
+    }
     _maybeRemindRestEnding();
     if (mounted) setState(() {});
   }
 
-  /// 休息还剩 10 秒：教练提醒一句准备下一组。每次休息一次；
-  /// 用户加了休息时间、剩余又超过 10 秒，就重新等。休息本身不足 10 秒不提醒。
+  void _onLinkChanged() {
+    if (mounted) setState(() {});
+    // 教练可能在机位确认之后才连上：连上就补问“准备好了吗”。
+    if (_link.value == CoachLink.ready) unawaited(_maybeAskReady());
+  }
+
+  /// 休息还剩 10 秒：教练提醒一句准备下一组（休息里唯一一次主动开口）。
   static const restReminderAt = Duration(seconds: 10);
   bool _restReminded = false;
 
   void _maybeRemindRestEnding() {
-    if (_flow.stage != SessionStage.rest) {
+    if (_flow.state != TrainingState.resting) {
       _restReminded = false;
       return;
     }
@@ -215,54 +281,13 @@ class _SessionPageState extends State<SessionPage> {
     _coach?.session.restEnding(secondsLeft: left.inSeconds, next: next);
   }
 
-  /// 流程阶段决定教练的收音和说话边界。
-  /// 状态机转移；被拒绝时记日志，方便查两个状态机对不上的情况。
-  void _go(TrainingStateMachine m, TrainingState to) {
-    final from = m.state;
-    if (from == to) return;
-    if (!m.tryGo(to)) {
-      linaLog('session', '状态机拒绝转移：$from -> $to（流程阶段 ${_flow.stage.name}）');
-    }
-  }
-
-  void _applyVoiceBoundary() {
-    final c = _coach;
-    if (c == null) return;
-    final m = c.machine;
-    switch (_flow.stage) {
-      case SessionStage.demo:
-        // 演示页静音：状态回到 noSession，监听模式 muted。
-        _go(m, TrainingState.noSession);
-      case SessionStage.inSet:
-        // 由训练页启动一组。上一组结束后状态机停在 review，进入下一组要回到 ready，
-        // 否则“看到你了”“开始”的回复都被当成休息中而不开口（第二组教练不说话）。
-        if (m.state == TrainingState.review) _go(m, TrainingState.ready);
-      case SessionStage.forcedReview:
-      case SessionStage.rest:
-        // 复盘类页面：不主动开口，只听意图。
-        // 状态机要求 setEnd 之后才能进 review；教练还没收尾时先补上这一步。
-        if (m.state == TrainingState.inSet) _go(m, TrainingState.setEnd);
-        if (m.state == TrainingState.opening) _go(m, TrainingState.ready);
-        if (m.state == TrainingState.ready) {
-          _go(m, TrainingState.countdown);
-          _go(m, TrainingState.inSet);
-          _go(m, TrainingState.setEnd);
-        }
-        c.session.enterReview();
-      case SessionStage.done:
-        TrainingActivity.inProgress.value = false;
-        _go(m, TrainingState.closing);
-        _startFarewell();
-    }
-  }
-
   // ── 道别：整个训练结束时教练说一句再走 ─────────────────
 
   Future<void>? _farewell;
   bool _farewellPending = false;
   bool _finishedEarlyByRequest = false;
 
-  /// 只发一次。教练不可用或静音时什么也不做（行为和以前一样）。
+  /// 只发一次。教练不可用或静音时什么也不做。
   void _startFarewell() {
     if (_farewell != null) return;
     final c = _coach;
@@ -300,23 +325,15 @@ class _SessionPageState extends State<SessionPage> {
     });
   }
 
-  /// 训练页报告一组停止。reason 是训练页的原因，如 user_stop、target_lost。
-  /// 做不到这么多次的，不算一组：不复盘、不休息，回到这一组开始前重新来。
-  /// 真机：开始没几秒就结束，三组全进了复盘，一次都没做成。
+  /// 训练页报告一组停止。做不到这么多次的（非用户主动），不算一组：重新倒数再来。
   static const minRepsForSet = 2;
 
   void _onSetStopped(String reason, int reps) {
-    if (!mounted || _flow.stage != SessionStage.inSet) return;
+    if (!mounted || _flow.state != TrainingState.guiding) return;
     linaLog('session', '这一组停了：原因 $reason，$reps 次');
-    // 做够了次数、或他自己说做不动了 / 点了结束，都按他的意思算一组；
-    // 其他原因（出错、相机、刚开始就断）且没做几次的，当作没开始。
-    // review：教练判断要复盘（start_review）。不能因为次数少就把它吞掉。
-    // 识别进程卡死：这一组的次数不可信，不能当成正常一组记下，也不让教练夸。
-    // 一律作废，留在这一组重新开始，并明确告诉用户。
+    // 识别进程卡死：这一组的次数不可信，作废重来，明确告诉用户。
     if (reason == 'worker_timeout') {
       linaLog('session', '识别进程无响应，这一组作废（已数 $reps 次），重新来');
-      _pendingReview = false;
-      _reviewGate.cancel();
       _restartThisSet(reps);
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
         const SnackBar(
@@ -326,24 +343,16 @@ class _SessionPageState extends State<SessionPage> {
       );
       return;
     }
-    final byUser =
-        reason == 'user_stop' || reason == 'coach_end' || reason == 'review';
+    final byUser = reason == 'user_stop';
     if (reps < minRepsForSet && !byUser) {
       linaLog('session', '这一组只做了 $reps 次就停了（$reason），不算，重新来');
       _restartThisSet(reps);
       return;
     }
-    if (_pendingReview) {
-      _pendingReview = false;
-      _reviewGate.cancel();
-      _flow.forceReview(atRep: reps);
-      return;
-    }
     _finishSet(reps, stoppedEarly: reason != 'target_reached');
   }
 
-  /// 一组结束：先让教练说完收尾话再进复盘页（方案：播完再跳页）。
-  /// 教练不可用、没开口或太久没说完时，超时也要进，不能让用户卡在这一页。
+  /// 一组结束：先让教练说完收尾话再进休息页。教练不可用或太久没说完时超时也要进。
   void _finishSet(int reps, {required bool stoppedEarly}) {
     if (_finishing) return;
     final c = _coach;
@@ -352,11 +361,12 @@ class _SessionPageState extends State<SessionPage> {
       return;
     }
     _finishing = true;
-    // 做得好的话收尾话是夸一句让他放松，不是“去看复盘”。
+    // 用户已主动停下收组：待触发的强制暂停不再需要，先解除，
+    // 免得收尾话的音频结束被暂停闸门当成“教练说完停下”而误切到暂停页。
+    _pendingForcePause = false;
+    _pauseGate.cancel();
     c.onSetStopped(
       reps: reps,
-      // 整个训练的最后一组一律进复盘页（SessionFlow 里也是这样定的），
-      // 不能告诉教练“留在训练画面”。
       clean:
           isCleanSet(_buildResult(reps, stoppedEarly: stoppedEarly)) &&
           !_flow.isLastOfAll,
@@ -372,7 +382,6 @@ class _SessionPageState extends State<SessionPage> {
     _wrapSub = c.bridge.events.listen((e) {
       if (e is CoachAudioEnd) go();
     });
-    // 兜底：收尾话最多等这么久。
     _wrapTimer = Timer(_wrapUpTimeout, go);
   }
 
@@ -390,7 +399,7 @@ class _SessionPageState extends State<SessionPage> {
       weightKg: _coach?.session.orchestrator.weightKg,
       errors: {for (final e in _setErrors.entries) e.key: List.of(e.value)},
       stoppedEarly: stoppedEarly && reps < model.reps,
-      forcedReview: _forcedThisSet,
+      forcedPause: _forcedThisSet,
     );
   }
 
@@ -399,8 +408,7 @@ class _SessionPageState extends State<SessionPage> {
     final result = _buildResult(reps, stoppedEarly: stoppedEarly);
     _doneSets.add((exerciseIndex: _flow.exerciseIndex, result: result));
     unawaited(_recordHistory(model, result));
-    // 做得很好：不跳复盘页，留在训练画面休息；问题多才进复盘页。
-    final praise = _bubble; // 收尾夸的那句，休息画面上还要显示
+    final praise = _bubble; // 收尾夸的那句，休息画面上还要显示。
     _flow.finishSet(result, restInPlace: isCleanSet(result));
     _resetSetState();
     if (_flow.restInPlace) _bubble = praise;
@@ -427,7 +435,6 @@ class _SessionPageState extends State<SessionPage> {
           mainError: s.mainError,
           errorCount: r.repsWithErrors,
           stoppedEarly: r.stoppedEarly,
-          // 全部问题都记，成长档案靠它看出哪个改好了。
           errors: {for (final e in r.errors.entries) e.key: e.value.length},
           disputed: [
             for (final e in r.errors.keys)
@@ -439,9 +446,6 @@ class _SessionPageState extends State<SessionPage> {
   }
 
   /// 训练结束：写一句话摘要，并标记首次引导已完成。只写一次。
-  ///
-  /// [finishedAll] 必须在调用时同步算好传入：中途退出时流程对象马上会被销毁，
-  /// 不能在异步里再去读它。
   Future<void> _saveSessionSummary({required bool finishedAll}) async {
     if (_summarySaved) return;
     _summarySaved = true;
@@ -463,19 +467,17 @@ class _SessionPageState extends State<SessionPage> {
       _doneSets.length >= widget.exercises.fold<int>(0, (a, e) => a + e.sets);
 
   void _resetSetState() {
-    _seenAnnounced = false;
-    _setStarted = false;
     _countdownTimer?.cancel();
     _countdownTimer = null;
     _countdown = null;
-    _reviewGate.cancel();
-    _pendingReview = false;
-    _paused = false;
+    _pauseGate.cancel();
+    _pendingForcePause = false;
     _setController = EmbeddedSetController();
     _resumeFrom = 0;
     _reps = 0;
     _setErrors.clear();
     _forcedThisSet = false;
+    _forcedByUser = false;
     _bubble = const CoachBubble();
   }
 
@@ -483,28 +485,37 @@ class _SessionPageState extends State<SessionPage> {
   Widget build(BuildContext context) {
     // 没练完时，系统返回键/手势和关闭按钮走同一个退出确认；练完直接放行。
     return PopScope(
-      canPop: _flow.stage == SessionStage.done && !_farewellPending,
+      canPop: _flow.state == TrainingState.completed && !_farewellPending,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _confirmExit();
       },
-      child: _stageView(),
+      child: _stateView(),
     );
   }
 
-  Widget _stageView() {
-    switch (_flow.stage) {
-      case SessionStage.demo:
+  /// 按状态机当前状态渲染对应页面（8 状态单轨）。
+  Widget _stateView() {
+    switch (_flow.state) {
+      case TrainingState.prepareDemo:
         return _demo();
-      case SessionStage.inSet:
-        return _inSet();
-      case SessionStage.forcedReview:
-        return _forced();
-      case SessionStage.rest:
+      case TrainingState.prepareCameraGuide:
+        return _cameraGuide();
+      case TrainingState.prepareReadyCheck:
+        return _readyCheck();
+      case TrainingState.prepareCountdown:
+        return _countdownView();
+      case TrainingState.guiding:
+        return _guiding();
+      case TrainingState.resting:
         return _flow.restInPlace ? _restInPlace() : _rest();
-      case SessionStage.done:
+      case TrainingState.forcedPause:
+        return _forcedPause();
+      case TrainingState.completed:
         return _done();
     }
   }
+
+  // ── prepareDemo ───────────────────────────────────────
 
   Widget _demo() {
     final ex = _flow.exercise;
@@ -513,7 +524,6 @@ class _SessionPageState extends State<SessionPage> {
       exerciseIndex: _flow.exerciseIndex,
       exerciseCount: widget.exercises.length,
       coachName: widget.coachName,
-      // 后端给的是相对路径（profile/upload/...），要拼上域名才能播。
       videoUrl: resolveMediaUrl(_model.videoUrl),
       videoBuilder: widget.demoVideoBuilder,
       onReady: _onDemoReady,
@@ -521,142 +531,49 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  /// 演示页点“看完了，摆放手机”。第一次时建立教练会话并开场；
-  /// 之后换动作只说“这组是××”。教练起不来时训练照常，只是没有语音。
+  /// 演示页点“看完了，摆放手机”→ 机位引导。第一次建立教练会话，之后换动作只切换配置。
   Future<void> _onDemoReady() async {
-    _flow.startFromDemo();
+    _flow.demoFinished();
     await _ensureCoach();
   }
 
-  Future<void>? _ensuring;
+  // ── prepareCameraGuide ────────────────────────────────
 
-  /// 同一时刻只跑一次：重新连接按钮和演示页“看完了”同时触发时共用同一个 Future，
-  /// 不会建出两个教练运行时。
-  Future<void> _ensureCoach() =>
-      _ensuring ??= _ensureCoachImpl().whenComplete(() => _ensuring = null);
+  Widget _cameraGuide() => CameraGuidePage(
+    exerciseName: _flow.exercise.name,
+    onConfirm: _onCameraReady,
+    onSkip: _onCameraReady,
+    onClose: _confirmExit,
+  );
 
-  Future<void> _ensureCoachImpl() async {
-    final existing = _coach;
-    if (existing != null) {
-      // 同一个教练连着带下一个动作：先换成这个动作的识别配置。
-      final action = await _actionFor(_model);
-      if (!mounted) return;
-      if (action != null && existing.switchAction(action)) {
-        // 上一个动作不支持教练时亮过警告，这个动作换成功了就恢复在线。
-        if (_exerciseUnsupported) {
-          _exerciseUnsupported = false;
-          _link.value = CoachLink.ready;
-          if (mounted) setState(() {});
-        }
-        _announceExercise();
-        return;
-      }
-      linaLog('session', '动作 ${_model.code} 认不出动作节奏，这个动作没有教练');
-      // 没有开场也没有换提示词，Lina 对这个动作保持安静；
-      // 把状态亮出来，并且不让“重新连接”假装能修好它。
-      _exerciseUnsupported = true;
-      // 适配器还是上一个动作的，用它数这个动作会用错相位名：先暂停感知。
-      existing.suspendPerception();
-      _link.value = CoachLink.unavailable;
-      if (mounted) setState(() {});
-      return;
-    }
-    // 上一个动作没连上教练，不代表这个也不行：每个动作都再试一次。
-    // 之前一次不可用就整段放弃，连续做多个动作时后面的动作都没有教练。
-    final model = _model;
-    final actionId = await _actionFor(model);
-    if (actionId == null || !mounted) {
-      linaLog('session', '不启用教练：动作 ${model.code} 找不到识别配置');
-      _link.value = CoachLink.unavailable;
-      _exerciseUnsupported = true;
-      if (mounted) setState(() {});
-      return;
-    }
-    _exerciseUnsupported = false;
-    final ctx = await _buildContext();
-    if (!mounted) return;
-    CoachRuntime? runtime;
-    for (var attempt = 0; ; attempt++) {
-      runtime = await widget.startCoach(
-        action: actionId,
-        link: _link,
-        prompt: ctx.prompt,
-        facts: ctx.facts,
-      );
-      if (!mounted) {
-        await runtime?.dispose();
-        return;
-      }
-      if (runtime != null || attempt >= widget.connectRetryDelays.length) break;
-      linaLog('session', '教练没连上，${attempt + 1} 次失败，稍后自动再试');
-      await _retryWait(widget.connectRetryDelays[attempt]);
-      if (!mounted) return;
-    }
-    _coach = runtime;
-    runtime?.session.orchestrator.growth = ctx.exerciseGrowth;
-    _attachCoach(runtime);
-    setState(() {});
+  /// 机位确认或跳过 → 准备好了吗。教练在这一页之后问“准备好了吗”。
+  void _onCameraReady() {
+    _flow.cameraConfirmed();
   }
 
-  /// 教练运行时需要的动作配置（相位标签）。取不到就不启用教练。
-  Future<Map<String, dynamic>?> _actionFor(Exercise model) async {
-    try {
-      final id = await FitnessAction.idForExerciseCode(model.code);
-      if (id == null) {
-        linaLog('session', '动作编码 ${model.code} 没有对应的识别动作');
-        return null;
-      }
-      return (await FitnessAction.load(id)).action;
-    } catch (e) {
-      linaLog('session', '读取动作配置失败 ${model.code}：$e');
-      return null;
-    }
-  }
+  // ── prepareReadyCheck ─────────────────────────────────
 
-  MemoryService? _memorySvc;
+  Widget _readyCheck() => ReadyCheckPage(
+    exercise: _flow.exercise,
+    setIndex: _flow.setIndex,
+    coachName: widget.coachName,
+    coachBubble: _bubble,
+    onConfirm: _confirmReady,
+    onClose: _confirmExit,
+  );
 
-  /// 没有登录会话时用 id 为空的服务：读到空、写入被忽略，不会抛异常。
-  MemoryService get _mem => _memorySvc ??= MemoryProvider.forUser('');
-
-  CoachContextLoader? _ctxLoader;
-
-  /// 读档案和记忆，合成提示词输入和开场事实。任何一步失败都退回空，训练照常。
-  /// 读取逻辑和识别页单独使用时共用 [CoachContextLoader]，Lina 在哪个入口都认识他。
-  Future<CoachContext> _buildContext() {
-    final loader = _ctxLoader ??= CoachContextLoader(
-      memory: _mem,
-      profileLoader: widget.profileLoader,
-      fallbackNickname: widget.nickname,
-    );
-    final ex = _flow.exercise;
-    return loader.load(
-      exerciseName: ex.name,
-      exerciseCode: ex.code,
-      todayPlan: widget.exercises.map((e) => e.name).join('、'),
-      firstExerciseOfDay: _flow.exerciseIndex == 0,
-      targetReps: ex.reps,
-      totalSets: ex.sets,
-    );
-  }
-
-  /// 用最新的档案和记忆重建重连提示词输入。失败就保留旧的。
-  Future<void> _refreshCoachPrompt() async {
-    try {
-      final ctx = await _buildContext();
-      if (!mounted) return;
-      _coach?.prompt = ctx.prompt;
-    } catch (_) {}
-  }
-
-  /// 换到后面的动作：让教练只说“这组是××”。
-  Future<void> _announceExercise() async {
+  /// 教练连上且停在准备好了吗时，问一次“准备好了吗”。每个动作只问一次。
+  Future<void> _maybeAskReady() async {
     final c = _coach;
-    if (c == null) return;
+    if (c == null || _link.value != CoachLink.ready) return;
+    if (_flow.state != TrainingState.prepareReadyCheck) return;
+    if (_readyAskedFor == _flow.exerciseIndex) return;
+    _readyAskedFor = _flow.exerciseIndex;
     final ctx = await _buildContext();
-    if (!mounted) return;
+    if (!mounted || _flow.state != TrainingState.prepareReadyCheck) return;
     c.session.orchestrator.growth = ctx.exerciseGrowth;
-    c.prompt = ctx.prompt; // 换了动作，重连提示词跟着换
-    c.session.begin(
+    c.prompt = ctx.prompt;
+    c.session.askReady(
       exerciseName: ctx.facts.exerciseName,
       firstExerciseOfDay: ctx.facts.firstExerciseOfDay,
       targetReps: ctx.facts.targetReps,
@@ -670,135 +587,51 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  /// 把教练的回调接到流程：工具、转写、动作错误。
-  void _attachCoach(CoachRuntime? c) {
-    if (c == null) return;
-    final session = c.session;
-    // 开口之前就按了静音的，连上以后也要生效。
-    c.setCoachMuted(_coachMuted);
-    // 训练页真正开始一组时（他说准备好 / 点开始之后），按钮变回暂停。
-    c.machine.addListener((from, to) {
-      if (to == TrainingState.inSet && !_setStarted && mounted) {
-        setState(() => _setStarted = true);
-      }
-    });
-    session.onStartSetRequested = () {
-      // 他说“准备好了 / 开始 / 继续”：
-      // 复盘页 → 下一组；暂停页 → 接着做；训练页还没开始 → 开始这一组。
-      if (_flow.stage == SessionStage.rest) {
-        _goNext();
-      } else if (_flow.stage == SessionStage.forcedReview) {
-        _continueAfterForced();
-      } else if (_flow.stage == SessionStage.inSet) {
-        if (_paused) {
-          _togglePause();
-        } else {
-          _startNow();
-        }
-      }
-    };
-    // 教练判断要强制复盘：本次动作结束后停下识别，进动作暂停页。
-    // 不立刻跳页，让教练先把“停下、放下重量、看手机”说完。
-    session.onReviewRequested = () {
-      _pendingReview = true;
-      _forcedThisSet = true;
-      _reviewGate.arm(() {
-        if (mounted && _pendingReview && _flow.stage == SessionStage.inSet) {
-          // 教练说完了：停止识别，由训练页回报停止原因 review。
-          _setController.stop('review');
-        }
-      });
-    };
-    session.onMemoryRequested = (kind, text) async {
-      // 没有登录用户时服务不会保存任何内容，如实告诉教练没存上。
-      if (_mem.userId.isEmpty) return false;
-      try {
-        if (kind == 'preference') {
-          await _mem.addPreference(text, source: MemorySource.training);
-        } else {
-          await _mem.addBodyStatus(text, source: MemorySource.training);
-        }
-        // 新存的记忆要进重连提示词。
-        unawaited(_refreshCoachPrompt());
-        return true;
-      } catch (_) {
-        return false;
-      }
-    };
-    session.onExerciseHistoryRequested = _mem.exerciseHistory;
-    session.onRestExtended = _flow.setRestSeconds;
-    session.onRestExtraRequested = _flow.extendRestBy;
-    // 训练页的识别被系统停了（比如切到后台）：状态机看不到，问页面。
-    session.isRecognitionPaused = () => _setController.isPaused;
-    // 他说数错了，以他说的为准：屏幕、记录、教练的报数三处一起改。
-    // 先改屏幕：训练页已经在停止中就改不了，教练这边也不能动。
-    session.onRepCountCorrected = (n) {
-      if (!mounted || !_setController.setCount(n)) return false;
-      c.correctRepCount(n);
-      _trimSetErrors(n);
-      return true;
-    };
-    // 教练要结束这一组：让训练页停下，之后走“一组结束”，页面决定去哪、教练收尾。
-    session.onEndSetRequested = () {
-      if (mounted) _setController.stop('coach_end');
-    };
-    // 暂停和继续要真的停掉 / 恢复识别，不然语音说了暂停计数还在涨。
-    // 只在做组中有效；休息页、复盘页没有可暂停的识别，不假装做了。
-    session.onPauseRequested = () {
-      if (!mounted || _flow.stage != SessionStage.inSet || !_setStarted) {
-        return false;
-      }
-      if (!_paused) _togglePause();
-      return true;
-    };
-    session.onResumeRequested = () {
-      if (!mounted || _flow.stage != SessionStage.inSet) return false;
-      if (_paused) {
-        _togglePause();
-      } else {
-        // 被系统停了识别（页面没有按过暂停）：直接恢复。
-        _setController.resume();
-        c.session.resume();
-      }
-      return true;
-    };
-    session.onFinishRequested = (early) {
-      if (!mounted) return;
-      if (_flow.stage == SessionStage.inSet) {
-        // 做到一半的这一组也算：记进成绩和历史，再停掉摄像头、结束。
-        _setController.stop('finish');
-        if (_reps >= minRepsForSet) _commitSet(_reps, stoppedEarly: true);
-      }
-      _finishedEarlyByRequest = true;
-      _flow.finishEarly();
-    };
-    session.onErrorRecorded = (type, rep) {
-      final reps = _setErrors.putIfAbsent(type, () => []);
-      if (!reps.contains(rep)) reps.add(rep);
-      if (mounted) setState(() {});
-    };
-    _coachSub = c.bridge.events.listen((e) {
-      if (e is CoachTranscript && mounted) {
-        setState(() => _bubble = CoachBubble(line: e.text));
-      } else if (e is CoachAudioStart) {
-        _reviewGate.onSpeechStart();
-      } else if (e is CoachAudioEnd) {
-        _reviewGate.onSpeechEnd();
-      }
-    });
+  /// 他确认准备好（按钮或 confirm_ready 工具）→ 3-2-1 倒计时。
+  void _confirmReady() {
+    if (_flow.state != TrainingState.prepareReadyCheck) return;
+    _flow.confirmReady();
+    _startCountdown();
   }
 
-  /// 他说数错了、实际只做了 [n] 次：第 n 次以后的错误不属于这一组。
-  void _trimSetErrors(int n) {
-    for (final reps in _setErrors.values) {
-      reps.removeWhere((r) => r > n);
+  // ── prepareCountdown ──────────────────────────────────
+
+  Widget _countdownView() => CountdownPage(
+    count: _countdown ?? 3,
+    exerciseName: _flow.exercise.name,
+    setIndex: _flow.setIndex,
+  );
+
+  /// 倒数 3、2、1：教练语音带倒数，页面显示大数字，到 0 进入实时指导。
+  /// [redo] 为 true 时（这一组没做成重来）教练说“重新来”，不再重复开场倒数话术。
+  void _startCountdown({bool redo = false, int reps = 0}) {
+    _countdownTimer?.cancel();
+    _setEpoch++;
+    _resumeFrom = 0;
+    setState(() => _countdown = 3);
+    if (redo) {
+      _coach?.session.redoSet(reps: reps);
+    } else {
+      _coach?.session.beginCountdown();
     }
-    _setErrors.removeWhere((_, reps) => reps.isEmpty);
-    if (mounted) setState(() {});
+    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
+      final left = (_countdown ?? 0) - 1;
+      if (left <= 0) {
+        t.cancel();
+        _countdownTimer = null;
+        if (mounted) setState(() => _countdown = null);
+        _flow.countdownFinished(); // → guiding，训练页认出人自动开始。
+      } else if (mounted) {
+        setState(() => _countdown = left);
+      }
+    });
   }
 
-  /// 做组：嵌入的训练页负责摄像头、识别、计数；覆盖层负责信息和按钮。
-  Widget _inSet() {
+  // ── guiding ───────────────────────────────────────────
+
+  /// 实时指导：嵌入的训练页负责摄像头、识别、计数；覆盖层负责信息和按钮。
+  /// 不渲染骨骼线（训练页初始化时 setShowOverlays(false)）。
+  Widget _guiding() {
     final ex = _flow.exercise;
     return Scaffold(
       backgroundColor: SessionColors.darkStage,
@@ -811,23 +644,6 @@ class _SessionPageState extends State<SessionPage> {
             ),
             child: _setView(ex),
           ),
-          if (_countdown != null)
-            Positioned.fill(
-              child: IgnorePointer(
-                child: Center(
-                  child: Text(
-                    '$_countdown',
-                    key: const ValueKey('countdown'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 140,
-                      fontWeight: FontWeight.w900,
-                      shadows: [Shadow(blurRadius: 24, color: Colors.black54)],
-                    ),
-                  ),
-                ),
-              ),
-            ),
           LiveOverlay(
             exerciseName: ex.name,
             reps: _reps,
@@ -837,16 +653,19 @@ class _SessionPageState extends State<SessionPage> {
             link: _link.value,
             exerciseUnsupported: _exerciseUnsupported,
             bubble: _bubble,
-            status: _liveStatus,
-            statusOk: _liveOk,
-            paused: _paused,
+            // 断网降级：屏幕短提示告知计数照常（§8），语音走本地短提示。
+            status: _coach?.voiceDegraded == true
+                ? _coach!.degradedHint
+                : _liveStatus,
+            statusOk: _coach?.voiceDegraded != true && _liveOk,
+            paused: _setController.isPaused,
             muted: _coachMuted,
-            consecutiveErrors: _consecutiveErrors(),
-            onPause: _togglePause,
+            consecutiveErrors: _coach?.session.consecutiveErrors ?? 0,
+            onPause: _onOverlayPause,
             onToggleMute: _toggleMute,
             onClose: _confirmExit,
             onEndSet: _endSetByUser,
-            onStart: _setStarted ? null : _startNow,
+            onStart: null,
             onReconnect: _exerciseUnsupported ? null : _reconnectCoach,
           ),
         ],
@@ -860,10 +679,10 @@ class _SessionPageState extends State<SessionPage> {
       targetReps: ex.reps,
       startFromRep: _resumeFrom,
       controller: _setController,
+      recorder: _recorder,
       onCount: _onCount,
       onSetStopped: _onSetStopped,
       onStatus: _onStatus,
-      onSeen: _onSeen,
       onStarted: _onCounterStarted,
       onAway: _onAway,
       onAwayTooLong: _onAwayTooLong,
@@ -882,145 +701,51 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  Timer? _retryTimer;
-  Completer<void>? _retryDone;
-
-  /// 等一会儿再试。页面销毁时取消，不留下没触发的定时器。
-  Future<void> _retryWait(Duration d) {
-    final done = _retryDone = Completer<void>();
-    _retryTimer = Timer(d, () {
-      if (!done.isCompleted) done.complete();
-    });
-    return done.future;
-  }
-
-  bool _reconnecting = false;
-
-  /// 当前动作教练认不出（没有识别配置或切换失败）：重连也修不好，
-  /// 只提示“Lina 不讲解这个动作”，下一个动作换成功后清掉。
-  bool _exerciseUnsupported = false;
-
-  /// 用户点“重新连接”：没有教练就重新建立；有教练但自动重连用完了，就再试一轮。
-  /// 重连后教练从当前进度接着说，不重新开场。
-  Future<void> _reconnectCoach() async {
-    if (_reconnecting || _exerciseUnsupported) return;
-    _reconnecting = true;
-    try {
-      final c = _coach;
-      if (c != null) {
-        linaLog('session', '用户点重新连接（教练还在，重连）');
-        await c.reconnectNow();
-      } else {
-        linaLog('session', '用户点重新连接（重新建立教练）');
-        _link.value = CoachLink.connecting;
-        await _ensureCoach();
-      }
-    } finally {
-      _reconnecting = false;
-    }
-  }
-
   void _onCounterStarted() {
-    // 教练观察里的组号：之前一直是第 1 组。
+    // 教练观察里的组号跟流程一致。
     _coach?.session.orchestrator.setIndex = _flow.setIndex;
-    if (!mounted || _setStarted) return;
-    setState(() => _setStarted = true);
   }
 
-  bool _seenAnnounced = false;
+  /// 他离开画面 / 回来了。这一组不结束，只告诉教练。
+  void _onAway(bool away) => _coach?.session.personAway(away);
 
-  /// 镜头里看到他了：教练说一句，等他准备好。每组只说一次。
-  void _onSeen() {
-    if (_seenAnnounced || _setStarted) return;
-    _seenAnnounced = true;
-    _coach?.session.personSeen();
-  }
-
-  /// 这一组真的开始数了（识别器已经在跑）。点按钮、教练调用开始都不改它，
-  /// 只有训练页确认开始才算：之前点一下就当成开始，识别器没认出人时按钮消失、什么都没发生。
-  bool _setStarted = false;
-
-  /// 倒数 3、2、1：屏幕中间的大数字。null 表示没在倒数。
-  int? _countdown;
-  Timer? _countdownTimer;
-
-  /// 他说准备好了，或点了开始：屏幕倒数 3、2、1，然后让训练页开始数。
-  void _startNow() {
-    if (_setStarted || _countdown != null) return;
-    linaLog('session', '他准备好了，倒数后开始这一组');
-    setState(() => _countdown = 3);
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
-      final left = (_countdown ?? 0) - 1;
-      if (left <= 0) {
-        t.cancel();
-        _countdownTimer = null;
-        if (mounted) setState(() => _countdown = null);
-        _setController.go();
-      } else if (mounted) {
-        setState(() => _countdown = left);
-      }
-    });
-  }
-
-  /// 他离开画面 / 回来了。这一组不结束，只告诉教练，让她像真人一样招呼他。
-  void _onAway(bool away) {
-    _coach?.session.personAway(away);
-  }
-
-  /// 离开超过 15 秒：暂停这一组（不是结束，不进复盘）。回来说“继续”接着做。
+  /// 离开超过 15 秒：强制暂停这一组，回来在暂停页点“再试”接着做。
   void _onAwayTooLong() {
-    if (!mounted || _paused) return;
+    if (!mounted || _flow.state != TrainingState.guiding) return;
     linaLog('session', '离开画面太久，暂停这一组');
-    _togglePause();
+    _forcedByUser = false;
+    _forcedThisSet = true;
+    _flow.forcePause(atRep: _reps);
   }
 
-  bool _paused = false;
-
-  /// 暂停：真正停掉识别（不再喂帧，次数冻结），同时让教练安静。
-  /// 恢复：从下一次动作重新对齐，暂停前没做完的那一次不算。
-  void _togglePause() {
-    final c = _coach;
-    setState(() => _paused = !_paused);
-    if (_paused) {
-      _setController.pause();
-      c?.session.pause();
-    } else {
+  /// 覆盖层暂停按钮：退后台导致识别就地暂停时点它是恢复；否则是用户主动暂停。
+  void _onOverlayPause() {
+    if (_setController.isPaused) {
       _setController.resume();
-      c?.session.resume();
+    } else {
+      _pauseByUser();
     }
+  }
+
+  /// 用户主动暂停（按钮或 pause 工具）：guiding → forcedPause，切到暂停页。
+  bool _pauseByUser() {
+    if (!mounted || _flow.state != TrainingState.guiding) return false;
+    _forcedByUser = true;
+    _forcedThisSet = true;
+    _flow.forcePause(atRep: _reps);
+    return true;
   }
 
   void _toggleMute() {
     setState(() => _coachMuted = !_coachMuted);
-    // 静音只影响教练的声音，计数和纠错继续。
     _coach?.setCoachMuted(_coachMuted);
   }
 
-  void _endSetByUser() {
-    _onSetStopped('user_stop', _reps);
-  }
+  void _endSetByUser() => _onSetStopped('user_stop', _reps);
 
-  /// 当前连续同类错误的次数，只用来显示。强制复盘由教练判断，不是数到几次就触发。
-  /// 只算“现在还连着”的那一段：最近一次错误离现在超过一次动作，就说明他改过来了，
-  /// 不再显示。错误是下一次顶点才报的，所以差一次以内还算连着。
-  int _consecutiveErrors() {
-    var best = 0;
-    for (final reps in _setErrors.values) {
-      if (reps.isEmpty) continue;
-      final sorted = List<int>.of(reps)..sort();
-      if (_reps - sorted.last > 1) continue;
-      var run = 1;
-      for (var i = sorted.length - 1; i > 0; i--) {
-        if (sorted[i] != sorted[i - 1] + 1) break;
-        run++;
-      }
-      if (run > best) best = run;
-    }
-    return best;
-  }
+  // ── forcedPause ───────────────────────────────────────
 
-  /// 动作暂停页：错误取本组出现最多的那个。
-  Widget _forced() {
+  Widget _forcedPause() {
     final ex = _flow.exercise;
     String? error;
     var errorReps = const <int>[];
@@ -1030,63 +755,83 @@ class _SessionPageState extends State<SessionPage> {
         errorReps = List.of(e.value)..sort();
       }
     }
-    return ForcedReviewPage(
+    return ForcedPausePage(
       exerciseName: ex.name,
       setIndex: _flow.setIndex,
       doneReps: _flow.resumeFromRep,
       targetReps: ex.reps,
-      error: error,
+      error: _forcedByUser ? null : error,
       errorReps: errorReps,
       coachLine: _lastCoachLine,
-      onBack: () => _flow.resumeAfterForcedReview(),
-      onContinue: _continueAfterForced,
-      onRestart: _restartAfterForced,
+      byUser: _forcedByUser,
+      onContinue: _resumeAfterForced,
+      onSkip: _skipAction,
+      onEnd: _finishEarly,
     );
   }
 
-  void _continueAfterForced() {
-    // 从暂停的次数接着做：识别器重建后从 0 数起，显示和教练的次数加上这个起点。
+  /// 再试：从暂停的次数接着做（forcedPause → guiding），训练页重建后自动开始。
+  void _resumeAfterForced() {
+    if (_flow.state != TrainingState.forcedPause) return;
     _resumeFrom = _flow.resumeFromRep;
     _reps = _resumeFrom;
-    _paused = false;
     _setController = EmbeddedSetController();
     _setEpoch++;
-    _flow.resumeAfterForcedReview();
+    _flow.continueAfterForcedPause();
   }
 
-  /// 这一组没做成：留在这一组，重新开始。计数器重建，教练说一句“咱们重新来”。
+  /// 这一组没做成（次数太少 / 识别卡死）：经强制暂停中转回到倒计时，重新来。
   void _restartThisSet(int reps) {
+    // 先收尾录像（错误记录同步快照），再清空组内状态。
+    unawaited(_recorder.stop());
     _resetSetState();
-    _paused = false;
-    _setController = EmbeddedSetController();
-    _setEpoch++;
-    _coach?.session.redoSet(reps: reps);
-    setState(() {});
+    _flow.forcePause(atRep: reps); // guiding → forcedPause（中转，不渲染）
+    _flow.restartSet(); // forcedPause → prepareCountdown
+    _startCountdown(redo: true, reps: reps);
   }
 
-  void _restartAfterForced() {
+  /// 跳过当前动作：下一个动作回演示页；没有下一个就结束。
+  void _skipAction() {
+    if (!mounted) return;
+    final s = _flow.state;
+    if (s != TrainingState.guiding &&
+        s != TrainingState.resting &&
+        s != TrainingState.forcedPause) {
+      return;
+    }
+    // 先收尾录像（错误记录同步快照），再清空组内状态。
+    unawaited(_recorder.stop());
     _resetSetState();
-    _setEpoch++;
-    _flow.restartSet();
+    _flow.skipAction();
+    if (_flow.state == TrainingState.prepareDemo) _setEpoch++;
   }
 
-  /// 组间复盘页。休息倒计时到点只更新屏幕，教练不说话。
-  Widget _rest() {
-    return RestReviewPage(
-      flow: _flow,
-      onNext: _goNext,
-      onBack: null,
-      onClose: _confirmExit,
-    );
+  /// 结束今天的训练（end_session 工具已确认，或暂停页点结束）。
+  void _finishEarly() {
+    if (!mounted) return;
+    // 组中或强制暂停里做到一半的这一组也算：记进成绩和历史（暂停页结束同样保留次数）。
+    if ((_flow.state == TrainingState.guiding ||
+            _flow.state == TrainingState.forcedPause) &&
+        _reps >= minRepsForSet) {
+      _commitSet(_reps, stoppedEarly: true);
+    }
+    _finishedEarlyByRequest = true;
+    _flow.finishEarly();
   }
 
-  /// 这一组做得很好：留在训练画面休息，只显示倒计时和这一组的成绩。
-  /// 教练保持安静，剩 10 秒提醒一句。
+  // ── resting ───────────────────────────────────────────
+
+  Widget _rest() => RestReviewPage(
+    flow: _flow,
+    onNext: _goNext,
+    onBack: null,
+    onClose: _confirmExit,
+  );
+
   Widget _restInPlace() {
     final r = _flow.lastResult;
     return RestInPlace(
       flow: _flow,
-      // 只写成绩。好不好由教练在旁边的那句话里说，这里不写评语。
       summary: r == null ? '' : '${r.reps} / ${r.targetReps}',
       coachBubble: _bubble,
       onNext: _goNext,
@@ -1094,14 +839,24 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
+  /// 休息页“开始下一组 / 下一个动作”。下一组走倒计时，换动作回演示页。
   void _goNext() {
+    if (_flow.state != TrainingState.resting) return;
     _resetSetState();
-    _setEpoch++;
     _flow.next();
+    final s = _flow.state;
+    if (s == TrainingState.prepareCountdown) {
+      _startCountdown();
+    } else if (s == TrainingState.prepareDemo) {
+      _setEpoch++;
+    }
   }
 
+  // ── completed ─────────────────────────────────────────
+
   Widget _done() {
-    final results = _flow.results;
+    // 用页面权威的已完成组记录（含暂停页结束时保留的半组），与道别、摘要一致。
+    final results = _doneSets.map((d) => d.result).toList();
     final total = results.fold<int>(0, (a, r) => a + r.reps);
     return Scaffold(
       backgroundColor: SessionColors.page,
@@ -1143,6 +898,236 @@ class _SessionPageState extends State<SessionPage> {
 
   String? get _lastCoachLine => _bubble.line.isEmpty ? null : _bubble.line;
 
+  // ── 教练运行时 ────────────────────────────────────────
+
+  Future<void>? _ensuring;
+
+  /// 同一时刻只跑一次：重连按钮和演示页“看完了”同时触发时共用同一个 Future。
+  Future<void> _ensureCoach() =>
+      _ensuring ??= _ensureCoachImpl().whenComplete(() => _ensuring = null);
+
+  Future<void> _ensureCoachImpl() async {
+    final existing = _coach;
+    if (existing != null) {
+      // 同一个教练连着带下一个动作：先换成这个动作的识别配置。
+      final action = await _actionFor(_model);
+      if (!mounted) return;
+      if (action != null && existing.switchAction(action)) {
+        if (_exerciseUnsupported) {
+          _exerciseUnsupported = false;
+          _link.value = CoachLink.ready;
+          if (mounted) setState(() {});
+        }
+        return;
+      }
+      linaLog('session', '动作 ${_model.code} 认不出动作节奏，这个动作没有教练');
+      _exerciseUnsupported = true;
+      existing.suspendPerception();
+      _link.value = CoachLink.unavailable;
+      if (mounted) setState(() {});
+      return;
+    }
+    // 每个动作都再试一次连接：之前一次不可用不代表后面也不行。
+    final model = _model;
+    final actionId = await _actionFor(model);
+    if (actionId == null || !mounted) {
+      linaLog('session', '不启用教练：动作 ${model.code} 找不到识别配置');
+      _link.value = CoachLink.unavailable;
+      _exerciseUnsupported = true;
+      if (mounted) setState(() {});
+      return;
+    }
+    _exerciseUnsupported = false;
+    final ctx = await _buildContext();
+    if (!mounted) return;
+    CoachRuntime? runtime;
+    for (var attempt = 0; ; attempt++) {
+      runtime = await widget.startCoach(
+        action: actionId,
+        link: _link,
+        prompt: ctx.prompt,
+        facts: ctx.facts,
+        machine: _machine,
+      );
+      if (!mounted) {
+        await runtime?.dispose();
+        return;
+      }
+      if (runtime != null || attempt >= widget.connectRetryDelays.length) break;
+      linaLog('session', '教练没连上，${attempt + 1} 次失败，稍后自动再试');
+      await _retryWait(widget.connectRetryDelays[attempt]);
+      if (!mounted) return;
+    }
+    _coach = runtime;
+    runtime?.session.orchestrator.growth = ctx.exerciseGrowth;
+    _attachCoach(runtime);
+    setState(() {});
+    // 教练可能在机位确认之后才连上：连上就补问准备好了吗。
+    unawaited(_maybeAskReady());
+  }
+
+  /// 教练运行时需要的动作配置（相位标签）。取不到就不启用教练。
+  Future<Map<String, dynamic>?> _actionFor(Exercise model) async {
+    try {
+      final id = await FitnessAction.idForExerciseCode(model.code);
+      if (id == null) {
+        linaLog('session', '动作编码 ${model.code} 没有对应的识别动作');
+        return null;
+      }
+      return (await FitnessAction.load(id)).action;
+    } catch (e) {
+      linaLog('session', '读取动作配置失败 ${model.code}：$e');
+      return null;
+    }
+  }
+
+  MemoryService? _memorySvc;
+
+  /// 没有登录会话时用 id 为空的服务：读到空、写入被忽略，不会抛异常。
+  MemoryService get _mem => _memorySvc ??= MemoryProvider.forUser('');
+
+  CoachContextLoader? _ctxLoader;
+
+  /// 读档案和记忆，合成提示词输入和开场事实。任何一步失败都退回空，训练照常。
+  Future<CoachContext> _buildContext() {
+    final loader = _ctxLoader ??= CoachContextLoader(
+      memory: _mem,
+      profileLoader: widget.profileLoader,
+      fallbackNickname: widget.nickname,
+    );
+    final ex = _flow.exercise;
+    return loader.load(
+      exerciseName: ex.name,
+      exerciseCode: ex.code,
+      firstExerciseOfDay: _flow.exerciseIndex == 0,
+      targetReps: ex.reps,
+      totalSets: ex.sets,
+    );
+  }
+
+  /// 用最新的档案和记忆重建重连提示词输入。失败就保留旧的。
+  Future<void> _refreshCoachPrompt() async {
+    try {
+      final ctx = await _buildContext();
+      if (!mounted) return;
+      _coach?.prompt = ctx.prompt;
+    } catch (_) {}
+  }
+
+  /// 把教练的回调接到流程：工具、转写、动作错误。
+  void _attachCoach(CoachRuntime? c) {
+    if (c == null) return;
+    final session = c.session;
+    c.setCoachMuted(_coachMuted);
+    // 休息里他说开始下一组：走 resting → 倒计时 / 下一动作演示。
+    session.onStartSetRequested = () {
+      if (_flow.state == TrainingState.resting) _goNext();
+    };
+    // 他说准备好了：prepareReadyCheck → 倒计时。
+    session.onReadyConfirmed = _confirmReady;
+    // 他说跳过这个动作。
+    session.onSkipActionRequested = _skipAction;
+    // 连续错误达硬阈值：等教练把“停下”说完再切到强制暂停页（代码触发，非模型决定）。
+    session.onForcePauseRequested = () {
+      _pendingForcePause = true;
+      _forcedByUser = false;
+      _forcedThisSet = true;
+      _pauseGate.arm(() {
+        if (mounted &&
+            _pendingForcePause &&
+            _flow.state == TrainingState.guiding) {
+          _pendingForcePause = false;
+          _flow.forcePause(atRep: _reps);
+        }
+      });
+    };
+    session.onMemoryRequested = (kind, text) async {
+      if (_mem.userId.isEmpty) return false;
+      try {
+        if (kind == 'preference') {
+          await _mem.addPreference(text, source: MemorySource.training);
+        } else {
+          await _mem.addBodyStatus(text, source: MemorySource.training);
+        }
+        unawaited(_refreshCoachPrompt());
+        return true;
+      } catch (_) {
+        return false;
+      }
+    };
+    session.onExerciseHistoryRequested = _mem.exerciseHistory;
+    session.onRestExtraRequested = _flow.extendRestBy;
+    session.isRecognitionPaused = () => _setController.isPaused;
+    // 用户主动暂停：guiding → forcedPause。
+    session.onPauseRequested = _pauseByUser;
+    // 恢复：暂停页接着做，或退后台后就地恢复识别。
+    session.onResumeRequested = () {
+      if (!mounted) return false;
+      if (_flow.state == TrainingState.forcedPause) {
+        _resumeAfterForced();
+        return true;
+      }
+      if (_flow.state == TrainingState.guiding && _setController.isPaused) {
+        _setController.resume();
+        return true;
+      }
+      return false;
+    };
+    session.onFinishRequested = (_) {
+      if (mounted) _finishEarly();
+    };
+    session.onErrorRecorded = (type, rep) {
+      final reps = _setErrors.putIfAbsent(type, () => []);
+      if (!reps.contains(rep)) reps.add(rep);
+      if (mounted) setState(() {});
+    };
+    _coachSub = c.bridge.events.listen((e) {
+      if (e is CoachTranscript && mounted) {
+        setState(() => _bubble = CoachBubble(line: e.text));
+      } else if (e is CoachAudioStart) {
+        _pauseGate.onSpeechStart();
+      } else if (e is CoachAudioEnd) {
+        _pauseGate.onSpeechEnd();
+      }
+    });
+  }
+
+  Timer? _retryTimer;
+  Completer<void>? _retryDone;
+
+  /// 等一会儿再试。页面销毁时取消，不留下没触发的定时器。
+  Future<void> _retryWait(Duration d) {
+    final done = _retryDone = Completer<void>();
+    _retryTimer = Timer(d, () {
+      if (!done.isCompleted) done.complete();
+    });
+    return done.future;
+  }
+
+  bool _reconnecting = false;
+
+  /// 当前动作教练认不出：重连也修不好，只提示，下一个动作换成功后清掉。
+  bool _exerciseUnsupported = false;
+
+  /// 用户点“重新连接”：没有教练就重新建立；有教练但自动重连用完了就再试一轮。
+  Future<void> _reconnectCoach() async {
+    if (_reconnecting || _exerciseUnsupported) return;
+    _reconnecting = true;
+    try {
+      final c = _coach;
+      if (c != null) {
+        linaLog('session', '用户点重新连接（教练还在，重连）');
+        await c.reconnectNow();
+      } else {
+        linaLog('session', '用户点重新连接（重新建立教练）');
+        _link.value = CoachLink.connecting;
+        await _ensureCoach();
+      }
+    } finally {
+      _reconnecting = false;
+    }
+  }
+
   /// 等道别说完，最多 [_farewellMaxWait]。没有在道别时立刻返回。
   Future<void> _awaitFarewell() async {
     final f = _farewell;
@@ -1155,12 +1140,10 @@ class _SessionPageState extends State<SessionPage> {
   bool _exitDialogOpen = false;
   bool _leaving = false;
 
-  /// 退出前确认：没练完直接退会丢掉后面的训练。练完（done）不问。
-  /// 连点两次不会叠出两个对话框。
+  /// 退出前确认：没练完直接退会丢掉后面的训练。练完（completed）不问。
   Future<void> _confirmExit() async {
     if (!mounted) return;
-    if (_flow.stage == SessionStage.done) {
-      // 她还在道别：等说完（sayFarewell 自带超时）再走，不打断。
+    if (_flow.state == TrainingState.completed) {
       if (_leaving) return;
       _leaving = true;
       await _awaitFarewell();
@@ -1193,13 +1176,10 @@ class _SessionPageState extends State<SessionPage> {
       _exitDialogOpen = false;
     }
     if (leave == true && mounted) {
-      // 对话框开着的时候训练可能刚好练完、Lina 正在道别：等她说完再走（最多 8 秒）。
-      // 训练中途退出时没有道别在播，这里不会多等。
-      if (_flow.stage == SessionStage.done) {
+      if (_flow.state == TrainingState.completed) {
         await _awaitFarewell();
         if (!mounted) return;
       }
-      // PopScope 在未练完时拦截 maybePop，这里直接 pop，dispose 照旧。
       Navigator.of(context).pop();
     }
   }

@@ -1,137 +1,93 @@
-/// 训练状态机的状态。对应方案 4.2 节。
+/// 训练会话的 8 个状态（工程文档 §2，唯一权威）。
+///
+/// 单轨：页面渲染、检测闸门、教练开口边界全部由这一组状态决定，
+/// 不再有独立的页面阶段枚举。
 enum TrainingState {
-  noSession,
-  opening,
-  ready,
-  countdown,
-  inSet,
-  setEnd,
-  review,
-  paused,
-  personLost,
-  closing,
-}
+  /// 播放动作演示视频 + 要点。不得开始检测。
+  prepareDemo,
 
-/// 用户意图。只有当前状态开放的意图才会被执行。
-enum UserIntent {
-  startSet,
-  pause,
-  resume,
-  endSet,
-  startReview,
-  reportWeight,
-  correctCount,
-  disputeError,
-  swapExercise,
-  finishTraining,
-  safety,
-  chat,
+  /// 机位引导页。不得开始检测。
+  prepareCameraGuide,
+
+  /// 语音 + 文字询问“准备好了吗？”。
+  prepareReadyCheck,
+
+  /// 语音 + 大数字倒计时 3、2、1。倒计时期间不接受复杂指令。
+  prepareCountdown,
+
+  /// 实时检测与指导。唯一允许检测和纠错的状态；禁止渲染骨骼线。
+  guiding,
+
+  /// 组间休息倒计时。不纠错。
+  resting,
+
+  /// 强制暂停（连续错误达阈值，或用户主动暂停），等用户选择再试/跳过/结束。
+  forcedPause,
+
+  /// 训练结束。
+  completed,
 }
 
 extension TrainingStateRules on TrainingState {
-  /// 动作错误是否可以写入观察。只有 inSet 为 true（纠错闸门）。
-  bool get acceptsFormErrors => this == TrainingState.inSet;
+  /// 动作错误是否可以写入观察。仅 guiding（纠错闸门）。
+  bool get acceptsFormErrors => this == TrainingState.guiding;
 
-  /// 是否有语音会话（用于“安全”意图）。
-  bool get hasSession =>
-      this != TrainingState.noSession && this != TrainingState.closing;
+  /// 检测只允许在 guiding 运行；演示页、机位引导页不得开始检测。
+  bool get detectionAllowed => this == TrainingState.guiding;
 
-  /// 复盘休息期间和暂停时教练不主动开口。
+  /// 是否还有进行中的会话（安全意图、道别等用）。
+  bool get hasSession => this != TrainingState.completed;
+
+  /// 教练能否主动开口。休息、强制暂停、结束后不主动说话；
+  /// 休息间隙每组最多 1 次轻量关心由编排器控制。
   bool get coachMaySpeakUnprompted => switch (this) {
-    TrainingState.review ||
-    TrainingState.paused ||
-    TrainingState.noSession => false,
+    TrainingState.resting ||
+    TrainingState.forcedPause ||
+    TrainingState.completed => false,
     _ => true,
   };
-
-  /// 当前状态是否开放该意图。
-  bool allows(UserIntent intent) {
-    if (intent == UserIntent.safety) return hasSession;
-    return switch (this) {
-      TrainingState.noSession || TrainingState.closing => false,
-      TrainingState.opening || TrainingState.personLost => true,
-      TrainingState.ready => intent != UserIntent.resume,
-      TrainingState.countdown =>
-        intent == UserIntent.pause || intent == UserIntent.chat,
-      TrainingState.inSet => intent != UserIntent.startSet,
-      TrainingState.setEnd => const {
-        UserIntent.pause,
-        UserIntent.reportWeight,
-        UserIntent.correctCount,
-        UserIntent.disputeError,
-        UserIntent.swapExercise,
-        UserIntent.finishTraining,
-        UserIntent.chat,
-      }.contains(intent),
-      TrainingState.review => const {
-        UserIntent.startSet,
-        UserIntent.pause,
-        UserIntent.reportWeight,
-        UserIntent.correctCount,
-        UserIntent.disputeError,
-        UserIntent.swapExercise,
-        UserIntent.finishTraining,
-      }.contains(intent),
-      TrainingState.paused => const {
-        UserIntent.resume,
-        UserIntent.correctCount,
-        UserIntent.finishTraining,
-      }.contains(intent),
-    };
-  }
 }
 
-/// 允许的状态转移。不在表里的转移一律拒绝。
+/// 允许的状态转移（工程文档 §2 流转表）。不在表里的转移一律拒绝。
 const Map<TrainingState, Set<TrainingState>> allowedTransitions = {
-  TrainingState.noSession: {TrainingState.opening},
-  TrainingState.opening: {
-    TrainingState.ready,
-    TrainingState.paused,
-    TrainingState.closing,
+  // 演示视频结束/跳过 → 机位引导。
+  TrainingState.prepareDemo: {
+    TrainingState.prepareCameraGuide,
+    TrainingState.completed,
   },
-  TrainingState.ready: {
-    TrainingState.countdown,
-    TrainingState.paused,
-    TrainingState.noSession, // 换动作：回到演示页
-    TrainingState.closing,
+  // 确认/跳过 → 准备好了吗。
+  TrainingState.prepareCameraGuide: {
+    TrainingState.prepareReadyCheck,
+    TrainingState.completed,
   },
-  TrainingState.countdown: {
-    TrainingState.inSet,
-    TrainingState.paused,
-    TrainingState.ready,
+  // 识别到确认意图 → 3-2-1 倒计时。
+  TrainingState.prepareReadyCheck: {
+    TrainingState.prepareCountdown,
+    TrainingState.completed,
   },
-  TrainingState.inSet: {
-    TrainingState.setEnd,
-    TrainingState.paused,
-    TrainingState.personLost,
-    TrainingState.closing,
+  // 倒计时结束 → 实时指导。
+  TrainingState.prepareCountdown: {
+    TrainingState.guiding,
+    TrainingState.completed,
   },
-  TrainingState.setEnd: {
-    TrainingState.review,
-    TrainingState.paused,
-    TrainingState.closing,
+  // 一组完成→休息；连续错误达阈值/用户暂停→强制暂停；用户结束。
+  TrainingState.guiding: {
+    TrainingState.resting,
+    TrainingState.forcedPause,
+    TrainingState.completed,
   },
-  TrainingState.review: {
-    TrainingState.countdown,
-    TrainingState.ready,
-    TrainingState.noSession, // 下一个动作
-    TrainingState.paused,
-    TrainingState.closing,
+  // 下一组走倒计时；换动作回演示；结束。
+  TrainingState.resting: {
+    TrainingState.prepareCountdown,
+    TrainingState.prepareDemo,
+    TrainingState.completed,
   },
-  TrainingState.paused: {
-    // 恢复后回到暂停前的状态，由状态机记录，不在这里列全。
-    TrainingState.ready,
-    TrainingState.countdown,
-    TrainingState.inSet,
-    TrainingState.review,
-    TrainingState.setEnd,
-    TrainingState.closing,
+  // 再试→回指导或倒计时；跳过→下一动作演示或结束；结束。
+  TrainingState.forcedPause: {
+    TrainingState.guiding,
+    TrainingState.prepareCountdown,
+    TrainingState.prepareDemo,
+    TrainingState.completed,
   },
-  TrainingState.personLost: {
-    TrainingState.inSet,
-    TrainingState.setEnd,
-    TrainingState.paused,
-    TrainingState.closing,
-  },
-  TrainingState.closing: {TrainingState.noSession},
+  TrainingState.completed: {},
 };

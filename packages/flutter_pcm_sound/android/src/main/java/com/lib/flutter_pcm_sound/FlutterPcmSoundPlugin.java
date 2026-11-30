@@ -196,6 +196,16 @@ public class FlutterPcmSoundPlugin implements
                     result.success(true);
                     break;
                 }
+                case "clear": {
+                    // 正在写的这一小片（最多 200 帧）会照常写完，所以最多漏出约 4ms 旧音频。
+                    if (mDidSetup) {
+                        synchronized (mSamples) {
+                            mSamples.clear();
+                        }
+                    }
+                    result.success(true);
+                    break;
+                }
                 case "release": {
                     cleanup();
                     result.success(true);

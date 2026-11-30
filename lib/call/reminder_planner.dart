@@ -23,8 +23,8 @@ class ReminderSettings {
   bool get hasQuietHours =>
       quietStartMinutes != null && quietEndMinutes != null;
 
-  /// 可选的提前时间（分钟）。设置界面只给这几档。
-  static const leadOptions = [10, 20, 30, 45, 60];
+  /// 可选的提前时间（分钟）。与契约 reminder_advance_minutes 的选项一致。
+  static const leadOptions = [15, 30, 60];
 
   ReminderSettings copyWith({
     bool? enabled,

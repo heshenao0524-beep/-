@@ -1,8 +1,11 @@
 import '../../call/reminder_system.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/app_session.dart';
 import '../../app/app_tabs.dart';
+import '../../app/session_recovery.dart';
 import '../coach/ai_coach_page.dart';
 import '../home/exercise_library_page.dart';
 import '../home/home_page.dart';
@@ -23,6 +26,10 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     AppTabs.index.addListener(_onTabChanged);
+    // App 被杀恢复（§4.3）：进主界面后检查未完成会话，有就询问是否恢复。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(promptSessionRecovery(context));
+    });
   }
 
   @override

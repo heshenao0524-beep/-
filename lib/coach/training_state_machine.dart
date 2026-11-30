@@ -10,28 +10,25 @@ class IllegalTransition implements Exception {
 }
 
 /// 训练状态机：只负责状态与转移合法性，不含任何话术。
+///
+/// 转移表是唯一依据（[allowedTransitions]），没有表外的特殊通道。
 class TrainingStateMachine {
-  TrainingStateMachine({TrainingState initial = TrainingState.noSession})
+  TrainingStateMachine({TrainingState initial = TrainingState.prepareDemo})
     : _state = initial;
 
   TrainingState _state;
-  TrainingState? _beforePause;
   final _listeners = <void Function(TrainingState from, TrainingState to)>[];
 
   TrainingState get state => _state;
 
-  /// 暂停前所处的状态；不在暂停中为 null。
-  TrainingState? get beforePause => _beforePause;
-
   void addListener(void Function(TrainingState from, TrainingState to) cb) =>
       _listeners.add(cb);
 
+  void removeListener(void Function(TrainingState from, TrainingState to) cb) =>
+      _listeners.remove(cb);
+
   bool canGo(TrainingState to) {
     if (to == _state) return false;
-    if (_state == TrainingState.paused) {
-      // 暂停只能回到暂停前的状态，或者结束。
-      return to == _beforePause || to == TrainingState.closing;
-    }
     return allowedTransitions[_state]?.contains(to) ?? false;
   }
 
@@ -50,24 +47,17 @@ class TrainingStateMachine {
 
   void _apply(TrainingState to) {
     final from = _state;
-    if (to == TrainingState.paused) {
-      _beforePause = from;
-    } else if (from == TrainingState.paused) {
-      _beforePause = null;
-    }
     _state = to;
     for (final cb in List.of(_listeners)) {
       cb(from, to);
     }
   }
 
-  /// 暂停；已暂停或没有会话时无效。
-  bool pause() => tryGo(TrainingState.paused);
+  /// 语音工具 pause 的映射：文档没有独立 paused 状态，
+  /// guiding 时用户主动暂停进入 forcedPause（与阈值强制暂停同一状态）。
+  bool pause() => tryGo(TrainingState.forcedPause);
 
-  /// 恢复到暂停前的状态。
-  bool resume() {
-    final back = _beforePause;
-    if (_state != TrainingState.paused || back == null) return false;
-    return tryGo(back);
-  }
+  /// 语音工具 resume 的映射：从 forcedPause 回到 guiding。
+  bool resume() =>
+      _state == TrainingState.forcedPause && tryGo(TrainingState.guiding);
 }

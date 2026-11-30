@@ -1,5 +1,8 @@
 allprojects {
     repositories {
+        // 阿里云镜像优先，避免依赖下载卡在 Google 源（同 settings.gradle.kts）。
+        maven("https://maven.aliyun.com/repository/google")
+        maven("https://maven.aliyun.com/repository/public")
         google()
         mavenCentral()
     }

@@ -55,6 +55,18 @@ class ReminderSettingsStore {
     }
   }
 
+  /// 本机是否保存过设置记录。契约设置的一次性迁移用：有旧记录才把
+  /// 旧的开关 / 提前量带到服务端，没有则直接以服务端为准。
+  Future<bool> hasSavedRecord() async {
+    if (userId.isEmpty) return false;
+    try {
+      final raw = await _kv.read(_key);
+      return raw != null && raw.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
   Future<void> save(ReminderSettings s) async {
     if (userId.isEmpty) return;
     await _kv.write(_key, jsonEncode(s.toJson()));

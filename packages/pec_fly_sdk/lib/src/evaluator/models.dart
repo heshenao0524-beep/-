@@ -13,6 +13,10 @@ class HistoryRow {
 
   bool valid;
   String reason;
+
+  /// 本帧主关键点（肩+腕）置信度均值；目标缺失或无有限置信度时为 null（绝不造数）。
+  /// 供有效重复计次的 confidence_min 闸门在重复区间上求平均。
+  double? meanKeypointConfidence;
   double? dRaw;
   double? dFiltered;
   double? q;
