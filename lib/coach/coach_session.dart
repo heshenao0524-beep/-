@@ -237,6 +237,42 @@ class CoachSession {
     );
   }
 
+  /// 示范页（prepareDemo）：教练主动开口，介绍这个动作。每个动作由页面调用一次。
+  void introduceDemo({
+    required String exerciseName,
+    required int exerciseIndex,
+    required int exerciseCount,
+    required int totalSets,
+    required int targetReps,
+    required bool firstExerciseOfDay,
+  }) {
+    if (machine.state != TrainingState.prepareDemo) return;
+    bridge.sendObservation(
+      orchestrator.builder.demoIntro(
+        exerciseName: exerciseName,
+        exerciseIndex: exerciseIndex,
+        exerciseCount: exerciseCount,
+        totalSets: totalSets,
+        targetReps: targetReps,
+        firstExerciseOfDay: firstExerciseOfDay,
+      ),
+      respond: true,
+      priority: ObservationPriority.high,
+      maxOutputTokens: 80,
+    );
+  }
+
+  /// 机位引导页（prepareCameraGuide）：教练主动提醒摆放手机。每个动作由页面调用一次。
+  void guideCamera({required String exerciseName}) {
+    if (machine.state != TrainingState.prepareCameraGuide) return;
+    bridge.sendObservation(
+      orchestrator.builder.cameraGuide(exerciseName: exerciseName),
+      respond: true,
+      priority: ObservationPriority.high,
+      maxOutputTokens: 60,
+    );
+  }
+
   /// 他确认准备好了，页面已进入 prepareCountdown：让教练带倒数。
   void beginCountdown() {
     if (machine.state != TrainingState.prepareCountdown) return;

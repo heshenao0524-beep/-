@@ -149,6 +149,36 @@ class ObservationBuilder {
     return b.toString();
   }
 
+  /// 示范页（prepareDemo）：他正在看动作示范。只给事实，不规定措辞。
+  /// 当天第一个动作带一句开场，之后的动作只衔接。
+  String demoIntro({
+    required String exerciseName,
+    required int exerciseIndex,
+    required int exerciseCount,
+    required int totalSets,
+    required int targetReps,
+    required bool firstExerciseOfDay,
+  }) {
+    final b = StringBuffer('[观察] 他打开了训练，正在看「$exerciseName」的示范视频');
+    b.writeln('（今天第${exerciseIndex + 1}个动作，共$exerciseCount个）');
+    b.writeln(
+      firstExerciseOfDay ? '这是今天的第一个动作，还没开始热身' : '前面的动作已经做完了，他在接着练',
+    );
+    b.writeln('这个动作$totalSets组，每组$targetReps次');
+    b.write(
+      '[需要回应] 像真人教练一样主动招呼他一句，再用一句话说这个动作练哪里、'
+      '看完示范就可以摆放手机；不要把动作步骤一条条念出来，说完就停',
+    );
+    return b.toString();
+  }
+
+  /// 摆放手机页（prepareCameraGuide）：页面上写着手机放稳、离 2–3 米、光线要够。
+  String cameraGuide({required String exerciseName}) =>
+      '[观察] 他看完示范，正在摆放手机，准备做「$exerciseName」\n'
+      '页面上提示：手机放稳、离他 2 到 3 米、光线要够、让全身都进画面\n'
+      '[需要回应] 用一句话提醒他把手机摆好，口语化，不要照着页面文字念；'
+      '摆好了他会点按钮，说完就停';
+
   /// 进入 3-2-1 倒计时（prepareCountdown）。
   String countdown() =>
       '[观察] 他确认准备好了，屏幕开始倒数3、2、1，倒数结束自动开始这一组\n'

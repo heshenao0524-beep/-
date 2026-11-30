@@ -357,6 +357,48 @@ void main() {
     );
   });
 
+  group('demo and camera guide openings', () {
+    test('introduceDemo makes the coach speak during the demo page', () async {
+      await rebuild(initial: TrainingState.prepareDemo);
+      session.introduceDemo(
+        exerciseName: '蝴蝶机夹胸',
+        exerciseIndex: 0,
+        exerciseCount: 3,
+        totalSets: 3,
+        targetReps: 12,
+        firstExerciseOfDay: true,
+      );
+      final obs = bridge.observations.single;
+      expect(obs.respond, isTrue);
+      expect(obs.priority, ObservationPriority.high);
+      expect(obs.text, contains('蝴蝶机夹胸'));
+      expect(obs.text, contains('需要回应'));
+    });
+
+    test('guideCamera makes the coach speak on the camera page', () async {
+      await rebuild(initial: TrainingState.prepareCameraGuide);
+      session.guideCamera(exerciseName: '蝴蝶机夹胸');
+      final obs = bridge.observations.single;
+      expect(obs.respond, isTrue);
+      expect(obs.priority, ObservationPriority.high);
+      expect(obs.text, contains('摆放手机'));
+    });
+
+    test('both do nothing outside their own page', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      session.introduceDemo(
+        exerciseName: 'x',
+        exerciseIndex: 0,
+        exerciseCount: 1,
+        totalSets: 3,
+        targetReps: 12,
+        firstExerciseOfDay: true,
+      );
+      session.guideCamera(exerciseName: 'x');
+      expect(bridge.observations, isEmpty);
+    });
+  });
+
   group('askReady and countdown', () {
     test('askReady asks the coach to speak with the real facts', () async {
       await rebuild(initial: TrainingState.prepareReadyCheck);

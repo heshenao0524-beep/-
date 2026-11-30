@@ -150,6 +150,10 @@ class _SessionPageState extends State<SessionPage> {
   /// 已经在哪个动作问过“准备好了吗”，每个动作只问一次。
   int _readyAskedFor = -1;
 
+  /// 示范页、摆放手机页的开场：每个动作各说一次。
+  int _demoSpokenFor = -1;
+  int _cameraSpokenFor = -1;
+
   StreamSubscription<dynamic>? _coachSub;
 
   // ── 训练录像：guiding 录制，离开收尾，completed 后上传 ──
@@ -174,6 +178,10 @@ class _SessionPageState extends State<SessionPage> {
         SessionRecorder(store: TrainingVideoStore());
     _uploader = TrainingVideoUploader(store: _recorder.store);
     _link.addListener(_onLinkChanged);
+    // 教练在进入页面时就连，不等点「看完了」：示范页、摆放手机页她才能开口。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_ensureCoach());
+    });
     // 训练开始：对话页和电话此时不能改今天的计划。
     TrainingActivity.inProgress.value = true;
   }
@@ -248,6 +256,10 @@ class _SessionPageState extends State<SessionPage> {
     if (s == TrainingState.prepareReadyCheck) {
       unawaited(_maybeAskReady());
     }
+    if (s == TrainingState.prepareDemo ||
+        s == TrainingState.prepareCameraGuide) {
+      _maybeSpeakStage();
+    }
     _maybeRemindRestEnding();
     if (mounted) setState(() {});
   }
@@ -255,7 +267,38 @@ class _SessionPageState extends State<SessionPage> {
   void _onLinkChanged() {
     if (mounted) setState(() {});
     // 教练可能在机位确认之后才连上：连上就补问“准备好了吗”。
-    if (_link.value == CoachLink.ready) unawaited(_maybeAskReady());
+    if (_link.value == CoachLink.ready) {
+      unawaited(_maybeAskReady());
+      _maybeSpeakStage();
+    }
+  }
+
+  /// 示范页、摆放手机页：教练连上了就主动开口，每个动作各一次。
+  /// 教练可能晚于页面连上，所以进入阶段和连上两个时机都会调用。
+  void _maybeSpeakStage() {
+    final c = _coach;
+    if (c == null || _link.value != CoachLink.ready) return;
+    final i = _flow.exerciseIndex;
+    final name = _flow.exercise.name;
+    switch (_flow.state) {
+      case TrainingState.prepareDemo:
+        if (_demoSpokenFor == i) return;
+        _demoSpokenFor = i;
+        c.session.introduceDemo(
+          exerciseName: name,
+          exerciseIndex: i,
+          exerciseCount: widget.exercises.length,
+          totalSets: _flow.exercise.sets,
+          targetReps: _flow.exercise.reps,
+          firstExerciseOfDay: i == 0,
+        );
+      case TrainingState.prepareCameraGuide:
+        if (_cameraSpokenFor == i) return;
+        _cameraSpokenFor = i;
+        c.session.guideCamera(exerciseName: name);
+      default:
+        break;
+    }
   }
 
   /// 休息还剩 10 秒：教练提醒一句准备下一组（休息里唯一一次主动开口）。
@@ -930,7 +973,8 @@ class _SessionPageState extends State<SessionPage> {
     // 每个动作都再试一次连接：之前一次不可用不代表后面也不行。
     final model = _model;
     final actionId = await _actionFor(model);
-    if (actionId == null || !mounted) {
+    if (!mounted) return;
+    if (actionId == null) {
       linaLog('session', '不启用教练：动作 ${model.code} 找不到识别配置');
       _link.value = CoachLink.unavailable;
       _exerciseUnsupported = true;
