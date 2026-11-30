@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../models/qwen_realtime_credential.dart';
@@ -128,6 +129,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
   bool _cancelOnStart = false;
 
   String _currentResponseId = '';
+
+  /// 已经结束（含被取消）的回复 ID：它们的迟到事件不能再当成新回复处理，
+  /// 否则同一条回复会被重新拦截、重复取消。
+  final Set<String> _closedResponses = {};
   bool _firstAudioSeen = false;
   bool _transcriptEmitted = false;
   bool _leaked = false;
@@ -442,6 +447,18 @@ class QwenRealtimeBridge implements RealtimeBridge {
     bool respond = true,
   }) {
     if (_closed || _session == null) return;
+    final localName = _localToolCalls.remove(callId);
+    if (localName != null) {
+      // 服务端不认这个 call_id：结果作为系统消息写入，再补发一条回复。
+      _session!.createItem(
+        role: 'system',
+        text:
+            '你刚才想查「$localName」。结果：${jsonEncode(result)}。'
+            '用自己的话回答他，不要念出结果的原文，也不要念工具名。',
+      );
+      if (respond) _queueReply(priority: ObservationPriority.high);
+      return;
+    }
     if (!respond) {
       // 记账型工具：只写回结果，教练保持安静。
       _session!.createItem(
@@ -591,11 +608,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
           _cancelNow();
         }
       case CoachTextDelta(:final responseId, :final text):
-        _attachResponse(responseId);
+        if (!_attachResponse(responseId)) return;
         _transcript.write(text);
         _checkLeak();
       case CoachTextDone(:final responseId, :final text):
-        _attachResponse(responseId);
+        if (!_attachResponse(responseId)) return;
         _transcript
           ..clear()
           ..write(text);
@@ -664,7 +681,9 @@ class QwenRealtimeBridge implements RealtimeBridge {
   }
 
   /// 事件归属：带新 responseId 就开新边界，否则沿用当前回复。
-  void _attachResponse(String responseId) {
+  /// 返回 false：这是已结束回复的迟到事件，调用方直接丢弃。
+  bool _attachResponse(String responseId) {
+    if (_closedResponses.contains(responseId)) return false;
     final isNew = responseId.isNotEmpty && responseId != _currentResponseId;
     if (isNew) {
       _newResponse(responseId);
@@ -672,6 +691,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       _adoptSlot();
     }
     _onResponseStarted(newBoundary: isNew);
+    return true;
   }
 
   void _emitCoachTranscript() {
@@ -686,7 +706,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
   void _onAudioData(String responseId, Uint8List pcm) {
     if (pcm.isEmpty) return;
     if (_dropIncomingAudio) return; // 取消后在途的旧音频
-    _attachResponse(responseId);
+    if (!_attachResponse(responseId)) return;
     if (_leaked) return;
     final active = _slot.active;
     if (!_firstAudioSeen) {
@@ -748,6 +768,12 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _stuckTimer?.cancel();
     _stuckTimer = null;
     final rid = _currentResponseId;
+    if (rid.isNotEmpty) {
+      _closedResponses.add(rid);
+      if (_closedResponses.length > 32) {
+        _closedResponses.remove(_closedResponses.first);
+      }
+    }
     // 被打断/丢弃的回复：不发结束事件，也不释放发声槽（槽可能已被新请求占用）。
     if (cancelled || _dropActive) {
       _dropActive = false;
@@ -834,6 +860,14 @@ class QwenRealtimeBridge implements RealtimeBridge {
     cancelCurrentResponse();
     final active = _slot.active;
     if (active != null) _slot.release(active.id);
+    // 模型把工具调用写成了文字（如「[get_plan]」）：重新生成多半还是同样的文字，
+    // 用户的话就一直没人回。无参数的工具直接替它执行，结果写回后再让她开口。
+    if (kind == 'tool' && _runTextToolCall(said)) {
+      if (!_events.isClosed) {
+        _events.add(LeakDetected(kind, _currentResponseId));
+      }
+      return;
+    }
     // 这条是在回答用户的话（服务端自发或高优先级请求）：拦下来以后他的话
     // 就没人回了。每句用户的话只补一次，等取消的这条结束后重新生成。
     // 组中报数（普通优先级）过期就过期，不补。
@@ -850,6 +884,30 @@ class QwenRealtimeBridge implements RealtimeBridge {
     }
     if (!_events.isClosed) _events.add(LeakDetected(kind, _currentResponseId));
   }
+
+  /// 文字里念出了工具名：该工具不需要参数就当作一次调用发出去。返回是否已处理。
+  bool _runTextToolCall(String said) {
+    for (final t in _tools) {
+      if (!said.contains(t.name)) continue;
+      final required = t.parameters['required'];
+      if (required is List && required.isNotEmpty) return false;
+      final callId = 'local_${++_nextId}';
+      _localToolCalls[callId] = t.name;
+      linaLog(logArea, '教练把工具调用写成了文字，代为执行：${t.name}');
+      if (!_events.isClosed) {
+        _events.add(
+          ToolCallEvent(
+            ToolCall(callId: callId, name: t.name, arguments: const {}),
+          ),
+        );
+      }
+      return true;
+    }
+    return false;
+  }
+
+  /// 代执行的工具调用（服务端没有对应的 call_id）：callId → 工具名。
+  final Map<String, String> _localToolCalls = {};
 
   void _onServerError(String type, String message) {
     linaLog(logArea, '服务端报错：$type $message');

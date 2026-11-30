@@ -642,6 +642,49 @@ void main() {
       expect(transport.sentOf('response.create'), hasLength(2),
           reason: '他的话要有人回，补发一次');
     });
+
+    test('模型把无参工具写成文字：代为执行，结果写成系统消息后再回答', () async {
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '[start_set'});
+      await pump();
+      final call = events.whereType<ToolCallEvent>().single.call;
+      expect(call.name, 'start_set');
+      expect(call.callId, startsWith('local_'));
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      bridge.sendToolResult(call.callId, {'ok': true});
+      expect(toolResults(), isEmpty, reason: '服务端不认这个 call_id');
+      expect(systemNotes(transport).last['content'].toString(),
+          contains('{"ok":true}'));
+      transport.emit('response.done', replyCancelled);
+      await pump();
+      expect(transport.sentOf('response.create'), hasLength(1),
+          reason: '结果回来后让她开口一次');
+    });
+
+    test('已结束回复的迟到文字不再重复拦截、重复取消', () async {
+      bridge.sendObservation(
+        '他在跟你说话',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      transport.emit('response.audio_transcript.delta',
+          {'response_id': 'r1', 'delta': '[观察] 系统日志'});
+      await pump();
+      transport.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'message': 'Conversation has no active response.',
+        },
+      });
+      await pump();
+      transport.emit('response.audio_transcript.done',
+          {'response_id': 'r1', 'transcript': '[观察] 系统日志'});
+      await pump();
+      expect(events.whereType<LeakDetected>(), hasLength(1));
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+    });
   });
 
   group('rollover 与静音', () {
