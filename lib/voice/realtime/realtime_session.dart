@@ -218,10 +218,19 @@ class RealtimeSession {
         _created?.complete();
       case UnknownEvent(type: 'session.updated'):
         _updated?.complete();
+      case UnknownEvent(type: 'conversation.item.created'):
+        // 服务端自己写入的 system 条目（如生成失败说明）会被模型念出来，记下来便于定位。
+        final item = (jsonDecode(raw) as Map)['item'];
+        if (item is Map && item['role'] == 'system') {
+          linaLog(logArea, '服务端写入 system 条目：${item['content']}');
+        }
       case ResponseCreated():
         _responseActive = true;
-      case ResponseFinished():
+      case ResponseFinished(:final responseId, :final status):
         _responseActive = false;
+        if (status != 'completed' && status != 'cancelled') {
+          linaLog(logArea, '回复异常结束：$status rid=$responseId');
+        }
       case ServerError(:final type, :final message):
         linaLog(logArea, '服务端报错：$type $message');
         final updated = _updated;

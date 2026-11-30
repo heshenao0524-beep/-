@@ -409,6 +409,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
   void _cancelNow() {
     if (_phase != _ResponsePhase.active) return;
     _phase = _ResponsePhase.cancelling;
+    linaLog(logArea, '催服务端结束回复 rid=$_currentResponseId');
     _session?.responseCancel();
   }
 
