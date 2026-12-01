@@ -54,6 +54,16 @@ class CoachAudioEnd extends BridgeEvent {
   final String responseId;
 }
 
+/// 一条回复在服务端说完了（音频已全部交给播放器，手机上可能还在播）。
+/// [audioMs] 是这条回复排进播放器的音频总时长，[text] 是它的文字。
+/// 页面用它把倒数的数字对到语音上：字在哪个位置，数字就在音频的哪个位置出现。
+class CoachReplyComplete extends BridgeEvent {
+  const CoachReplyComplete(this.responseId, this.text, this.audioMs);
+  final String responseId;
+  final String text;
+  final int audioMs;
+}
+
 class UserTranscript extends BridgeEvent {
   const UserTranscript(this.text);
   final String text;

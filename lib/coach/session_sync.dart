@@ -18,6 +18,27 @@ bool recoverableSnapshot(SessionSnapshot? snapshot) =>
     snapshot.sessionId.isNotEmpty &&
     snapshot.status != sessionStatusName(TrainingState.completed);
 
+/// 快照里有没有做过的东西：不在第一个动作，或不在第一组，或已经数了次数。
+/// 什么都没做就被杀掉的训练，恢复了也只是回到起点，不值得每次启动都问一遍。
+bool snapshotHasProgress(SessionSnapshot snapshot) =>
+    snapshot.currentActionIndex > 0 ||
+    snapshot.currentSet > 1 ||
+    snapshot.currentRep > 0;
+
+/// 本地快照超过这么久就不再问：隔天打开 App 看到「是否恢复上次训练」没有意义。
+const recoveryMaxAge = Duration(hours: 12);
+
+/// 要不要弹「是否恢复上次训练」。[savedAt] 只有本地快照才有，缺失就不按时间判断。
+bool shouldOfferRecovery(
+  SessionSnapshot snapshot, {
+  DateTime? savedAt,
+  required DateTime now,
+}) {
+  if (!snapshotHasProgress(snapshot)) return false;
+  if (savedAt != null && now.difference(savedAt) > recoveryMaxAge) return false;
+  return true;
+}
+
 /// 恢复时本地优先：端侧每次进度变化都落盘，比服务端快照更新；
 /// 本地没有（换机、清缓存）才用服务端 recover 的结果。
 SessionSnapshot? pickRecoverySnapshot({

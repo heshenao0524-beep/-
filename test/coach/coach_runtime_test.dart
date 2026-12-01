@@ -588,6 +588,10 @@ void main() {
         Uint8List frame() => Uint8List.fromList([1, 2, 3, 4]);
 
         // 开口前就按了静音：开场白不出声。
+        // 示范页只听意图，服务端自发的回复会被丢；这里测静音，先到全量收音的状态。
+        rt.session.machine
+          ..go(TrainingState.prepareCameraGuide)
+          ..go(TrainingState.prepareReadyCheck);
         rt.setCoachMuted(true);
         transport.emit('response.created', {'response': {'id': 'r1'}});
         transport.emit('response.audio.delta', {

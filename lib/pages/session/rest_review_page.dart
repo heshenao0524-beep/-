@@ -163,7 +163,11 @@ class _RestReviewPageState extends State<RestReviewPage> {
                   LimeButton(title: _nextTitle(flow), onPressed: widget.onNext),
                   const SizedBox(height: 10),
                   Text(
-                    flow.isLastOfAll ? '今天的都练完了，点按钮看总结' : '也可以说“开始下一组”',
+                    flow.isLastOfAll
+                        ? '今天的都练完了，点按钮看总结'
+                        : flow.isLastSetOfExercise
+                        ? '也可以说“下一个动作”'
+                        : '也可以说“开始下一组”',
                     key: const ValueKey('rest-hint'),
                     style: const TextStyle(
                       fontSize: 12,

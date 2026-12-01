@@ -55,6 +55,15 @@ Future<void> promptSessionRecovery(BuildContext context) async {
     }
     return;
   }
+  // 什么都没做、或隔了很久的残留不问：每次强杀重启都弹一遍很烦，恢复了也没有意义。
+  final fromLocal = identical(snapshot, local);
+  final savedAt = fromLocal
+      ? await SessionSnapshotStore.instance.savedAt(userId)
+      : null;
+  if (!shouldOfferRecovery(snapshot, savedAt: savedAt, now: DateTime.now())) {
+    if (fromLocal) unawaited(SessionSnapshotStore.instance.clear(userId));
+    return;
+  }
   if (!context.mounted) return;
   _prompted = true;
   final resume = await showDialog<bool>(

@@ -135,6 +135,20 @@ void main() {
       expect(await store.load('u1'), isNull);
     });
 
+    test('记下保存时间；旧版本没有时间返回 null；clear 一起清', () async {
+      final kv = FakeKV();
+      final store = SessionSnapshotStore(kv);
+      expect(await store.savedAt('u1'), isNull);
+      final before = DateTime.now();
+      await store.save('u1', const SessionSnapshot(sessionId: 's'));
+      final at = await store.savedAt('u1');
+      expect(at, isNotNull);
+      expect(at!.isBefore(before.subtract(const Duration(seconds: 1))), isFalse);
+      await store.clear('u1');
+      expect(await store.savedAt('u1'), isNull);
+      expect(kv.map, isEmpty);
+    });
+
     test('未登录不落盘；存储损坏返回 null 不抛', () async {
       final kv = FakeKV();
       final store = SessionSnapshotStore(kv);
@@ -146,6 +160,57 @@ void main() {
   });
 
   group('恢复判断', () {
+    test('什么都没做的残留不问：不在第一个动作、第一组、也没数过次数', () {
+      expect(snapshotHasProgress(const SessionSnapshot(sessionId: 's')), isFalse);
+      expect(
+        snapshotHasProgress(
+          const SessionSnapshot(sessionId: 's', currentSet: 1),
+        ),
+        isFalse,
+        reason: '在第 1 组、还没数',
+      );
+      expect(
+        snapshotHasProgress(
+          const SessionSnapshot(sessionId: 's', currentActionIndex: 1),
+        ),
+        isTrue,
+      );
+      expect(
+        snapshotHasProgress(const SessionSnapshot(sessionId: 's', currentSet: 2)),
+        isTrue,
+      );
+      expect(
+        snapshotHasProgress(const SessionSnapshot(sessionId: 's', currentRep: 3)),
+        isTrue,
+      );
+    });
+
+    test('隔了 12 小时的本地快照不问；没有保存时间就不按时间判断', () {
+      final now = DateTime(2026, 12, 1, 12);
+      const progressed = SessionSnapshot(sessionId: 's', currentRep: 5);
+      expect(shouldOfferRecovery(progressed, now: now), isTrue);
+      expect(
+        shouldOfferRecovery(
+          progressed,
+          savedAt: now.subtract(const Duration(hours: 2)),
+          now: now,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldOfferRecovery(
+          progressed,
+          savedAt: now.subtract(const Duration(hours: 13)),
+          now: now,
+        ),
+        isFalse,
+      );
+      expect(
+        shouldOfferRecovery(const SessionSnapshot(sessionId: 's'), now: now),
+        isFalse,
+      );
+    });
+
     test('有会话 id 且未完成才可恢复', () {
       expect(recoverableSnapshot(null), isFalse);
       expect(

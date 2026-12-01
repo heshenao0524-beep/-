@@ -202,18 +202,22 @@ void main() {
 
   /// 走完准备阶段：机位引导 → 准备好了吗 → 3-2-1 倒计时 → guiding。
   Future<void> throughPrepare(WidgetTester t) async {
-    await t.tap(find.text('摆好了，开始'));
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
-    await t.tap(find.text('准备好了'));
-    await t.pump();
-    await t.pump(const Duration(seconds: 3));
+    bridge.controller.add(
+      const ToolCallEvent(
+        ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
+      ),
+    );
+    await pumpAsync(t);
+    await t.pump(const Duration(seconds: 6));
     await t.pump();
   }
 
   /// 下一组的 3-2-1 倒计时走完，进入 guiding。
   Future<void> throughCountdown(WidgetTester t) async {
     await t.pump();
-    await t.pump(const Duration(seconds: 3));
+    await t.pump(const Duration(seconds: 6));
     await t.pump();
   }
 

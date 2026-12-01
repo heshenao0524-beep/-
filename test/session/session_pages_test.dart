@@ -520,10 +520,10 @@ void main() {
       expect(find.text('06'), findsOneWidget);
       expect(find.text('/ 12'), findsOneWidget);
       expect(find.text('第 1 / 3 组'), findsOneWidget);
-      expect(find.text('Lina 正在看'), findsOneWidget);
+      expect(find.text('Lina 在线'), findsOneWidget);
     });
 
-    testWidgets('the bubble shows what the coach actually said', (t) async {
+    testWidgets('the training screen shows no coach captions', (t) async {
       phone(t);
       await t.pumpWidget(
         wrap(
@@ -532,12 +532,7 @@ void main() {
           ),
         ),
       );
-      expect(find.text('“七，手腕立住”'), findsOneWidget);
-    });
-
-    testWidgets('no bubble when the coach has said nothing yet', (t) async {
-      phone(t);
-      await t.pumpWidget(wrap(Scaffold(body: overlay())));
+      expect(find.text('“七，手腕立住”'), findsNothing);
       expect(find.byKey(const ValueKey('live-bubble')), findsNothing);
     });
 
@@ -588,44 +583,66 @@ void main() {
       expect([mute, pause, end], [1, 1, 1]);
     });
 
-    testWidgets('it only says the coach is guiding while the coach is there', (
-      t,
-    ) async {
+    testWidgets('the chip says online only while the coach is there', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay())));
-      expect(find.text('Lina · 正在指导'), findsOneWidget);
+      expect(find.text('Lina 在线'), findsOneWidget);
+      expect(find.text('Lina · 正在指导'), findsNothing);
+      expect(find.byKey(const ValueKey('live-coach-subtitle')), findsNothing);
       for (final link in [
         CoachLink.connecting,
         CoachLink.reconnecting,
         CoachLink.unavailable,
-        CoachLink.idle,
       ]) {
         await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
-        expect(find.text('Lina · 正在指导'), findsNothing, reason: '$link');
-        expect(find.text('Lina'), findsOneWidget, reason: '$link');
+        expect(find.text('Lina 在线'), findsNothing, reason: '$link');
       }
-    });
-
-    testWidgets('the sync line is only there while the coach is', (t) async {
-      phone(t);
-      await t.pumpWidget(wrap(Scaffold(body: overlay())));
-      expect(find.byKey(const ValueKey('live-coach-subtitle')), findsOneWidget);
-      for (final link in [CoachLink.unavailable, CoachLink.reconnecting]) {
-        await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
-        expect(
-          find.byKey(const ValueKey('live-coach-subtitle')),
-          findsNothing,
-          reason: '$link',
-        );
-      }
-      await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
-      expect(find.byKey(const ValueKey('live-coach-subtitle')), findsNothing);
     });
 
     testWidgets('muted coach says so', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
-      expect(find.text('Lina · 已静音'), findsOneWidget);
+      expect(find.text('Lina 已静音'), findsOneWidget);
+    });
+
+    testWidgets('pause and end are locked, not hidden, before the set starts', (
+      t,
+    ) async {
+      phone(t);
+      var mute = 0, pause = 0, end = 0;
+      await t.pumpWidget(
+        wrap(
+          Scaffold(
+            body: LiveOverlay(
+              exerciseName: '徒手深蹲',
+              reps: 0,
+              targetReps: 12,
+              setIndex: 1,
+              totalSets: 3,
+              link: CoachLink.ready,
+              bubble: const CoachBubble(),
+              paused: false,
+              muted: false,
+              preparing: true,
+              onToggleMute: () => mute++,
+              onPause: () => pause++,
+              onClose: () {},
+              onEndSet: () => end++,
+            ),
+          ),
+        ),
+      );
+      // 三个按钮一直在原位，静音不会因为另外两个收起来而跑到正中间。
+      expect(find.byKey(const ValueKey('live-mute')), findsOneWidget);
+      expect(find.byKey(const ValueKey('live-pause')), findsOneWidget);
+      expect(find.byKey(const ValueKey('live-endset')), findsOneWidget);
+      final muteX = t.getCenter(find.byKey(const ValueKey('live-mute'))).dx;
+      final pauseX = t.getCenter(find.byKey(const ValueKey('live-pause'))).dx;
+      expect(muteX, lessThan(pauseX));
+      await t.tap(find.byKey(const ValueKey('live-mute')));
+      await t.tap(find.byKey(const ValueKey('live-pause')));
+      await t.tap(find.byKey(const ValueKey('live-endset')));
+      expect([mute, pause, end], [1, 0, 0], reason: '只有静音能点');
     });
 
     testWidgets('the status pill only shows when there is a status', (t) async {

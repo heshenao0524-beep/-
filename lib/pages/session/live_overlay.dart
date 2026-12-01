@@ -36,6 +36,7 @@ class LiveOverlay extends StatelessWidget {
     required this.paused,
     required this.muted,
     required this.onToggleMute,
+    this.preparing = false,
     this.status,
     this.statusOk = true,
     this.consecutiveErrors = 0,
@@ -68,6 +69,9 @@ class LiveOverlay extends StatelessWidget {
   final bool muted;
   final VoidCallback onToggleMute;
 
+  /// 还没开始数（准备、倒数）：只有静音有意义，暂停和结束本组点了也没效果，不显示。
+  final bool preparing;
+
   /// 画面上方的状态条，如“动作稳定·继续保持”“未检测到人”。没有就不显示。
   final String? status;
   final bool statusOk;
@@ -90,12 +94,8 @@ class LiveOverlay extends StatelessWidget {
             top: 8,
             child: Row(
               children: [
-                RoundIconButton(
-                  icon: paused ? Icons.play_arrow : Icons.pause,
-                  tooltip: paused ? '继续' : '暂停',
-                  dark: true,
-                  onPressed: onPause,
-                ),
+                // 暂停只在底部按钮栏留一个，左上角这个和它重复，换成占位让标题居中。
+                const SizedBox(width: 46, height: 46),
                 Expanded(
                   child: Text(
                     exerciseName,
@@ -163,6 +163,17 @@ class LiveOverlay extends StatelessWidget {
                 _setProgress(),
                 const SizedBox(height: 10),
                 _linkChip(),
+                if (consecutiveErrors > 0) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    '同类错误连续 $consecutiveErrors 次',
+                    key: const ValueKey('live-consecutive'),
+                    style: const TextStyle(
+                      color: Colors.orangeAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -173,7 +184,13 @@ class LiveOverlay extends StatelessWidget {
               top: 190,
               child: Center(child: _statusPill()),
             ),
-          Positioned(left: 16, right: 16, bottom: 12, child: _coachPanel()),
+          // Center 把胶囊收窄到按钮的宽度，准备阶段只有静音一个按钮时不撑满整行。
+          Positioned(
+            left: 16,
+            right: 16,
+            bottom: 12,
+            child: Center(child: _coachPanel()),
+          ),
         ],
       ),
     );
@@ -221,7 +238,7 @@ class LiveOverlay extends StatelessWidget {
 
   Widget _linkChip() {
     final label = switch (link) {
-      CoachLink.ready => 'Lina 正在看',
+      CoachLink.ready => muted ? 'Lina 已静音' : 'Lina 在线',
       CoachLink.connecting => 'Lina 连接中…',
       CoachLink.reconnecting => '网络较差，重连中',
       CoachLink.unavailable =>
@@ -300,115 +317,52 @@ class LiveOverlay extends StatelessWidget {
     ),
   );
 
+  /// 底部一条窄的按钮栏：静音、暂停（准备阶段是开始）、结束本组。
+  /// 不放头像和字幕，画面留给摄像头；教练在不在线看右上角的标签。
+  ///
+  /// 三个按钮的位置一直不变。准备、倒数阶段暂停和结束本组还没有对象，变暗不可点，
+  /// 但不收起来：一收起来，静音就跑到正中间，一进训练它又回到左边，手指瞄着
+  /// 中间点就会点到不同的东西。
   Widget _coachPanel() => Container(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
     decoration: BoxDecoration(
-      color: SessionColors.darkStage.withValues(alpha: 0.94),
-      borderRadius: BorderRadius.circular(26),
+      color: SessionColors.darkStage.withValues(alpha: 0.55),
+      borderRadius: BorderRadius.circular(32),
       border: Border.all(color: Colors.white12),
     ),
-    child: Column(
+    child: Row(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Row(
-          children: [
-            const CoachOrb(size: 44),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    // 没连上时不能说「正在指导」，连接状态由旁边的标签说。
-                    muted
-                        ? 'Lina · 已静音'
-                        : (link == CoachLink.ready ? 'Lina · 正在指导' : 'Lina'),
-                    key: const ValueKey('live-coach-title'),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  // 教练没连上或静音时，不能说“语音与画面同步”。
-                  if (link == CoachLink.ready && !muted)
-                    const Text(
-                      '语音与画面同步',
-                      key: ValueKey('live-coach-subtitle'),
-                      style: TextStyle(color: Colors.white54, fontSize: 11),
-                    ),
-                ],
-              ),
-            ),
-            if (consecutiveErrors > 0)
-              Text(
-                '同类错误连续 $consecutiveErrors 次',
-                key: const ValueKey('live-consecutive'),
-                style: const TextStyle(
-                  color: Colors.orangeAccent,
-                  fontSize: 12,
-                ),
-              ),
-          ],
+        _round(
+          muted ? Icons.volume_off : Icons.volume_up,
+          muted ? '取消静音' : '静音 Lina',
+          onToggleMute,
+          key: const ValueKey('live-mute'),
         ),
-        if (!bubble.isEmpty) ...[
-          const SizedBox(height: 12),
-          if (bubble.line.isNotEmpty)
-            Text(
-              '“${bubble.line}”',
-              key: const ValueKey('live-bubble'),
-              style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                height: 1.3,
-              ),
-            ),
-          if (bubble.detail.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                bubble.detail,
-                style: const TextStyle(color: Colors.white60, fontSize: 12),
-              ),
-            ),
-        ],
-        const SizedBox(height: 14),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            _round(
-              muted ? Icons.volume_off : Icons.volume_up,
-              muted ? '取消静音' : '静音 Lina',
-              onToggleMute,
-              key: const ValueKey('live-mute'),
-            ),
-            const SizedBox(width: 18),
-            if (onStart != null)
-              _round(
-                Icons.play_arrow,
-                '开始',
-                onStart,
-                primary: true,
-                key: const ValueKey('live-start'),
-              )
-            else
-              _round(
-                paused ? Icons.play_arrow : Icons.pause,
-                paused ? '继续' : '暂停',
-                onPause,
-                primary: true,
-                key: const ValueKey('live-pause'),
-              ),
-            const SizedBox(width: 18),
-            _round(
-              Icons.stop,
-              '结束本组',
-              onEndSet,
-              key: const ValueKey('live-endset'),
-            ),
-          ],
+        const SizedBox(width: 18),
+        if (onStart != null)
+          _round(
+            Icons.play_arrow,
+            '开始',
+            onStart,
+            primary: true,
+            key: const ValueKey('live-start'),
+          )
+        else
+          _round(
+            paused ? Icons.play_arrow : Icons.pause,
+            paused ? '继续' : '暂停',
+            preparing ? null : onPause,
+            primary: true,
+            key: const ValueKey('live-pause'),
+          ),
+        const SizedBox(width: 18),
+        _round(
+          Icons.stop,
+          '结束本组',
+          preparing ? null : onEndSet,
+          key: const ValueKey('live-endset'),
         ),
       ],
     ),
@@ -422,17 +376,25 @@ class LiveOverlay extends StatelessWidget {
     Key? key,
   }) => Tooltip(
     message: tip,
-    child: Material(
-      key: key,
-      color: primary ? SessionColors.lime : Colors.white.withValues(alpha: 0.1),
-      shape: const CircleBorder(),
-      child: InkWell(
-        customBorder: const CircleBorder(),
-        onTap: onTap,
-        child: SizedBox(
-          width: primary ? 58 : 50,
-          height: primary ? 58 : 50,
-          child: Icon(icon, color: primary ? SessionColors.ink : Colors.white),
+    child: Opacity(
+      opacity: onTap == null ? 0.35 : 1,
+      child: Material(
+        key: key,
+        color: primary
+            ? SessionColors.lime
+            : Colors.white.withValues(alpha: 0.1),
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: primary ? 58 : 50,
+            height: primary ? 58 : 50,
+            child: Icon(
+              icon,
+              color: primary ? SessionColors.ink : Colors.white,
+            ),
+          ),
         ),
       ),
     ),

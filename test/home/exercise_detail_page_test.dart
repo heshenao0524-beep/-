@@ -67,10 +67,10 @@ void main() {
     await startGuidance(tester, find.text('看完了，摆放手机'));
     await tester.tap(find.text('看完了，摆放手机'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('摆好了，开始'));
+    await tester.tap(find.text('开始摆放机位'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('准备好了'));
-    await tester.pump();
+    // 这里没有教练：训练界面没有「准备好了」按钮，两秒后自己进倒计时。
+    await tester.pump(const Duration(seconds: 3));
     // 倒计时是每秒一次的定时器，pumpAndSettle 不会等它，显式推进 3 秒。
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();

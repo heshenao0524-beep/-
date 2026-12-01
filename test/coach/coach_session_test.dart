@@ -303,18 +303,26 @@ void main() {
   });
 
   group('he talks during training', () {
-    test('mid-set: she answers him first, ahead of counting', () async {
+    test('mid-set: the server already answers him, we add nothing', () async {
+      // 全量收音：服务端在他说完的那一刻就自动回他了，转写晚到再要一条回复只会重复。
       bridge.controller.add(const UserTranscript('这个重量是不是太轻了'));
       await pump();
-      final obs = bridge.observations.last;
-      expect(obs.respond, isTrue);
-      expect(
-        obs.priority,
-        ObservationPriority.high,
-        reason: '比报数（normal）高，报数不会掐掉她',
+      expect(bridge.observations, isEmpty);
+    });
+
+    test('a transcript that arrives right after a tool call adds nothing', () async {
+      // 他说「继续」：模型调了工具，工具结果已经让她开口，晚几十毫秒到的转写不能再顶掉它。
+      machine.go(TrainingState.resting);
+      bridge.controller.add(
+        const ToolCallEvent(
+          ToolCall(callId: 'x', name: 'extend_rest', arguments: {'seconds': 30}),
+        ),
       );
-      expect(obs.text, contains('这个重量是不是太轻了'));
-      expect(obs.text, contains('他正在做这一组'));
+      await pump();
+      final before = bridge.observations.length;
+      bridge.controller.add(const UserTranscript('再休息一会儿'));
+      await pump();
+      expect(bridge.observations.length, before);
     });
 
     test('resting: she still answers', () async {
@@ -456,7 +464,7 @@ void main() {
       session.beginCountdown();
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
-      expect(obs.text, contains('倒数3、2、1'));
+      expect(obs.text, contains('3、2、1，开始'));
       await rebuild();
       final n = bridge.observations.length;
       session.beginCountdown(); // guiding：不该再带倒数
@@ -525,7 +533,7 @@ void main() {
   });
 
   group('listen mode follows the state', () {
-    test('demo and done are muted, rest and pause intent-only', () async {
+    test('only done is muted, demo, camera guide, countdown, rest and pause intent-only', () async {
       bridge.modes.clear(); // 先清掉旧会话的记录，只数新会话按状态设的收音
       await rebuild(initial: TrainingState.prepareDemo);
       machine
@@ -540,7 +548,7 @@ void main() {
         ..go(TrainingState.guiding)
         ..go(TrainingState.completed);
       expect(bridge.modes, [
-        ListenMode.muted, // 建会话时：prepareDemo
+        ListenMode.intentOnly, // 建会话时：prepareDemo
         ListenMode.intentOnly, // prepareCameraGuide
         ListenMode.full, // prepareReadyCheck
         ListenMode.intentOnly, // prepareCountdown
@@ -894,6 +902,17 @@ void main() {
       // 不给还没做的那一次的数：她会在他还没动时就报“5”。
       expect(back, isNot(contains('第5次')));
       expect(back, contains('这一轮不用报数'));
+    });
+
+    test('flapping in and out of the frame makes her speak once, not every time', () {
+      // 检测一抖动，画面会一会儿在一会儿不在：只有第一次让她开口，其余只记下事实。
+      session.personAway(true);
+      session.personAway(false);
+      session.personAway(true);
+      session.personAway(false);
+      final spoken = bridge.observations.where((o) => o.respond).length;
+      expect(spoken, 1);
+      expect(bridge.observations.length, 4, reason: '事实照样写进上下文');
     });
 
     test('away does nothing outside a set', () async {

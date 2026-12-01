@@ -130,7 +130,7 @@ class ObservationBuilder {
   }) {
     final b = StringBuffer();
     if (firstExerciseOfDay) {
-      b.writeln('[观察] 机位已摆好，当天第一个动作：$exerciseName');
+      b.writeln('[观察] 他进了训练，当天第一个动作：$exerciseName');
       if (partOfDay != null) b.writeln('现在是$partOfDay');
       if (nickname != null && nickname.isNotEmpty) b.writeln('他叫$nickname');
       if (todayBodyPart != null) b.writeln('今天练$todayBodyPart');
@@ -138,13 +138,16 @@ class ObservationBuilder {
       if (bodyStatusNote != null) b.writeln('他最近说过：$bodyStatusNote');
       if (firstTimeUser) b.writeln('他第一次使用，需要简单告诉他有事随时可以跟你说');
     } else {
-      b.writeln('[观察] 机位已摆好，换到下一个动作：$exerciseName');
+      b.writeln('[观察] 他进了训练，换到下一个动作：$exerciseName');
       if (lastTimeNote != null) b.writeln('这个动作上次的情况：$lastTimeNote');
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
+    b.writeln('他刚点了开始摆放机位，屏幕上是摄像头实时画面，他在放手机、走到器械前');
     b.write(
-      '[需要回应] 像真人教练一样问他“准备好了吗”，一两句话就够；'
-      '他说准备好或点按钮后系统会倒数3、2、1',
+      '[需要回应] 像真人教练一样，一两句话：让器械和他整个人都进画面，'
+      '再问他“准备好了吗”，放好了、准备好了就跟你说一声；这页没有按钮，他只能开口告诉你。'
+      '他明确表示准备好了（比如“好了”“来吧”“站好了”）后系统会倒数3、2、1；'
+      '还在调整就陪他调，别催',
     );
     return b.toString();
   }
@@ -181,8 +184,8 @@ class ObservationBuilder {
 
   /// 进入 3-2-1 倒计时（prepareCountdown）。
   String countdown() =>
-      '[观察] 他确认准备好了，屏幕开始倒数3、2、1，倒数结束自动开始这一组\n'
-      '[需要回应] 用语音带他倒数3、2、1，短促有力，说完就停';
+      '[观察] 他确认准备好了，这一组马上开始，屏幕上的数字会跟着你说的走\n'
+      '[需要回应] 只说一遍“3、2、1，开始”，数字短促有力、间隔均匀，不要加别的字，说完就停';
 
   /// 连续错误达到预警阈值（默认 4 次，可配置）。同一连续段只发一次。
   String errorWarning({required int consecutive}) =>

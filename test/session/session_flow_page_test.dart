@@ -20,6 +20,10 @@ import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+/// 「准备好了吗」那条观察。示范页、摆放手机页的开场观察排在它前面。
+Obs readyObservation(List<Obs> all) =>
+    all.firstWhere((o) => o.text.contains('准备好了吗'));
+
 class Obs {
   Obs(this.text, this.respond);
   final String text;
@@ -226,17 +230,27 @@ void main() {
   /// 倒计时页走 3、2、1：计时器是每秒一跳的周期计时器。
   Future<void> throughCountdown(WidgetTester t) async {
     await t.pump();
-    await t.pump(const Duration(seconds: 3));
+    await t.pump(const Duration(seconds: 6));
     await t.pump();
+  }
+
+  /// 用户说「准备好了」：训练界面里没有按钮，确认只走教练的 confirm_ready 工具。
+  Future<void> sayReady(WidgetTester t) async {
+    bridge.controller.add(
+      const ToolCallEvent(
+        ToolCall(callId: 'ready', name: 'confirm_ready', arguments: {}),
+      ),
+    );
+    await pumpAsync(t);
   }
 
   /// 走完准备阶段：演示 → 机位 → 准备好了吗 → 倒计时 → 组中。
   Future<void> toSet(WidgetTester t) async {
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t); // 教练在机位引导页建立连接
-    await t.tap(find.text('摆好了，开始'));
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t); // 教练问“准备好了吗”
-    await t.tap(find.text('准备好了'));
+    await sayReady(t);
     await throughCountdown(t);
   }
 
@@ -244,7 +258,7 @@ void main() {
   Future<void> toReadyCheck(WidgetTester t) async {
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    await t.tap(find.text('摆好了，开始'));
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
   }
 
@@ -304,14 +318,17 @@ void main() {
     unawaited(bridge.controller.close());
   });
 
-  testWidgets('starts on the demo page and the coach stays silent there', (
+  testWidgets('starts on the demo page and the coach opens with the demo intro', (
     t,
   ) async {
     await open(t);
+    await pumpAsync(t);
     expect(find.text('看完了，摆放手机'), findsOneWidget);
     expect(find.text('徒手深蹲'), findsWidgets);
-    expect(started, isEmpty, reason: '演示页不建立教练连接');
-    expect(bridge.observations, isEmpty);
+    expect(started, ['徒手深蹲'], reason: '进页面就连教练，示范页她才能开口');
+    expect(bridge.observations, hasLength(1));
+    expect(bridge.observations.single.text, contains('示范视频'));
+    expect(bridge.observations.single.respond, isTrue);
   });
 
   group('demo video address', () {
@@ -366,8 +383,8 @@ void main() {
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
     expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     expect(started, ['徒手深蹲']);
-    expect(bridge.observations.first.text, contains('当天第一个动作：徒手深蹲'));
-    expect(bridge.observations.first.text, contains('准备好了吗'));
+    expect(readyObservation(bridge.observations).text, contains('当天第一个动作：徒手深蹲'));
+    expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
     expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     expect(bridge.modes.last, ListenMode.full, reason: '组中全量收音');
   });
@@ -377,23 +394,78 @@ void main() {
       await open(t);
       await t.tap(find.text('看完了，摆放手机'));
       await pumpAsync(t);
-      expect(find.text('摆好了，开始'), findsOneWidget);
-      expect(bridge.observations, isEmpty, reason: '机位页还不问准备好了吗');
-      await t.tap(find.text('摆好了，开始'));
+      expect(find.text('开始摆放机位'), findsOneWidget);
+      expect(
+        bridge.observations.where((o) => o.text.contains('准备好了吗')),
+        isEmpty,
+        reason: '机位页还不问准备好了吗',
+      );
+      await t.tap(find.text('开始摆放机位'));
       await pumpAsync(t);
-      expect(find.text('准备好了'), findsOneWidget);
-      expect(bridge.observations.single.text, contains('准备好了吗'));
+      expect(find.text('准备好了'), findsNothing, reason: '训练界面里没有准备好了按钮');
+      expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
+      expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
     });
 
-    testWidgets('tapping ready counts down 3, 2, 1 and only then goes', (
+    testWidgets('ready check shows the camera and does not count yet', (
       t,
     ) async {
       await open(t);
       await toReadyCheck(t);
-      await t.tap(find.text('准备好了'));
+      expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
+      expect(find.text('准备好了'), findsNothing, reason: '没有准备好了按钮');
+      expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+    });
+
+    testWidgets('the numbers follow the coach voice, not a fixed clock', (
+      t,
+    ) async {
+      await open(t);
+      await toReadyCheck(t);
+      await sayReady(t);
       await t.pump();
       expect(find.text('3'), findsOneWidget);
-      expect(find.byKey(const ValueKey('fake-camera')), findsNothing);
+      expect(
+        find.byKey(const ValueKey('fake-camera')),
+        findsOneWidget,
+        reason: '摆好手机后一直是摄像头画面，倒数的数字叠在上面',
+      );
+      // 教练还没开口：数字不往前走。
+      await t.pump(const Duration(milliseconds: 1500));
+      expect(find.text('3'), findsOneWidget);
+      // 她开口了，整句「3、2、1，开始」8 个字、2100 毫秒：2 在 525、1 在 1050、开始在 1575（再加 100 的缓冲）。
+      bridge.controller.add(const CoachAudioStart('cd1'));
+      await t.pump();
+      bridge.controller.add(
+        const CoachReplyComplete('cd1', '3、2、1，开始', 2100),
+      );
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('3'), findsOneWidget, reason: '她还没说到 2');
+      await t.pump(const Duration(milliseconds: 200));
+      expect(find.text('2'), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text('1'), findsOneWidget);
+      expect(
+        embedded!.runtime()!.machine.state,
+        TrainingState.prepareCountdown,
+        reason: '还没说到「开始」，不能开始数',
+      );
+      await t.pump(const Duration(milliseconds: 600));
+      await t.pump();
+      expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+    });
+
+    testWidgets('no voice: wait two seconds, then one number a second', (
+      t,
+    ) async {
+      await open(t);
+      await toReadyCheck(t);
+      await sayReady(t);
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      expect(find.text('3'), findsOneWidget);
       await t.pump(const Duration(seconds: 1));
       expect(find.text('2'), findsOneWidget);
       await t.pump(const Duration(seconds: 1));
@@ -401,6 +473,22 @@ void main() {
       await t.pump(const Duration(seconds: 1));
       await t.pump();
       expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+    });
+
+    testWidgets('a reply that is not a countdown still gets him into the set', (
+      t,
+    ) async {
+      await open(t);
+      await toReadyCheck(t);
+      await sayReady(t);
+      await t.pump();
+      bridge.controller.add(const CoachAudioStart('cd2'));
+      await t.pump();
+      bridge.controller.add(const CoachReplyComplete('cd2', '好嘞，准备开始', 2000));
+      await t.pump();
+      await t.pump(const Duration(seconds: 4));
+      await t.pump();
       expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     });
 
@@ -436,13 +524,76 @@ void main() {
     testWidgets('the countdown only enters the set once', (t) async {
       await open(t);
       await toReadyCheck(t);
-      await t.tap(find.text('准备好了'));
+      await sayReady(t);
       await t.pump();
-      await t.pump(const Duration(seconds: 4));
+      await t.pump(const Duration(seconds: 7));
       await t.pump();
       expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
       expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     });
+  });
+
+  testWidgets('the rest page comes as soon as the wrap-up reply is in', (
+    t,
+  ) async {
+    await open(t);
+    await toSet(t);
+    embedded!.onCount(9);
+    embedded!.onSetStopped('user_stop', 9);
+    await t.pump();
+    expect(find.text('第 1 组完成 · 休息一下'), findsNothing, reason: '还在等收尾');
+    // 收尾回复生成完了，音频还在播：不用等它播完（可能十秒）、也不用等超时。
+    bridge.controller.add(const CoachAudioStart('wrap'));
+    bridge.controller.add(
+      const CoachReplyComplete('wrap', '这一组做得不错，休息一下。', 10240),
+    );
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 50));
+    expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+  });
+
+  testWidgets('without a reply the rest page still comes within 2.5 seconds', (
+    t,
+  ) async {
+    await open(t);
+    await toSet(t);
+    embedded!.onCount(9);
+    embedded!.onSetStopped('user_stop', 9);
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 2600));
+    await t.pump();
+    expect(find.text('第 1 组完成 · 休息一下'), findsOneWidget);
+  });
+
+  testWidgets('pausing yourself does not keep the coach line from before', (
+    t,
+  ) async {
+    await open(t);
+    await toSet(t);
+    bridge.controller.add(const CoachTranscript('r1', '我这边看不到你了'));
+    await pumpAsync(t);
+    await t.tap(find.byKey(const ValueKey('live-pause')));
+    await t.pump();
+    expect(find.text('训练已暂停'), findsOneWidget);
+    expect(find.textContaining('我这边看不到你了'), findsNothing);
+  });
+
+  testWidgets('tapping end set answers at once, before the coach finishes', (
+    t,
+  ) async {
+    await open(t);
+    await toSet(t);
+    embedded!.onCount(5);
+    await t.pump();
+    await t.tap(find.byKey(const ValueKey('live-endset')));
+    await t.pump();
+    // 收尾语音要说几秒才会切页，这几秒里界面不能没反应。
+    expect(find.text('这一组结束了，Lina 在帮你总结…'), findsOneWidget);
+    // 再点没有用：三个按钮都锁住了，不会重复收组。
+    final before = bridge.observations.length;
+    await t.tap(find.byKey(const ValueKey('live-endset')));
+    await t.pump();
+    expect(bridge.observations.length, before);
   });
 
   testWidgets('the count the camera reports shows on the overlay', (t) async {
@@ -454,12 +605,13 @@ void main() {
     expect(find.text('/ 12'), findsOneWidget);
   });
 
-  testWidgets('the coach transcript becomes the bubble', (t) async {
+  testWidgets('the coach transcript is not shown as a caption', (t) async {
     await open(t);
     await toSet(t);
     bridge.controller.add(const CoachTranscript('r1', '七，手腕立住'));
     await pumpAsync(t);
-    expect(find.text('“七，手腕立住”'), findsOneWidget);
+    expect(find.text('“七，手腕立住”'), findsNothing, reason: '训练界面不显示教练字幕');
+    expect(find.text('Lina 在线'), findsOneWidget);
   });
 
   testWidgets('ending the set goes to the review page with the real numbers', (
@@ -704,8 +856,13 @@ void main() {
       final told = bridge.observations
           .skip(before)
           .where((o) => o.text.contains('他回到镜头前了'));
-      expect(told, hasLength(1));
-      expect(told.single.respond, isTrue);
+      expect(told, hasLength(1), reason: '回来的事实照样告诉教练');
+      // 刚因为离开开过口，20 秒内回来只记下事实，不再让她说一句（检测一抖动就不会连环开口）。
+      expect(told.single.respond, isFalse);
+      final left = bridge.observations
+          .skip(before)
+          .where((o) => o.text.contains('看不到他了'));
+      expect(left.single.respond, isTrue, reason: '第一次离开她要开口');
     });
 
     testWidgets('the set number follows the page into the second set', (
@@ -789,7 +946,7 @@ void main() {
       await memory.addBodyStatus('最近膝盖不舒服');
       await open(t);
       await toSet(t);
-      final opening = bridge.observations.first.text;
+      final opening = readyObservation(bridge.observations).text;
       expect(opening, contains('他叫小雨'));
       expect(opening, contains('上次的情况：'));
       expect(opening, contains('重量17.5公斤'));
@@ -809,7 +966,7 @@ void main() {
       expect(text, contains('训练目标：减脂'));
       expect(text, contains('伤病注意：膝盖'));
       // 昵称和记忆走开场事实（askReady 观察），不占提示词。
-      final opening = bridge.observations.first.text;
+      final opening = readyObservation(bridge.observations).text;
       expect(opening, contains('他叫小雨'));
       expect(opening, contains('最近膝盖不舒服'));
     });
@@ -823,7 +980,7 @@ void main() {
       await memory.setEnabled(false);
       await open(t);
       await toSet(t);
-      final opening = bridge.observations.first.text;
+      final opening = readyObservation(bridge.observations).text;
       expect(opening, isNot(contains('上次')));
       expect(opening, isNot(contains('膝盖')));
       expect(opening, isNot(contains('第一次使用')), reason: '关着记忆也不做首次引导');
@@ -833,14 +990,14 @@ void main() {
     testWidgets('a brand new user gets the first-time hint', (t) async {
       await open(t);
       await toSet(t);
-      expect(bridge.observations.first.text, contains('第一次使用'));
+      expect(readyObservation(bridge.observations).text, contains('第一次使用'));
     });
 
     testWidgets('a returning user does not', (t) async {
       await memory.recordSet(last());
       await open(t);
       await toSet(t);
-      expect(bridge.observations.first.text, isNot(contains('第一次使用')));
+      expect(readyObservation(bridge.observations).text, isNot(contains('第一次使用')));
     });
 
     testWidgets('what the coach is asked to remember is saved', (t) async {
@@ -1080,7 +1237,7 @@ void main() {
       bridge = FakeBridge();
       await open(t);
       await toSet(t);
-      final opening = bridge.observations.first.text;
+      final opening = readyObservation(bridge.observations).text;
       expect(opening, contains('上次的情况：'));
       expect(opening, contains('做了1组，每组12次'));
       expect(opening, isNot(contains('第一次使用')));
@@ -1145,6 +1302,15 @@ void main() {
       await t.pump();
       await t.tap(find.text('结束训练'));
       await t.pump();
+      // 先问一句，防止误触：点「继续训练」不会结束。
+      expect(find.text('要结束今天的训练吗？'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('finish-cancel')));
+      await t.pumpAndSettle();
+      expect(find.text('今天的训练完成了'), findsNothing);
+      await t.tap(find.text('结束训练'));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('finish-confirm')));
+      await t.pumpAndSettle();
       expect(find.text('今天的训练完成了'), findsOneWidget);
       expect(find.text('共 1 组，累计 9 次'), findsOneWidget);
       await t.pump(const Duration(seconds: 9));
@@ -1744,9 +1910,10 @@ void main() {
     );
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    await t.tap(find.text('摆好了，开始'));
+    await t.tap(find.text('开始摆放机位'));
     await t.pump();
-    await t.tap(find.text('准备好了'));
+    // 教练起不来：没有语音确认，也没有按钮，两秒后自己进倒计时，不把人困在准备阶段。
+    await t.pump(const Duration(seconds: 3));
     await throughCountdown(t);
     expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
     embedded!.onCount(5);
@@ -1829,9 +1996,9 @@ void main() {
         await pumpAsync(t);
       }
       // 走到组中，连接状态才显示在覆盖层上。
-      await t.tap(find.text('摆好了，开始'));
+      await t.tap(find.text('开始摆放机位'));
       await pumpAsync(t);
-      await t.tap(find.text('准备好了'));
+      await sayReady(t);
       await throughCountdown(t);
     }
 
@@ -1839,7 +2006,7 @@ void main() {
       await openWithFlakyCoach(t, failures: 1);
       expect(attempts, 2);
       expect(find.byKey(const ValueKey('live-reconnect')), findsNothing);
-      expect(find.text('Lina 正在看'), findsOneWidget);
+      expect(find.text('Lina 在线'), findsOneWidget);
     });
 
     testWidgets('it gives up after the retries and shows a reconnect button', (
@@ -1858,7 +2025,7 @@ void main() {
       await pumpAsync(t);
       expect(attempts, 3);
       expect(find.byKey(const ValueKey('live-reconnect')), findsNothing);
-      expect(find.text('Lina 正在看'), findsOneWidget);
+      expect(find.text('Lina 在线'), findsOneWidget);
     });
 
     testWidgets('no button while the coach is online', (t) async {

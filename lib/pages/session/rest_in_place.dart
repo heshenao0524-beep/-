@@ -139,10 +139,10 @@ class _RestInPlaceState extends State<RestInPlace> {
                 children: [
                   LimeButton(title: next, onPressed: widget.onNext),
                   const SizedBox(height: 10),
-                  const Text(
-                    '也可以说“开始下一组”',
-                    key: ValueKey('rest-hint'),
-                    style: TextStyle(color: Colors.white54, fontSize: 12),
+                  Text(
+                    flow.isLastSetOfExercise ? '也可以说“下一个动作”' : '也可以说“开始下一组”',
+                    key: const ValueKey('rest-hint'),
+                    style: const TextStyle(color: Colors.white54, fontSize: 12),
                   ),
                 ],
               ),

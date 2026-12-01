@@ -86,7 +86,7 @@ class CameraGuidePage extends StatelessWidget {
                   padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
                   children: [
                     Text(
-                      '把手机摆好，我就开始带你练',
+                      '点开始后会打开摄像头画面，对着器械调好角度',
                       key: const ValueKey('camera-title'),
                       style: const TextStyle(
                         fontSize: 24,
@@ -118,7 +118,7 @@ class CameraGuidePage extends StatelessWidget {
                 child: Column(
                   children: [
                     LimeButton(
-                      title: '摆好了，开始',
+                      title: '开始摆放机位',
                       icon: Icons.check,
                       onPressed: onConfirm,
                     ),

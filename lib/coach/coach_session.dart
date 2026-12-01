@@ -372,16 +372,26 @@ class CoachSession {
   }
 
   /// 他离开画面 / 回来了（这一组没结束）。像真人教练一样招呼他，次数不清零。
+  /// 上一次因为「离开/回来」开口的时间。检测一抖动或他在镜头边缘走动，画面会一会儿
+  /// 在一会儿不在，不能每切一次她就说一句（真机上 40 秒说了十几遍「别跑了」）。
+  DateTime? _lastAwaySpeechAt;
+  static const _awayCooldown = Duration(seconds: 20);
+
   void personAway(bool away) {
     if (machine.state != TrainingState.guiding) return;
     _sync?.reportEvent('person_away', {'away': away});
+    final now = DateTime.now();
+    final last = _lastAwaySpeechAt;
+    final speak = last == null || now.difference(last) >= _awayCooldown;
+    if (speak) _lastAwaySpeechAt = now;
     bridge.sendObservation(
       away
           ? '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
                 '[需要回应] 该你开口了'
           : '[观察] 他回到镜头前了，这一组已经做了${orchestrator.repCount}次，下一次还没开始，这一轮不用报数\n'
                 '[需要回应] 该你开口了',
-      respond: true,
+      // 冷却内只记下事实，不触发语音。
+      respond: speak,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
     );
@@ -418,9 +428,28 @@ class CoachSession {
   ///
   /// 真人教练会先听人说话，报数可以晚一拍。所以他说话这一轮优先级高于报数：
   /// 报数会让位，她先回应他。她自己判断怎么回，我们只告诉她现在在什么状态。
+  ListenMode _listenMode = ListenMode.full;
+
+  /// 最近一次处理完工具调用的时间。
+  DateTime? _lastToolAt;
+
+  /// 工具调用之后，同一句话的转写才到（真机上晚 50 毫秒到几百毫秒）。
+  static const _toolTranscriptWindow = Duration(seconds: 3);
+
   void _answerUser(String text) {
     final t = text.trim();
     if (t.isEmpty) return;
+    // 全量收音时，服务端在他说完的那一刻就已经自动回他了，这里再要一条回复只会
+    // 重复、或者把正在说的那句顶掉（真机上「累了就歇会儿」说了两遍、回复被吞）。
+    // 只听意图时服务端自发的回复会被取消，才需要我们自己发观察让她回应、调工具。
+    if (_listenMode != ListenMode.intentOnly) return;
+    // 这句话刚由工具调用处理过（比如他说「准备好了」→ confirm_ready → 倒数），
+    // 工具结果已经让教练开口了，转写晚到的那一条不能再顶掉它。
+    final lastTool = _lastToolAt;
+    if (lastTool != null &&
+        DateTime.now().difference(lastTool) < _toolTranscriptWindow) {
+      return;
+    }
     final s = machine.state;
     if (s == TrainingState.completed) return;
     if (_farewellSent) return; // 已经道别，不再接话
@@ -522,6 +551,7 @@ class CoachSession {
 
   /// 工具调用：先按 8 状态校验，不合法时把原因告诉教练，由它用自然的话转述。
   void _onToolCall(ToolCall call) {
+    _lastToolAt = DateTime.now();
     final s = machine.state;
     Map<String, Object?> deny(String why) => {'ok': false, 'reason': why};
     Map<String, Object?> result;
@@ -694,7 +724,14 @@ class CoachSession {
   bool _toolNeedsReply(String tool, Map<String, Object?> result) {
     // end_session 成功后页面会让教练说结束语（sayFarewell），不再另说一句，
     // 否则她会先回一句工具结果、再说一遍道别。被拒绝（还没得到确认）时仍要开口去问他。
-    const silentWhenOk = {'adjust_weight', 'end_session'};
+    // confirm_ready / start_set 成功后页面进倒计时，倒数那条观察会让她说「3、2、1」，
+    // 工具结果再要一条回复就会把倒数说两遍（真机上出现过）。
+    const silentWhenOk = {
+      'adjust_weight',
+      'end_session',
+      'confirm_ready',
+      'start_set',
+    };
     if (silentWhenOk.contains(tool) && result['ok'] == true) return false;
     // 没做成的要让他知道，哪怕是在休息或暂停里：他是开口让你做的，不是你主动说话。
     if (result['ok'] != true) return true;
@@ -704,18 +741,22 @@ class CoachSession {
   /// 休息、强制暂停、结束后教练不主动说话。
   bool get _speechAllowed => machine.state.coachMaySpeakUnprompted;
 
-  /// 状态决定收音：演示和结束静音；机位引导、倒计时、休息、暂停只听意图；
+  /// 状态决定收音：结束静音；演示、机位引导、倒计时、休息、暂停只听意图；
   /// 准备好了吗和组中全量收音。
   void _applyListenMode(TrainingState s) {
-    bridge.setListenMode(switch (s) {
+    final mode = switch (s) {
       _ when _farewellSent => ListenMode.muted,
-      TrainingState.prepareDemo || TrainingState.completed => ListenMode.muted,
+      TrainingState.completed => ListenMode.muted,
+      // 示范页教练要开场介绍动作：只听意图，她自己要说的话照常出声。
+      TrainingState.prepareDemo => ListenMode.intentOnly,
       TrainingState.prepareCameraGuide ||
       TrainingState.prepareCountdown ||
       TrainingState.resting ||
       TrainingState.forcedPause => ListenMode.intentOnly,
       _ => ListenMode.full,
-    });
+    };
+    _listenMode = mode;
+    bridge.setListenMode(mode);
   }
 
   Future<void> dispose() async {

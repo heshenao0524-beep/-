@@ -857,6 +857,103 @@ void main() {
       expect(events.whereType<Disconnected>(), isEmpty);
     });
 
+    group('同一句话不说第二遍', () {
+      const line = '第二组收工，整体节奏很稳，手腕也注意得不错。休息一会儿，准备下一组。';
+
+      Future<void> say(String rid, String text) async {
+        transport.emit('response.created', {'response': {'id': rid}});
+        transport.emit('response.audio_transcript.delta',
+            {'response_id': rid, 'delta': text});
+        transport.emit('response.audio.delta', audioDelta(frame(), rid: rid));
+        await pump();
+      }
+
+      Future<void> finish(String rid) async {
+        transport.emit('response.done', {'response': {'id': rid, 'status': 'completed'}});
+        await pump();
+      }
+
+      test('上一条刚说完，原样再说一遍：当场取消，音频不播', () async {
+        await say('r1', line);
+        await finish('r1');
+        final played = sink.written;
+        clock = 30000;
+        await say('r2', line);
+        expect(transport.sentOf('response.cancel'), hasLength(1));
+        expect(sink.written, played, reason: '重复的这句不出声');
+        expect(events.whereType<CoachTranscript>().where((e) => e.responseId == 'r2'),
+            isEmpty);
+        expect(events.whereType<LeakDetected>(), isEmpty, reason: '不是泄露，也不补发');
+      });
+
+      test('过了 45 秒就不算重复', () async {
+        await say('r1', line);
+        await finish('r1');
+        clock = 60000;
+        await say('r2', line);
+        expect(transport.sentOf('response.cancel'), isEmpty);
+      });
+
+      test('他刚说过话（再说一次）：照说', () async {
+        await say('r1', line);
+        await finish('r1');
+        clock = 5000;
+        transport.emit('input_audio_buffer.speech_started');
+        await pump();
+        clock = 8000;
+        await say('r2', line);
+        expect(transport.sentOf('response.cancel'), isEmpty);
+      });
+
+      test('短句不拦：倒数每一组都一样', () async {
+        await say('r1', '3、2、1，开始');
+        await finish('r1');
+        clock = 20000;
+        await say('r2', '3、2、1，开始');
+        expect(transport.sentOf('response.cancel'), isEmpty);
+      });
+
+      test('只是开头相似、后面不一样：长度够了才比，说到不一样的地方就不会拦', () async {
+        await say('r1', line);
+        await finish('r1');
+        clock = 20000;
+        await say('r2', '第二组收工，整体节奏很稳，不过最后几次手腕塌了。');
+        expect(transport.sentOf('response.cancel'), isEmpty);
+      });
+    });
+
+    test('cancel 的拒绝回执晚到、此时 create 已发出：不能当成 create 被拒', () async {
+      // 真机上的顺序：倒数观察顶掉还在收尾的 confirm_ready 回复 → 发 cancel 并排队 →
+      // 那条回复正常结束，立刻补发倒数的 create → cancel 的拒绝回执才到。
+      // 回执被当成 create 被拒，阶段和发声槽清零，倒数回复一开口就被当成
+      // 「服务端自发的」取消，倒数没人说。
+      bridge.setListenMode(ListenMode.intentOnly);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      bridge.sendObservation(
+        '倒数',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.sentOf('response.cancel'), hasLength(1));
+      transport.emit('response.done', replyDone);
+      await pump();
+      expect(transport.sentOf('response.create'), hasLength(1),
+          reason: '旧回复结束，补发倒数');
+      transport.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'message': 'Conversation has no active response.',
+        },
+      });
+      await pump();
+      transport.emit('response.created', {'response': {'id': 'r2'}});
+      transport.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
+      await pump();
+      expect(transport.sentOf('response.cancel'), hasLength(1),
+          reason: '倒数是我们要的回复，不能被取消');
+      expect(sink.written, greaterThan(0), reason: '倒数要出声');
+    });
+
     test('create 被拒：阶段回 idle、丢弃标记清掉，下一条回复照常播', () async {
       final t = FakeTransport(autoReply: false);
       final b = shortWait(t);

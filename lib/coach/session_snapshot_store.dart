@@ -18,10 +18,18 @@ class SessionSnapshotStore {
 
   static String _key(String userId) => 'lina_session_snapshot_v1_$userId';
 
+  /// 快照最后一次保存的时间（毫秒）。单独存，不动后端契约里的快照字段。
+  static String _savedKey(String userId) =>
+      'lina_session_snapshot_saved_at_v1_$userId';
+
   /// 保存快照。未登录（userId 为空）时不落盘。
   Future<void> save(String userId, SessionSnapshot snapshot) async {
     if (userId.isEmpty) return;
     await _kv.write(_key(userId), jsonEncode(snapshot.toJson()));
+    await _kv.write(
+      _savedKey(userId),
+      DateTime.now().millisecondsSinceEpoch.toString(),
+    );
   }
 
   /// 读取快照。没有快照或存储损坏时返回 null，不能让训练起不来。
@@ -38,9 +46,22 @@ class SessionSnapshotStore {
     }
   }
 
+  /// 快照最后一次保存的时间。没记过（旧版本留下的快照）或读不出来返回 null。
+  Future<DateTime?> savedAt(String userId) async {
+    if (userId.isEmpty) return null;
+    try {
+      final raw = await _kv.read(_savedKey(userId));
+      final ms = int.tryParse(raw ?? '');
+      return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// 清除快照（会话正常结束或用户放弃恢复时调用）。
   Future<void> clear(String userId) async {
     if (userId.isEmpty) return;
     await _kv.delete(_key(userId));
+    await _kv.delete(_savedKey(userId));
   }
 }

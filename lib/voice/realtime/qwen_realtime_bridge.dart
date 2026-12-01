@@ -138,6 +138,19 @@ class QwenRealtimeBridge implements RealtimeBridge {
   bool _leaked = false;
   bool _leakRetried = false;
 
+  // ── 同一句话不说第二遍 ─────────────────────────────────
+  //
+  // 真机上教练把上一组的收尾原样又说了一遍；检测一抖，「别跑了」连说十几次。
+  // 提示词管不住，这里本地拦：新回复的字幕开头和上一条几乎一字不差，就当场取消。
+  // 他刚说过话（再说一次、听不清）、安全提醒、短句（倒数）都不拦。
+  String _lastReplyText = '';
+  int _lastReplyAtMs = -1000000;
+  int _lastUserSpeechAtMs = -1000000;
+  bool _repeatDropped = false;
+  static const _repeatWindowMs = 45000;
+  static const _repeatMinChars = 14;
+  static const _userQuietMs = 20000;
+
   /// 取消之后到达的在途音频帧直接丢弃，直到下一条回复开始。
   bool _dropIncomingAudio = false;
 
@@ -331,6 +344,13 @@ class QwenRealtimeBridge implements RealtimeBridge {
     DateTime? expiresAt,
   }) {
     if (_closed || _session == null) return;
+    // 常驻诊断：每条观察进来时的情况。只记开头，不含用户的话和档案。
+    final head = text.replaceAll('\n', ' ');
+    linaLog(
+      logArea,
+      '观察 ${priority.name} respond=$respond phase=${_phase.name} '
+      '槽=${_slot.active?.id}：${head.substring(0, head.length < 24 ? head.length : 24)}',
+    );
     final id = ++_nextId;
     final t1 = _nowMs();
 
@@ -370,6 +390,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       _leakRetried = false;
     }
     if (_responseBusy) {
+      linaLog(logArea, '观察排队：回复还没结束 phase=$_phase rid=$_currentResponseId');
       // 服务端上一条回复还没结束：现在触发会被拒绝。槽先空出来，
       // 等 responseDone（或超过 cancelWait）后补触发。
       _slot.release(id);
@@ -399,6 +420,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   /// 本地丢弃当前回复：剩下的音频不播、字幕不发，播放缓冲清空。
   void _dropCurrent({bool byUser = false}) {
+    linaLog(logArea, '丢弃当前回复 byUser=$byUser phase=$_phase');
     if (_responseBusy) {
       _dropActive = true;
       _dropIncomingAudio = true;
@@ -508,6 +530,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
   /// 等旧回复结束的期限到了：不强发 create，按服务端阶段催它结束。
   void _onPendingDeadline() {
     _pendingTimer = null;
+    linaLog(logArea, '等旧回复结束超时 phase=$_phase rid=$_currentResponseId');
     switch (_phase) {
       case _ResponsePhase.idle:
         _flushPendingReply();
@@ -597,12 +620,15 @@ class QwenRealtimeBridge implements RealtimeBridge {
   void _onEvent(RealtimeEvent e) {
     switch (e) {
       case ResponseCreated(:final responseId):
+        // 我们自己要求的回复在 created 之前就占着槽；服务端自发的此刻还没有
+        // （_newResponse 里才会给它补占一个）。
+        final requestedByUs = _slot.active != null;
         _newResponse(responseId);
         _onResponseStarted(newBoundary: true);
-        if (_listenMode == ListenMode.intentOnly) {
-          // 只要转写：服务端一开口就取消，这一路从头到尾都不要。
-          final active = _slot.active;
-          if (active != null) _slot.release(active.id);
+        // 只要转写：用户说话触发的服务端自动回复，一开口就取消。
+        // 我们自己要求的回复（开场、倒数、准备好了吗）照常说，
+        // 否则摆放手机页和倒计时页教练永远开不了口。
+        if (_listenMode == ListenMode.intentOnly && !requestedByUs) {
           _dropActive = true;
           _dropIncomingAudio = true;
           _cancelNow();
@@ -611,12 +637,14 @@ class QwenRealtimeBridge implements RealtimeBridge {
         if (!_attachResponse(responseId)) return;
         _transcript.write(text);
         _checkLeak();
+        _checkRepeat();
       case CoachTextDone(:final responseId, :final text):
         if (!_attachResponse(responseId)) return;
         _transcript
           ..clear()
           ..write(text);
         _checkLeak();
+        _checkRepeat();
         _emitCoachTranscript();
       case CoachAudioDelta(:final responseId, :final pcm):
         _onAudioData(responseId, pcm);
@@ -625,8 +653,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
       case ResponseFinished(:final responseId, :final status):
         _onResponseDone(responseId, cancelled: status == 'cancelled');
       case SpeechStarted():
+        _lastUserSpeechAtMs = _nowMs();
         _onUserSpeech();
       case UserHeard(text: final text) when text.isNotEmpty:
+        _lastUserSpeechAtMs = _nowMs();
         _leakRetried = false;
         linaLog(logArea, '听到用户：$text');
         if (!_events.isClosed) _events.add(UserTranscript(text));
@@ -663,6 +693,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _transcript.clear();
     _transcriptEmitted = false;
     _leaked = false;
+    _repeatDropped = false;
     _firstAudioSeen = false;
     _adoptSlot();
   }
@@ -758,6 +789,10 @@ class QwenRealtimeBridge implements RealtimeBridge {
   void _onResponseDone(String responseId, {required bool cancelled}) {
     // 迟到/重复的 done：没有跟踪中的回复，别把新一轮的阶段误清。
     if (_phase == _ResponsePhase.idle) return;
+    linaLog(
+      logArea,
+      '回复结束 rid=$responseId 当前=$_currentResponseId cancelled=$cancelled',
+    );
     if (responseId.isNotEmpty &&
         _currentResponseId.isNotEmpty &&
         responseId != _currentResponseId) {
@@ -790,8 +825,17 @@ class QwenRealtimeBridge implements RealtimeBridge {
         '${_firstAudioSeen ? '' : '（没有收到音频）'}',
       );
       if (text.isNotEmpty) _session?.recordAssistant(text);
+      if (text.length >= _repeatMinChars) {
+        _lastReplyText = text;
+        _lastReplyAtMs = _nowMs();
+      }
       if (_firstAudioSeen) {
         _replyText = text;
+        if (_replyBytes > 0 && !_events.isClosed) {
+          final ms = _replyBytes ~/ _bytesPerMs;
+          linaLog(logArea, '回复完成 音频${ms}ms：$text');
+          _events.add(CoachReplyComplete(rid, text, ms));
+        }
         if (_playingUntilMs <= _nowMs()) {
           if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
         } else {
@@ -845,6 +889,24 @@ class QwenRealtimeBridge implements RealtimeBridge {
     if (heard.isEmpty) return;
     linaLog(logArea, '他只听到：「$heard」');
     _session?.createItem(role: 'system', text: interruptedNotice(heard));
+  }
+
+  void _checkRepeat() {
+    if (_repeatDropped || _leaked || _dropActive) return;
+    final last = _lastReplyText;
+    if (last.length < _repeatMinChars) return;
+    final now = _nowMs();
+    if (now - _lastReplyAtMs > _repeatWindowMs) return;
+    if (now - _lastUserSpeechAtMs < _userQuietMs) return;
+    if (_slot.active?.priority == ObservationPriority.safety) return;
+    final said = stripStageCues(_transcript.toString());
+    if (said.length < _repeatMinChars || !last.startsWith(said)) return;
+    _repeatDropped = true;
+    _leaked = true; // 借用泄露的拦截：音频不播、字幕不发
+    linaLog(logArea, '重复回复，已拦截：$said');
+    cancelCurrentResponse();
+    final active = _slot.active;
+    if (active != null) _slot.release(active.id);
   }
 
   void _checkLeak() {
@@ -924,6 +986,17 @@ class QwenRealtimeBridge implements RealtimeBridge {
       linaLog(logArea, '音色 $voice 不可用，改用默认音色');
       return;
     }
+    // 「没有进行中的回复」只会是 cancel 的拒绝回执，和现在在不在创建中无关：
+    // cancel 发出时旧回复已经结束，回执晚到，这时新的 create 可能已经发出去了。
+    // 不能当成 create 被拒（会把阶段和发声槽清掉，之后那条回复一开口就被当成
+    // 服务端自发的取消，倒数和换动作后的开场就这样没人说）。
+    if (message.toLowerCase().contains('no active response')) {
+      if (_phase == _ResponsePhase.cancelling) {
+        // 服务端早已结束，当作 done 收尾。
+        _onResponseDone(_currentResponseId, cancelled: true);
+      }
+      return;
+    }
     // create 被拒：这条回复永远不会有 responseDone，阶段回 idle、槽放掉、丢弃标记清掉。
     if (_phase == _ResponsePhase.creating) {
       _resetResponseState();
@@ -934,11 +1007,6 @@ class QwenRealtimeBridge implements RealtimeBridge {
       }
       _flushPendingReply();
       return;
-    }
-    // cancel 被拒「没有进行中的回复」：服务端早已结束，当作 done 收尾。
-    if (_phase == _ResponsePhase.cancelling &&
-        message.toLowerCase().contains('no active response')) {
-      _onResponseDone(_currentResponseId, cancelled: true);
     }
   }
 

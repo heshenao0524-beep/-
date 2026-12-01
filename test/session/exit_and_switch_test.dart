@@ -81,11 +81,15 @@ void main() {
 
   /// 走完准备阶段：机位引导 → 准备好了吗 → 3-2-1 倒计时 → guiding。
   Future<void> throughPrepare(WidgetTester t) async {
-    await t.tap(find.text('摆好了，开始'));
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
-    await t.tap(find.text('准备好了'));
-    await t.pump();
-    await t.pump(const Duration(seconds: 3));
+    bridge.controller.add(
+      const ToolCallEvent(
+        ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
+      ),
+    );
+    await pumpAsync(t);
+    await t.pump(const Duration(seconds: 6));
     await t.pump();
   }
 
@@ -479,6 +483,9 @@ void main() {
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
     await throughPrepare(t);
+    // 教练不可用：没有语音确认，准备阶段两秒后自己进倒计时，这里再补上这一段。
+    await t.pump(const Duration(seconds: 3));
+    await t.pump(const Duration(seconds: 3));
     embedded!.onCount(_ex1.reps);
     embedded!.onSetStopped('user_stop', _ex1.reps);
     await pumpAsync(t);

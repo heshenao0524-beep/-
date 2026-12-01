@@ -451,6 +451,14 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
                 if (mounted) unawaited(_start());
               });
             }
+          } else if (widget.embedded?.autoStart == true &&
+              _phase == _SetPhase.idle) {
+            // 摄像头在准备阶段（问准备好了吗、倒计时）就开着，人早就选定了：
+            // 进入 guiding 后 autoStart 才变 true，这时不是「新目标」，也要开始。
+            widget.embedded?.onStatus('已识别到你 · 开始这一组', true);
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) unawaited(_start());
+            });
           }
         }
       }
