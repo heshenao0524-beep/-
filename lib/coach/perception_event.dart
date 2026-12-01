@@ -31,10 +31,19 @@ class FormErrorEvent extends PerceptionEvent {
     required this.repIndex,
     this.side,
     this.confidence = 1.0,
+    this.cue,
+    this.severity,
   });
 
   final String errorType;
   final int repIndex;
+
+  /// 规则自带的中文提示（比如「打开幅度别过大，两臂与肩成一线即可」）。教练要纠正时
+  /// 可以参考，比一个笼统的标签具体；没有就为空。
+  final String? cue;
+
+  /// 规则给的严重程度（如 high / medium / low），没有就为空。
+  final String? severity;
 
   /// 'left' / 'right'，没有左右之分时为 null。
   final String? side;

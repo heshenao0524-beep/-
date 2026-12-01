@@ -1,5 +1,10 @@
+import 'dart:async';
+
+import '../utils/lina_log.dart';
 import '../voice/realtime/realtime_bridge.dart';
+import 'action_coverage.dart';
 import 'coach_config.dart';
+import 'cue_scheduler.dart';
 import 'observation_builder.dart';
 import 'perception_event.dart';
 import 'set_stats.dart';
@@ -41,9 +46,52 @@ class Orchestrator {
   /// 已被闸门丢弃的动作错误数，用于日志和验收。
   int droppedFormErrors = 0;
 
-  String? _currentError;
-  String? _currentErrorSide;
-  String? _pendingError;
+  /// 这一次动作的错误：顶点之前到的。一次动作可以有好几个，别互相覆盖。
+  final List<_Err> _currentErrors = [];
+
+  /// 上一次动作结束后才确认的错误（SDK 的纠错常常晚到），并入下一次观察。
+  final List<_Err> _pendingErrors = [];
+
+  /// 这个动作形态检测能到什么程度，由教练运行时按动作 id 设置。
+  ActionCoverage coverage = ActionCoverage.live;
+
+  /// 这个动作的要领（一条一句），组中带教用。
+  List<String> keyPoints = const [];
+
+  late final CueScheduler _cues = CueScheduler(minGapReps: config.minGapReps);
+
+  /// 每种错误上次让她开口的时间：同一种错误隔一会儿再提，不连环催。
+  final Map<String, DateTime> _errorSpokenAt = {};
+
+  /// 上一次动作有错、这一次没有时，是哪个错：用来说「改过来了」。
+  String? _prevRepError;
+
+  /// 用户明确说「我没犯这个错」的那些问题。这一组里不再提，只记着他不认。
+  final Set<String> _disputed = {};
+
+  /// 他不认这个问题：本组后面不再提，已经排着要说的也撤掉。
+  /// [name] 是他说的名字（可能不是完整标签），按包含关系对上已出现过的标签；
+  /// 对不上就按原话记。返回实际记下的标签。
+  String dispute(String name) {
+    final n = name.trim();
+    String label = n;
+    for (final k in {
+      ...stats.errors.keys,
+      ..._currentErrors.map((e) => e.label),
+      ..._pendingErrors.map((e) => e.label),
+    }) {
+      if (k.contains(n) || n.contains(k)) {
+        label = k;
+        break;
+      }
+    }
+    _disputed.add(label);
+    stats.dispute(label);
+    _currentErrors.removeWhere((e) => e.label == label);
+    _pendingErrors.removeWhere((e) => e.label == label);
+    linaLog('coach', '用户反驳：$label，本组不再提');
+    return label;
+  }
 
   /// 最近一条感知事件（错误或正面反馈），给提示词变量 {latest_event} 用。
   String? _latestEvent;
@@ -63,15 +111,15 @@ class Orchestrator {
 
   /// 当前状态的一句话说明，给 {stage_hint} 用。只陈述事实。
   String get stageHint => switch (machine.state) {
-        TrainingState.prepareDemo => '正在看动作演示，未开始检测',
-        TrainingState.prepareCameraGuide => '正在摆放手机机位，未开始检测',
-        TrainingState.prepareReadyCheck => '机位已确认，等他回答准备好了吗',
-        TrainingState.prepareCountdown => '正在倒数3、2、1，马上开始',
-        TrainingState.guiding => '正在做这一组，检测进行中',
-        TrainingState.resting => '组间休息中，不做纠正',
-        TrainingState.forcedPause => '这一组已暂停，等他选再试、跳过或结束',
-        TrainingState.completed => '训练已结束',
-      };
+    TrainingState.prepareDemo => '正在看动作演示，未开始检测',
+    TrainingState.prepareCameraGuide => '正在摆放手机机位，未开始检测',
+    TrainingState.prepareReadyCheck => '机位已确认，等他回答准备好了吗',
+    TrainingState.prepareCountdown => '正在倒数3、2、1，马上开始',
+    TrainingState.guiding => '正在做这一组，检测进行中',
+    TrainingState.resting => '组间休息中，不做纠正',
+    TrainingState.forcedPause => '这一组已暂停，等他选再试、跳过或结束',
+    TrainingState.completed => '训练已结束',
+  };
 
   /// 记录教练说过的话，观察里会带最近几句，帮助教练换说法。
   void noteCoachUtterance(String text) {
@@ -93,9 +141,16 @@ class Orchestrator {
     this.targetReps = targetReps;
     this.weightKg = weightKg ?? this.weightKg;
     repCount = 0;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    _heldPeak = null;
     if (!continuing) stats = _newStats();
-    _currentError = _currentErrorSide = _pendingError = null;
+    _currentErrors.clear();
+    _pendingErrors.clear();
     _consecutiveCorrect = 0;
+    _prevRepError = null;
+    _disputed.clear();
+    _cues.reset();
   }
 
   /// 换了一个新动作：上一个动作报的重量不带到这个动作的组里。
@@ -120,22 +175,39 @@ class Orchestrator {
   /// 纠错闸门：只有 guiding 才记录动作错误，其他状态直接丢弃并计数。
   /// resting 不做纠正；准备阶段根本不开检测。
   void _onFormError(FormErrorEvent e) {
+    final where = e.side == null ? '' : '（${e.side}）';
     if (!machine.state.acceptsFormErrors) {
       droppedFormErrors++;
+      linaLog(
+        'coach',
+        '纠错丢弃：${e.errorType}$where 第${e.repIndex}次，状态 ${machine.state.name} 不收',
+      );
       return;
     }
     stats.addError(e.errorType, e.repIndex, side: e.side);
-    _consecutiveCorrect = 0;
-    _latestEvent = '第${e.repIndex}次出现${e.errorType}'
-        '${e.side == null ? '' : '（${e.side == 'left' ? '左手' : '右手'}）'}';
-    if (e.repIndex > repCount) {
-      // 这次动作的顶点还没到：写入本次观察。
-      _currentError = e.errorType;
-      _currentErrorSide = e.side;
-    } else {
-      // 顶点已经报过数：并入下一次动作的观察，写作“上一次”。
-      _pendingError = e.errorType;
+    if (_disputed.contains(e.errorType)) {
+      // 他说过没犯：记录照留（复盘要看），但不再拿它去打扰他。
+      linaLog('coach', '纠错静音：${e.errorType} 第${e.repIndex}次，他已经反驳过');
+      return;
     }
+    _consecutiveCorrect = 0;
+    _latestEvent =
+        '第${e.repIndex}次出现${e.errorType}'
+        '${e.side == null ? '' : '（${e.side == 'left' ? '左手' : '右手'}）'}';
+    final err = _Err(e.errorType, e.side, e.repIndex, e.cue);
+    final into = e.repIndex > repCount ? _currentErrors : _pendingErrors;
+    if (!into.any((x) => x.label == err.label && x.side == err.side)) {
+      into.add(err);
+    }
+    final held = _heldPeak != null;
+    linaLog(
+      'coach',
+      '纠错收到：${e.errorType}$where 第${e.repIndex}次'
+          '${e.cue == null ? '' : '，规则提示：${e.cue}'}'
+          '，${held ? '这一次正压着等结果，一起说' : e.repIndex > repCount ? '并入这一次的观察' : '晚到，并入下一次'}',
+    );
+    // 这一次顶点正压着等结果：错误来了，同一批的错误都进来后马上交给教练。
+    if (held) scheduleMicrotask(_releaseHeldPeak);
   }
 
   void _onRepPhase(RepPhaseEvent e) {
@@ -152,12 +224,21 @@ class Orchestrator {
         // 这样本次的用时也在本次的观察里。
         final ms = e.concentricMs;
         if (ms != null) stats.addConcentric(e.repIndex, ms);
-        if (_currentError == null && _pendingError == null) {
-          _consecutiveCorrect++;
-          _latestEvent = '第${e.repIndex}次完成，未检测到错误';
+        _releaseHeldPeak(); // 上一次还压着没说（这一次已经到顶点了）：先交出去
+        // 顶点只是这一次动作的最高点，纠错要等回位、SDK 确认这一次才出（常常晚 1~2 秒）。
+        // 这时就说「这一次没问题 / 改对了」，紧跟着的纠错会推翻它（真机上连续几次先夸后报错）。
+        // 所以没有错误的一次先压住，等这一次确认（end）或最多 [CoachConfig.verdictWait]，
+        // 期间错误到了就带着错误一起说。
+        final clean = _currentErrors.isEmpty && _pendingErrors.isEmpty;
+        if (clean && config.verdictWait > Duration.zero) {
+          _heldPeak = e;
+          _holdTimer = Timer(config.verdictWait, _releaseHeldPeak);
+          return;
         }
-        _announcePeak(e);
+        _settlePeak(e);
       case RepPhase.end:
+        // 这一次确认了，纠错（如果有）紧跟着在同一批里到：让它们先进来再交给教练。
+        if (_heldPeak?.repIndex == e.repIndex) scheduleMicrotask(_releaseHeldPeak);
         // SDK 确认这一次时，适配器带来被认下的那一次的发力时长。顶点是第一次翻转时报的，
         // 被拒绝的尝试可能占了它。这里只改记录，不再报一遍。
         final ms = e.concentricMs;
@@ -169,30 +250,139 @@ class Orchestrator {
     }
   }
 
+  /// 压着没说的一次顶点（没有错误的那种），等纠错结果。
+  RepPhaseEvent? _heldPeak;
+  Timer? _holdTimer;
+
+  void _releaseHeldPeak() {
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    final e = _heldPeak;
+    if (e == null) return;
+    _heldPeak = null;
+    if (machine.state != TrainingState.guiding) return;
+    _settlePeak(e);
+  }
+
+  /// 记下这一次的结论（有没有检测到错误），再交给教练。
+  void _settlePeak(RepPhaseEvent e) {
+    if (_currentErrors.isEmpty && _pendingErrors.isEmpty) {
+      switch (coverage) {
+        case ActionCoverage.live:
+          _consecutiveCorrect++;
+          _latestEvent = '第${e.repIndex}次完成，未检测到错误';
+        case ActionCoverage.postRep:
+          _latestEvent = '第${e.repIndex}次完成，暂未收到纠错（纠错在动作结束后才出）';
+        case ActionCoverage.none:
+          // 没有形态检测的动作不能说「未检测到错误」：那等于告诉她动作没问题。
+          _latestEvent = '第${e.repIndex}次完成（本动作没有形态检测）';
+      }
+    }
+    _announcePeak(e);
+  }
+
   /// 每一下动作都把事实交给她，并给她一个回合：说不说、说什么由她自己判断。
-  /// 通道上只做一件事：她一句话还没说完，新的一下不去切断它（见 VoiceSlot），
+  ///
+  /// 带着错误的这一轮提到 high、有效期放宽：纠错晚一两秒照样有用，不能因为她上一句
+  /// 还没说完就丢掉（实测 11 次里只说了 6 次，错误还在发出去的那一刻就清了）。
+  /// 同一种错误 [CoachConfig.errorCooldown] 内只催一次，其余当事实带着。
+  /// 没有错误时按进度带教（过半、最后几次、要领、速度、改对了、肯定），见 [CueScheduler]。
+  /// 通道上只做一件事：她一句话还没说完，普通的一下不去切断它（见 VoiceSlot），
   /// 这一下的事实照样进了上下文。
   void _announcePeak(RepPhaseEvent e) {
+    final current = List<_Err>.of(_currentErrors);
+    final pending = List<_Err>.of(_pendingErrors);
+    _currentErrors.clear();
+    _pendingErrors.clear();
+    final all = [...current, ...pending];
+    final now = _clock();
+    final fresh = [
+      for (final x in all)
+        if (now.difference(_errorSpokenAt[x.label] ?? _never) >=
+            config.errorCooldown)
+          x,
+    ];
+    final urgent = fresh.isNotEmpty;
+
+    CoachingCue? cue;
+    String? recovered;
+    if (all.isEmpty) {
+      recovered = _prevRepError;
+      if (config.cuesEnabled) {
+        cue = _cues.next(
+          repIndex: e.repIndex,
+          targetReps: targetReps,
+          consecutiveCorrect: _consecutiveCorrect,
+          coverage: coverage,
+          recoveredFrom: recovered,
+          pace: stats.paceSeconds,
+          keyPoints: keyPoints,
+        );
+      }
+    }
+    _prevRepError = all.isEmpty ? null : all.first.label;
+
+    String describe(_Err x) =>
+        '${x.label}${x.side == null ? '' : '，${_sideName(x.side!)}'}';
+    final first = current.isNotEmpty ? current.first : null;
+    final rest = [
+      for (final x in current.skip(first == null ? 0 : 1)) describe(x),
+    ];
+    final late = pending.map(describe).toList();
     final text = builder.peak(
       setIndex: setIndex,
       repIndex: e.repIndex,
       targetReps: targetReps,
       stats: stats,
       recentUtterances: List.unmodifiable(_recent),
-      currentError: _currentError,
-      currentErrorSide: _currentErrorSide,
-      pendingError: _pendingError,
+      currentError: first?.label,
+      currentErrorSide: first?.side,
+      pendingError: late.isEmpty ? null : late.first,
+      moreErrors: [...rest, ...late.skip(1)],
+      sdkCue: (fresh.isEmpty ? null : fresh.first.cue),
+      urgent: urgent,
+      coachingCue: cue?.text,
+      coverageNote: coverageNote(coverage),
       growth: growth,
     );
-    _currentError = _currentErrorSide = _pendingError = null;
+    for (final x in fresh) {
+      _errorSpokenAt[x.label] = now;
+    }
+    // 纠错用 coaching：比报数要紧，但不切断她正在说的话（连着出错时会把每一句掐成半截）。
+    final priority = urgent
+        ? ObservationPriority.coaching
+        : ObservationPriority.normal;
+    linaLog(
+      'coach',
+      '报数观察：第${e.repIndex}次 ${priority.name}'
+          '${all.isEmpty ? '' : '，错误 ${all.map(describe).join('、')}'
+                    '${urgent ? '' : '（冷却内，只当事实）'}'}'
+          '${cue == null ? '' : '，带教 ${cue.kind}'}',
+    );
     bridge.sendObservation(
       text,
       respond: true,
-      priority: ObservationPriority.normal,
-      maxOutputTokens: config.maxSetReplyTokens,
-      expiresAt: _clock().add(config.peakObservationTtl),
+      priority: priority,
+      maxOutputTokens: urgent
+          ? config.errorReplyTokens
+          : (cue != null ? config.cueReplyTokens : config.maxSetReplyTokens),
+      expiresAt: now.add(
+        urgent
+            ? config.errorObservationTtl
+            : (cue != null
+                  ? config.cueObservationTtl
+                  : config.peakObservationTtl),
+      ),
     );
   }
+
+  static final _never = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static String _sideName(String side) => switch (side) {
+    'left' => '左手',
+    'right' => '右手',
+    _ => side,
+  };
 
   /// 一组结束：请教练一句收尾。状态迁移（guiding → resting）由页面的
   /// SessionFlow.finishSet 在收尾语音说完后执行，这里不动状态机。
@@ -200,6 +390,15 @@ class Orchestrator {
   /// [reps] 是训练页屏幕上的次数（SDK 确认过的），以它为准告诉教练做了几次。
   void endSet({bool clean = false, int? reps}) {
     if (machine.state != TrainingState.guiding) return;
+    // 最后一次还压着没说：收尾话本来就会讲这一组，不再单独说一句再被收尾打断
+    // （高优先级撞高优先级会在回复刚创建时取消，真机上收尾话因此丢过）。
+    final held = _heldPeak;
+    _holdTimer?.cancel();
+    _holdTimer = null;
+    _heldPeak = null;
+    if (held != null) {
+      linaLog('coach', '第${held.repIndex}次压着没说，收尾话会带上，不单独说');
+    }
     if (reps != null) {
       repCount = reps;
       // 屏幕上的次数是 SDK 确认过的。报过数但没被确认的那一次，用时和错误不属于这一组。
@@ -219,4 +418,14 @@ class Orchestrator {
       priority: ObservationPriority.high,
     );
   }
+}
+
+/// 一个待说的错误。
+class _Err {
+  const _Err(this.label, this.side, this.repIndex, this.cue);
+
+  final String label;
+  final String? side;
+  final int repIndex;
+  final String? cue;
 }

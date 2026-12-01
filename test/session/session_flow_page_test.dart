@@ -852,6 +852,8 @@ void main() {
       await intoSecondSet(t);
       final before = bridge.observations.length;
       embedded!.onAway?.call(true);
+      // 要持续不在一小会儿才让教练开口（检测一抖就丢人不算）。
+      await t.pump(const Duration(seconds: 7));
       embedded!.onAway?.call(false);
       final told = bridge.observations
           .skip(before)
@@ -1732,7 +1734,12 @@ void main() {
         const RepPhaseEvent(4000, phase: RepPhase.peak, repIndex: 4),
       );
       embedded!.onCount(4);
-      await t.pump();
+      // 最新一次的纠错可能还在路上，再来一次干净的，连续段才算断。
+      embedded!.runtime()!.session.onPerception(
+        const RepPhaseEvent(5000, phase: RepPhase.peak, repIndex: 5),
+      );
+      embedded!.onCount(5);
+      await t.pump(const Duration(seconds: 3));
       expect(find.byKey(const ValueKey('live-consecutive')), findsNothing);
     });
 

@@ -61,6 +61,19 @@ const trainingTools = <ToolDef>[
         '暂停页里他说再试，也可以调用，会接着做。',
   ),
   ToolDef(
+    name: 'dispute_error',
+    description:
+        '他说你提醒的某个问题他没有犯时调用，比如“我没塌腕”“我没有耸肩”。'
+        '调用后这一组不再提这个问题，也会记下他不认。只在他明确反驳时调用，不要自己猜。',
+    parameters: {
+      'type': 'object',
+      'properties': {
+        'error': {'type': 'string', 'description': '他不认的那个问题，如：塌腕、耸肩'},
+      },
+      'required': ['error'],
+    },
+  ),
+  ToolDef(
     name: 'save_preference',
     description:
         '他明确说出对你带练方式的要求时调用，比如“少说点”“多鼓励我”“别叫我名字”。'

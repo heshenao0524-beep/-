@@ -1,7 +1,15 @@
 import 'dart:typed_data';
 
 /// 观察优先级：safety 不会被报数打断。
-enum ObservationPriority { safety, high, normal }
+///
+/// - safety：疼痛等安全提醒，立刻切断一切。
+/// - high：该马上说的（回他的话、开场、收尾、暂停），可以切断正在说的话。
+/// - coaching：做动作时的纠错 / 带教。比 normal 要紧，但**不切断**她正在说的话：
+///   一句话没说完又被下一句切掉，用户只听到半截；排到这句说完再说，过期作废。
+/// - normal：平常的报数，正在说就只进上下文。
+///
+/// 顺序即优先级（index 越小越高），不要随意调换。
+enum ObservationPriority { safety, high, coaching, normal }
 
 /// 收音模式：full 正常对话；intentOnly 只取转写不自动回复；muted 不收音。
 enum ListenMode { full, intentOnly, muted }

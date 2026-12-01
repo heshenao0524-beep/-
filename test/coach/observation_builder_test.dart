@@ -39,7 +39,7 @@ void main() {
     expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
     expect(text, contains('还剩5次'));
-    expect(text, endsWith('这一下说不说由你定。不说就什么都不输出'));
+    expect(text, endsWith('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出'));
   });
 
   test('a clean rep is just the facts of that rep', () {

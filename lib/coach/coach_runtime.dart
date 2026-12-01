@@ -16,6 +16,7 @@ import 'coach_session.dart';
 import 'coach_tools.dart';
 import 'connection_supervisor.dart';
 import 'orchestrator.dart';
+import 'action_coverage.dart';
 import 'perception_event.dart';
 import 'sdk_perception_adapter.dart';
 import 'session_sync.dart';
@@ -141,6 +142,7 @@ class CoachRuntime {
     final next = SdkPerceptionAdapter.fromAction(action, config: config);
     if (next == null) return false;
     adapter = next;
+    session.orchestrator.coverage = coverageFor('${action['action_id']}');
     _perceptionSuspended = false;
     return true;
   }
@@ -212,7 +214,9 @@ class CoachRuntime {
     CoachConfig? config,
     TrainingSpeech? localSpeech,
   }) async {
-    final cfg = config ?? const CoachConfig();
+    final cfg =
+        config ??
+        const CoachConfig(verdictWait: Duration(milliseconds: 2500));
     final adapter = SdkPerceptionAdapter.fromAction(action, config: cfg);
     if (adapter == null) {
       linaLog('coach', '不启用：动作配置里没有相位标签 phase_labels');
@@ -235,7 +239,7 @@ class CoachRuntime {
         bridge: bridge,
         machine: stateMachine,
         config: cfg,
-      );
+      )..coverage = coverageFor('${action['action_id']}');
       final session = CoachSession(
         bridge: bridge,
         machine: stateMachine,

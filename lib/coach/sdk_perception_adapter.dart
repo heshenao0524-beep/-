@@ -321,14 +321,16 @@ class SdkPerceptionAdapter {
           : _numberFor(repId);
       if (number == null || number < 1 || number <= _ignoreRepsUpTo) continue;
       for (final id in corrections.keys) {
-        final key = '$number:${errorLabel('$id')}';
+        final side = _sideFromMessage('${corrections[id]}');
+        final key = '$number:${errorLabel('$id')}:${side ?? ''}';
         if (!_reported.add(key)) continue;
         out.add(
           FormErrorEvent(
             nowMs,
             errorType: errorLabel('$id'),
             repIndex: _offset + number,
-            side: _sideFromMessage('${corrections[id]}'),
+            side: side,
+            cue: _cueOf(corrections[id]),
           ),
         );
       }
@@ -353,17 +355,29 @@ class SdkPerceptionAdapter {
       final number = _numberFor(repId);
       if (number == null || number <= _ignoreRepsUpTo) continue;
       final label = errorLabel(code);
-      // 和动作结束的汇总去重：同一次动作同一个说法不重复发。
-      if (!_reported.add('$number:$label')) continue;
+      final side = _sideOf(e['side'], '${e['message'] ?? ''}');
+      // 和动作结束的汇总去重：同一次动作同一个说法、同一侧不重复发
+      // （左右两边各有一个问题是两条，不能被合成一条）。
+      if (!_reported.add('$number:$label:${side ?? ''}')) continue;
       out.add(
         FormErrorEvent(
           nowMs,
           errorType: label,
           repIndex: _offset + number,
-          side: _sideOf(e['side'], '${e['message'] ?? ''}'),
+          side: side,
+          cue: _cueOf(e['message']),
+          severity: e['severity'] == null ? null : '${e['severity']}',
         ),
       );
     }
+  }
+
+  /// 规则自带的提示语：只取像中文句子的，英文标识符不能进观察（教练可能念出来）。
+  static String? _cueOf(Object? message) {
+    final m = '$message'.trim();
+    if (m.isEmpty || m == 'null') return null;
+    if (!RegExp(r'[\u4e00-\u9fff]').hasMatch(m)) return null;
+    return m.length > 30 ? m.substring(0, 30) : m;
   }
 
   /// `side` 可能是 left/right，也可能是 high/low（肘高偏高偏低，不是左右）或空。
@@ -393,7 +407,7 @@ class SdkPerceptionAdapter {
     if (left != true && right != true) return null;
     final number = _numberFor(repId);
     if (number == null || number <= _ignoreRepsUpTo) return null;
-    if (!_reported.add('$number:塌腕')) return null;
+    if (!_reported.add('$number:塌腕:')) return null;
     final side = (left == true && right == true)
         ? null
         : (left == true ? 'left' : 'right');

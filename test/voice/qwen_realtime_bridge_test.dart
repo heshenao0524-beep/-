@@ -954,6 +954,108 @@ void main() {
       expect(sink.written, greaterThan(0), reason: '倒数要出声');
     });
 
+    test('用户正在说话时 create 被拒：不丢，等一会儿再发（真机上收尾整条丢过）', () async {
+      final t = FakeTransport(autoReply: false);
+      final b = shortWait(t);
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
+      await pump();
+      t.emit('session.updated', {'session': {}});
+      await connecting;
+      b.sendObservation('第 1 组结束', respond: true, priority: ObservationPriority.high);
+      expect(t.sentOf('response.create'), hasLength(1));
+      t.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'message': 'Cannot create response while user is speaking.',
+        },
+      });
+      await pump();
+      await waitMs(80);
+      expect(t.sentOf('response.create'), hasLength(2), reason: '被拒的那条补发了');
+      t.emit('response.created', {'response': {'id': 'r2'}});
+      t.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
+      await pump();
+      expect(sink.written, 1, reason: '补发的这条正常出声，不会被当成服务端自发的取消');
+    });
+
+    test('纠错在她说话时到：不切断，说完再说（不再把每一句掐成半截）', () async {
+      final t = FakeTransport(autoReply: false);
+      final b = shortWait(t);
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
+      await pump();
+      t.emit('session.updated', {'session': {}});
+      await connecting;
+      b.sendObservation(
+        '第 1 次，错误 A',
+        respond: true,
+        priority: ObservationPriority.coaching,
+        expiresAt: DateTime.now().add(const Duration(seconds: 4)),
+      );
+      expect(t.sentOf('response.create'), hasLength(1));
+      t.emit('response.created', {'response': {'id': 'r1'}});
+      t.emit('response.audio.delta', audioDelta(frame(), rid: 'r1'));
+      await pump();
+      b.sendObservation(
+        '第 2 次，错误 B',
+        respond: true,
+        priority: ObservationPriority.coaching,
+        expiresAt: DateTime.now().add(const Duration(seconds: 4)),
+      );
+      await waitMs(100); // 比 shortWait 的催促时间长：也不能去切断
+      expect(t.sentOf('response.cancel'), isEmpty, reason: '第一句还没说完，不能切断');
+      expect(t.sentOf('response.create'), hasLength(1));
+      t.emit('response.done', {
+        'response': {'id': 'r1', 'status': 'completed'},
+      });
+      await pump();
+      expect(t.sentOf('response.create'), hasLength(2), reason: '第一句说完，第二句接着说');
+    });
+
+    test('纠错排队过了有效期：作废，不补发过时的提醒', () async {
+      final t = FakeTransport(autoReply: false);
+      final b = shortWait(t);
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
+      await pump();
+      t.emit('session.updated', {'session': {}});
+      await connecting;
+      b.sendObservation('收尾', respond: true, priority: ObservationPriority.high);
+      t.emit('response.created', {'response': {'id': 'r1'}});
+      await pump();
+      b.sendObservation(
+        '错误 A',
+        respond: true,
+        priority: ObservationPriority.coaching,
+        expiresAt: DateTime.now().add(const Duration(milliseconds: 30)),
+      );
+      await waitMs(100);
+      t.emit('response.done', {
+        'response': {'id': 'r1', 'status': 'completed'},
+      });
+      await pump();
+      expect(t.sentOf('response.create'), hasLength(1), reason: '过期的不再补发');
+    });
+
+    test('一直在说话：最多补发 3 次，不无限重试', () async {
+      final t = FakeTransport(autoReply: false);
+      final b = shortWait(t);
+      final connecting = b.connect(systemPrompt: 'p', tools: const []);
+      await pump();
+      t.emit('session.updated', {'session': {}});
+      await connecting;
+      b.sendObservation('收尾', respond: true, priority: ObservationPriority.high);
+      for (var i = 0; i < 6; i++) {
+        t.emit('error', {
+          'error': {
+            'type': 'invalid_request_error',
+            'message': 'Cannot create response while user is speaking.',
+          },
+        });
+        await pump();
+        await waitMs(80);
+      }
+      expect(t.sentOf('response.create').length, lessThanOrEqualTo(4));
+    });
+
     test('create 被拒：阶段回 idle、丢弃标记清掉，下一条回复照常播', () async {
       final t = FakeTransport(autoReply: false);
       final b = shortWait(t);

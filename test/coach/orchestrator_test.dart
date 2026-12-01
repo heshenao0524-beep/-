@@ -1,5 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
+
+import 'package:flutter_lina/coach/action_coverage.dart';
 import 'package:flutter_lina/coach/coach_config.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/perception_event.dart';
@@ -71,6 +74,182 @@ void main() {
   RepPhaseEvent peak(int rep) =>
       RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep);
 
+  group('带教：纠错不丢、按进度带', () {
+    test('一次动作里有两个错误：两个都带上，不互相覆盖', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'));
+      o.onPerception(const FormErrorEvent(0, errorType: '手肘抬高', repIndex: 1, side: 'left'));
+      o.onPerception(peak(1));
+      final t = bridge.sent.single.text;
+      expect(t, contains('本次：塌腕，右手'));
+      expect(t, contains('同时还有：手肘抬高，左手'));
+    });
+
+    test('带错误的这一轮是 coaching（不切断她正在说的话）、有效期 4 秒、回复上限 70：晚一点也要说', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      o.onPerception(peak(1));
+      final s = bridge.sent.single;
+      expect(s.priority, ObservationPriority.coaching);
+      expect(s.maxTokens, 70);
+      expect(s.expiresAt, now.add(const Duration(seconds: 4)));
+      expect(s.text, contains('[需要回应]'));
+      expect(s.text, contains('最要紧的一个问题'));
+    });
+
+    test('规则自带的提示带给教练，同一种错误冷却内不再升级成催促', () {
+      o.onPerception(
+        const FormErrorEvent(0, errorType: '打开过大', repIndex: 1, cue: '两臂与肩成一线即可'),
+      );
+      o.onPerception(peak(1));
+      expect(bridge.sent.last.text, contains('规则的提示：两臂与肩成一线即可'));
+      // 下一次又是同一个错：刚说过，不当成要现在催的事。
+      o.onPerception(const FormErrorEvent(0, errorType: '打开过大', repIndex: 2));
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.priority, ObservationPriority.normal);
+      expect(bridge.sent.last.text, contains('本次：打开过大'), reason: '事实照样给');
+    });
+
+    test('没有错误的这一下明说「没有收到纠错」，免得她复读自己上一句', () {
+      o.onPerception(peak(1));
+      expect(bridge.sent.single.text, contains('这一次没有收到任何纠错'));
+      expect(bridge.sent.single.text, contains('别重复刚说过的提醒'));
+    });
+
+    test('没有形态检测的动作不说「未检测到错误」，也不夸动作标准', () {
+      o.coverage = ActionCoverage.none;
+      o.onPerception(peak(1));
+      expect(o.latestEvent, isNot(contains('未检测到错误')));
+      expect(o.consecutiveCorrect, 0);
+      expect(bridge.sent.single.text, contains('没有形态检测，只有计数'));
+    });
+
+    test('只有动作结束后才出纠错的动作：说明「没收到不等于标准」', () {
+      o.coverage = ActionCoverage.postRep;
+      o.onPerception(peak(1));
+      expect(bridge.sent.single.text, contains('不一定准'));
+      expect(bridge.sent.single.text, contains('不等于动作标准'));
+    });
+
+    test('按进度带教：过半、最后三个、最后一次各一条，带教提示那一轮回复上限 50', () {
+      for (var i = 1; i <= 12; i++) {
+        o.onPerception(peak(i));
+      }
+      final cues = {
+        for (var i = 0; i < bridge.sent.length; i++)
+          if (bridge.sent[i].text.contains('带教提示')) i + 1: bridge.sent[i],
+      };
+      expect(cues.keys, containsAll([6, 10, 12]));
+      expect(cues[6]!.text, contains('过半'));
+      expect(cues[10]!.text, contains('最后 3 次'));
+      expect(cues[12]!.text, contains('最后一次'));
+      expect(cues[6]!.maxTokens, 50);
+      expect(cues[6]!.text, contains('[需要回应]'));
+    });
+
+    test('改过来了：上一次有错、这一次没有，带一句确认', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      o.onPerception(peak(1));
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.text, contains('「塌腕」这一次改过来了'));
+    });
+
+    test('他反驳「我没塌腕」：这一组不再提，已经排着的也撤掉', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      expect(o.dispute('塌腕'), '塌腕');
+      o.onPerception(peak(1));
+      expect(bridge.sent.single.text, isNot(contains('本次：塌腕')));
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 2));
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.text, isNot(contains('塌腕，')));
+      expect(bridge.sent.last.priority, ObservationPriority.normal);
+      expect(o.stats.isDisputed('塌腕'), isTrue, reason: '记着他不认，复盘要看');
+    });
+
+    test('反驳时说的是简称也对得上已出现的标签', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '手肘抬高', repIndex: 1));
+      expect(o.dispute('手肘'), '手肘抬高');
+    });
+
+    test('新的一组重新带：过半提示每组都有，反驳不带到下一组', () {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      o.dispute('塌腕');
+      o.startSet(targetReps: 12);
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      o.onPerception(peak(1));
+      expect(bridge.sent.last.text, contains('本次：塌腕'));
+    });
+  });
+
+
+  group('干净的一次要等纠错结果再开口', () {
+    Orchestrator held(FakeBridge b) => Orchestrator(
+      bridge: b,
+      machine: machine,
+      clock: () => now,
+      config: const CoachConfig(verdictWait: Duration(milliseconds: 2500)),
+    )..startSet(targetReps: 12);
+
+    test('顶点后没错误：等到这一次确认才说，不是当场说', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(peak(1));
+        async.flushMicrotasks();
+        expect(bridge.sent, isEmpty, reason: '还不知道这一次有没有错');
+        oo.onPerception(const RepPhaseEvent(0, phase: RepPhase.end, repIndex: 1));
+        async.flushMicrotasks();
+        expect(bridge.sent.single.text, contains('第1/12次'));
+        expect(bridge.sent.single.text, contains('没有收到任何纠错'));
+      });
+    });
+
+    test('纠错晚到：和这一次一起说，不先夸后报错', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(peak(3));
+        async.elapse(const Duration(milliseconds: 900));
+        expect(bridge.sent, isEmpty);
+        oo.onPerception(const FormErrorEvent(0, errorType: '双手不同步', repIndex: 3));
+        async.flushMicrotasks();
+        final s = bridge.sent.single;
+        expect(s.priority, ObservationPriority.coaching);
+        expect(s.text, contains('双手不同步'));
+        expect(s.text, isNot(contains('没有收到任何纠错')));
+        expect(oo.consecutiveCorrect, 0, reason: '不算连续做对');
+      });
+    });
+
+    test('一直没有确认：超时也要开口，不会哑掉', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(peak(1));
+        async.elapse(const Duration(milliseconds: 2400));
+        expect(bridge.sent, isEmpty);
+        async.elapse(const Duration(milliseconds: 200));
+        expect(bridge.sent, hasLength(1));
+      });
+    });
+
+    test('下一次顶点到了而上一次还压着：先交出上一次，次序不乱', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(peak(1));
+        oo.onPerception(peak(2));
+        async.flushMicrotasks();
+        expect(bridge.sent.first.text, contains('第1/12次'));
+      });
+    });
+
+    test('收尾前压着的最后一次不单独说，只留收尾话', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(peak(12));
+        oo.endSet(reps: 12);
+        async.elapse(const Duration(seconds: 5));
+        expect(bridge.sent, hasLength(1));
+        expect(bridge.sent.single.text, contains('结束'));
+      });
+    });
+  });
+
   group('counting', () {
     test('every peak hands her the facts and a turn, no schedule in code', () {
       for (var i = 1; i <= 12; i++) {
@@ -89,7 +268,7 @@ void main() {
     test('the turn is permission, not an order, and has no script', () {
       o.onPerception(peak(1));
       final text = bridge.sent.single.text;
-      expect(text, endsWith('这一下说不说由你定。不说就什么都不输出'));
+      expect(text, endsWith('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出'));
       expect(text, isNot(contains('[需要回应]')), reason: '那个标记留给“该你开口了”的时刻');
       for (final script in ['先报', '不超过', '说什么你判断', '该你开口']) {
         expect(text, isNot(contains(script)), reason: script);

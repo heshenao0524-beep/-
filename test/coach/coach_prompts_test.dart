@@ -106,9 +106,20 @@ void main() {
       expect(p, contains('直接通过工具调用执行'));
     });
 
-    test('silence is the default between events', () {
-      expect(p, contains('默认保持沉默'));
+    test('she coaches on errors and cues, and is quiet only when neither', () {
+      // 有错误：这是她该做的事，不是「说不说由你定」。
+      expect(p, contains('「本次」或「上一次」的错误'));
+      expect(p, contains('先说它'));
+      // 有带教提示：像私教那样带一句，夸要基于真实数据。
+      expect(p, contains('带教提示'));
+      expect(p, contains('基于提示里的真实数据'));
+      // 没有形态检测的动作不能说「标准」。
+      expect(p, contains('没有形态检测'));
+      // 既没有错误也没有提示：才由她定，不说就不说。
+      expect(p, contains('既没有错误、也没有带教提示'));
+      expect(p, contains('不说就什么都不输出'));
       expect(p, contains('每组最多 1 次'));
+      expect(p, isNot(contains('默认保持沉默')));
     });
 
     test('echo of her own voice is ignored', () {

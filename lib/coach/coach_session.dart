@@ -92,7 +92,11 @@ class CoachSession {
   /// 从当前次数往回数连续出错了几次。
   int get _consecutiveErrors {
     var run = 0;
-    for (var rep = orchestrator.repCount; rep >= 1; rep--) {
+    // SDK 的纠错晚到：最新一次到顶点时它的错误通常还没来，不能因为它「暂时没错」
+    // 就把前面连续的错误段清零（真机上连错 7 次，快照里连续错误一直是 0，强制暂停从没触发）。
+    var start = orchestrator.repCount;
+    if (start >= 1 && !_errorReps.contains(start)) start--;
+    for (var rep = start; rep >= 1; rep--) {
       if (!_errorReps.contains(rep)) break;
       run++;
     }
@@ -172,6 +176,19 @@ class CoachSession {
     }
   }
 
+  /// 这一组出得最多的错误，预警和强制暂停时告诉教练「主要是哪个」，她才说得具体。
+  String? _mainError() {
+    String? best;
+    var most = 0;
+    for (final e in orchestrator.stats.errors.entries) {
+      if (e.value.count > most) {
+        most = e.value.count;
+        best = e.key;
+      }
+    }
+    return best;
+  }
+
   /// 硬阈值：连续错误到预警线发一次预警观察；到强制暂停线由代码强制进入
   /// forcedPause（页面回调），不由模型决定。做对一次连续段清零、重新武装。
   void _checkErrorThresholds() {
@@ -185,7 +202,10 @@ class CoachSession {
       _forcePauseTriggered = true;
       _sync?.reportEvent('forced_pause', {'consecutive_errors': run});
       bridge.sendObservation(
-        orchestrator.builder.forcedPause(consecutive: run),
+        orchestrator.builder.forcedPause(
+          consecutive: run,
+          main: _mainError(),
+        ),
         respond: true,
         priority: ObservationPriority.high,
         maxOutputTokens: 60,
@@ -194,7 +214,10 @@ class CoachSession {
     } else if (run >= config.warningErrors && !_warnedThisRun) {
       _warnedThisRun = true;
       bridge.sendObservation(
-        orchestrator.builder.errorWarning(consecutive: run),
+        orchestrator.builder.errorWarning(
+          consecutive: run,
+          main: _mainError(),
+        ),
         respond: true,
         priority: ObservationPriority.high,
         maxOutputTokens: 60,
@@ -215,6 +238,8 @@ class CoachSession {
     String? lastTimeNote,
     String? bodyStatusNote,
     bool firstTimeUser = false,
+    String? keyPoint,
+    String? usualError,
   }) {
     if (machine.state != TrainingState.prepareReadyCheck) return;
     orchestrator.resetForNewExercise();
@@ -231,9 +256,12 @@ class CoachSession {
         lastTimeNote: lastTimeNote,
         bodyStatusNote: bodyStatusNote,
         firstTimeUser: firstTimeUser,
+        keyPoint: keyPoint,
+        usualError: usualError,
       ),
       respond: true,
       priority: ObservationPriority.high,
+      maxOutputTokens: 90,
     );
   }
 
@@ -335,6 +363,11 @@ class CoachSession {
     bool continuing = false,
   }) {
     _safetyActive = false;
+    _awayTimer?.cancel();
+    _awayTimer = null;
+    _awayAnnounced = false;
+    _wantAway = false;
+    _setStartedAt = DateTime.now();
     // 每次开始（含强制暂停后接着做）都重置连续错误段：暂停打断了连续性，
     // 阈值要重新武装。本组已记录的错误/用时由 orchestrator.stats 按 continuing 保留。
     _errorReps.clear();
@@ -360,11 +393,16 @@ class CoachSession {
 
   /// 休息还剩不多：像真人教练一样提醒他准备下一组。
   /// 这是休息里唯一一次主动开口（每组最多 1 次轻量关心），其余时间保持安静。
-  void restEnding({required int secondsLeft, required String next}) {
+  void restEnding({
+    required int secondsLeft,
+    required String next,
+    String? focus,
+  }) {
     if (machine.state != TrainingState.resting) return;
     bridge.sendObservation(
       '[观察] 休息还剩$secondsLeft秒，接下来是$next\n'
-      '[需要回应] 休息快结束了，该你开口了',
+      '${focus == null ? '' : '下一组的重点：$focus\n'}'
+      '[需要回应] 休息快结束了，该你开口了${focus == null ? '' : '，顺便点一下下一组的重点'}',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
@@ -377,23 +415,75 @@ class CoachSession {
   DateTime? _lastAwaySpeechAt;
   static const _awayCooldown = Duration(seconds: 20);
 
+  /// 当前这次「离开」已经告诉过教练（回来时才需要告诉她回来了）。
+  bool _awayAnnounced = false;
+  Timer? _awayTimer;
+  bool _wantAway = false;
+  DateTime? _setStartedAt;
+
   void personAway(bool away) {
     if (machine.state != TrainingState.guiding) return;
     _sync?.reportEvent('person_away', {'away': away});
+    if (away) {
+      // 不立刻说：倒数一结束他往往还在走向器械、检测也会一抖一抖地丢人。
+      // 开组头几秒不算，之后还要确认他一直不在，才让教练开口。
+      _wantAway = true;
+      _startAwayTimer();
+      return;
+    }
+    _wantAway = false;
+    // 回来了：没来得及说「看不到他」就回来了，什么都不用说。
+    _awayTimer?.cancel();
+    _awayTimer = null;
+    if (!_awayAnnounced) {
+      linaLog('coach', '他回到画面里了（离开时间很短，没有告诉教练）');
+      return;
+    }
+    _awayAnnounced = false;
+    bridge.sendObservation(
+      '[观察] 他回到镜头前了，这一组已经做了${orchestrator.repCount}次，下一次还没开始，这一轮不用报数\n'
+      '[需要回应] 该你开口了',
+      // 他已经回来了：只记下事实，不再为这件事开口。
+      respond: false,
+      priority: ObservationPriority.high,
+      maxOutputTokens: 40,
+    );
+  }
+
+  void _startAwayTimer() {
+    _awayTimer?.cancel();
+    // 开组头几秒（宽限期）里丢人，等宽限期过了再看他还在不在；平时只等确认时间。
+    var wait = config.awayConfirm;
+    final since = _setStartedAt;
+    if (since != null) {
+      final graceLeft = config.awayGrace - DateTime.now().difference(since);
+      if (graceLeft > wait) wait = graceLeft;
+    }
+    if (wait <= Duration.zero) {
+      _announceAway();
+      return;
+    }
+    _awayTimer = Timer(wait, () {
+      _awayTimer = null;
+      if (_wantAway && machine.state == TrainingState.guiding) _announceAway();
+    });
+  }
+
+  void _announceAway() {
+    _awayAnnounced = true;
     final now = DateTime.now();
     final last = _lastAwaySpeechAt;
     final speak = last == null || now.difference(last) >= _awayCooldown;
     if (speak) _lastAwaySpeechAt = now;
+    linaLog('coach', '他离开画面（第${orchestrator.repCount}次之后），${speak ? '提醒他' : '冷却内只记事实'}');
     bridge.sendObservation(
-      away
-          ? '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
-                '[需要回应] 该你开口了'
-          : '[观察] 他回到镜头前了，这一组已经做了${orchestrator.repCount}次，下一次还没开始，这一轮不用报数\n'
-                '[需要回应] 该你开口了',
+      '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
+      '[需要回应] 该你开口了',
       // 冷却内只记下事实，不触发语音。
       respond: speak,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
+      expiresAt: DateTime.now().add(const Duration(seconds: 4)),
     );
   }
 
@@ -624,6 +714,15 @@ class CoachSession {
               ? {'ok': true}
               : deny('没能开始倒计时');
         }
+      case 'dispute_error':
+        final name = '${call.arguments['error'] ?? ''}'.trim();
+        if (name.isEmpty || name.length > 20) {
+          result = deny('没听清是哪个问题');
+        } else if (s == TrainingState.completed) {
+          result = deny('训练已经结束了');
+        } else {
+          result = {'ok': true, 'error': orchestrator.dispute(name)};
+        }
       case 'extend_rest':
         final sec = call.arguments['seconds'];
         if (sec is! num || sec < 5 || sec > 300) {
@@ -760,6 +859,7 @@ class CoachSession {
   }
 
   Future<void> dispose() async {
+    _awayTimer?.cancel();
     _finishFarewell();
     await _events.cancel();
     await _awake.release();

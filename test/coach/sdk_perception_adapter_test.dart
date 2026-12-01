@@ -369,6 +369,41 @@ void main() {
       expect(e.repIndex, 3);
     });
 
+    test('规则自带的中文提示和严重程度一起带给教练', () {
+      final a = newAdapter();
+      final out = a.onFrame(
+        withErrors([
+          {...live('open_over', message: '打开幅度别过大，两臂与肩成一线即可'), 'severity': 'high'},
+        ]),
+        100,
+      );
+      final e = formErrors(out).single;
+      expect(e.cue, '打开幅度别过大，两臂与肩成一线即可');
+      expect(e.severity, 'high');
+    });
+
+    test('英文标识符当提示不进观察（教练可能念出来）', () {
+      final a = newAdapter();
+      final out = a.onFrame(
+        withErrors([live('open_over', message: 'open_over_limit exceeded')]),
+        100,
+      );
+      expect(formErrors(out).single.cue, isNull);
+    });
+
+    test('同一次动作左右两边各有一个问题是两条，不合并成一条', () {
+      final a = newAdapter();
+      final out = a.onFrame(
+        withErrors([
+          live('shoulder_shrug', side: 'left', message: '左肩别耸'),
+          live('shoulder_shrug', side: 'right', message: '右肩别耸'),
+        ]),
+        100,
+      );
+      expect(formErrors(out), hasLength(2));
+      expect(formErrors(out).map((e) => e.side), containsAll(['left', 'right']));
+    });
+
     test('the same live error repeated every frame is only reported once', () {
       final a = newAdapter();
       final f = withErrors([live('elbow_flexion_compensation', message: 'x')]);

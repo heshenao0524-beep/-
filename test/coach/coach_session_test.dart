@@ -1,6 +1,9 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:fake_async/fake_async.dart';
+
+import 'package:flutter_lina/coach/coach_config.dart';
 import 'package:flutter_lina/coach/coach_session.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/perception_event.dart';
@@ -438,6 +441,21 @@ void main() {
       expect(bridge.observations.single.text, contains('换到下一个动作：箭步蹲'));
     });
 
+    test('askReady carries the key point and the usual mistake', () async {
+      await rebuild(initial: TrainingState.prepareReadyCheck);
+      session.askReady(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        keyPoint: '肩胛后收',
+        usualError: '塌腕',
+      );
+      final text = bridge.observations.single.text;
+      expect(text, contains('肩胛后收'));
+      expect(text, contains('塌腕'));
+    });
+
     test('askReady outside the ready check does nothing', () async {
       session.askReady(
         exerciseName: 'x',
@@ -489,15 +507,62 @@ void main() {
       expect(session.consecutiveErrors, 6);
     });
 
+    test('warning and forced pause name the main error', () async {
+      session.onForcePauseRequested = () =>
+          machine.tryGo(TrainingState.forcedPause);
+      for (var rep = 1; rep <= 6; rep++) {
+        repWith(rep);
+      }
+      final warn = bridge.observations.firstWhere(
+        (o) => o.text.contains('达到预警线'),
+      );
+      expect(warn.text, contains('「塌腕」'));
+      final pause = bridge.observations.firstWhere(
+        (o) => o.text.contains('系统已强制暂停'),
+      );
+      expect(pause.text, contains('「塌腕」'));
+    });
+
+    test('dispute_error tool silences that error and says which', () async {
+      repWith(1);
+      call('dispute_error', {'error': '塌腕'});
+      await pump();
+      expect(bridge.toolResults['c-dispute_error'], {
+        'ok': true,
+        'error': '塌腕',
+      });
+      final n = bridge.observations.length;
+      repWith(2);
+      final text = bridge.observations.skip(n).map((o) => o.text).join('\n');
+      expect(text, isNot(contains('塌腕')), reason: '本组不再提');
+    });
+
+    test('dispute_error is denied for empty, long names or after the end',
+        () async {
+      call('dispute_error', {'error': ''});
+      await pump();
+      expect(bridge.toolResults['c-dispute_error']!['ok'], isFalse);
+      call('dispute_error', {'error': '一二三四五六七八九十一二三四五六七八九十一'});
+      await pump();
+      expect(bridge.toolResults['c-dispute_error']!['ok'], isFalse);
+      machine.go(TrainingState.completed);
+      call('dispute_error', {'error': '塌腕'});
+      await pump();
+      expect(bridge.toolResults['c-dispute_error']!['ok'], isFalse);
+    });
+
     test('one clean rep breaks the run: two short runs do not force a pause', () async {
       var forced = 0;
       session.onForcePauseRequested = () => forced++;
       for (var rep = 1; rep <= 4; rep++) {
         repWith(rep);
       }
-      repWith(5, error: false); // 做对一次，连续段清零
+      repWith(5, error: false);
+      // 最新一次的纠错可能还在路上（SDK 晚到），这时还不算断。
+      expect(session.consecutiveErrors, 4);
+      repWith(6, error: false); // 再一次也干净：这一段确实断了
       expect(session.consecutiveErrors, 0);
-      for (var rep = 6; rep <= 9; rep++) {
+      for (var rep = 7; rep <= 10; rep++) {
         repWith(rep);
       }
       expect(forced, 0, reason: '两段各 4 次，都没到 6');
@@ -891,7 +956,67 @@ void main() {
     expect(bridge.observations.last.text, contains('“手腕立住”'));
   });
 
+
+  group('away debounce', () {
+    CoachSession build() => CoachSession(
+      bridge: bridge,
+      machine: machine,
+      orchestrator: orchestrator,
+      config: const CoachConfig(
+        awayConfirm: Duration(seconds: 2),
+        awayGrace: Duration(seconds: 5),
+      ),
+      screenAwake: ScreenAwake(backend: NoWakelock()),
+      onSafety: safety.add,
+    );
+
+    test('开组头几秒人不在：宽限期内不报，他很快回来就什么都不说', () {
+      fakeAsync((async) {
+        final s = build()..startSet(targetReps: 12);
+        final n = bridge.observations.length;
+        s.personAway(true);
+        async.elapse(const Duration(seconds: 3));
+        expect(bridge.observations.length, n, reason: '宽限期内不报');
+        s.personAway(false);
+        async.elapse(const Duration(seconds: 6));
+        expect(bridge.observations.length, n, reason: '没报过「看不到」，回来也不用说');
+      });
+    });
+
+    test('持续不在才开口；回来只记事实不再开口', () {
+      fakeAsync((async) {
+        final s = build()..startSet(targetReps: 12);
+        final n = bridge.observations.length;
+        s.personAway(true);
+        async.elapse(const Duration(seconds: 4));
+        expect(bridge.observations.length, n, reason: '宽限期还没过');
+        async.elapse(const Duration(seconds: 2));
+        expect(bridge.observations.length, n + 1);
+        expect(bridge.observations.last.respond, isTrue);
+        s.personAway(false);
+        expect(bridge.observations.last.respond, isFalse);
+      });
+    });
+  });
+
   group('keeping him company', () {
+    // 这一组测试按「立刻报」的口径写：确认时间和开组宽限去掉，防抖另有测试。
+    setUp(() async {
+      await session.dispose();
+      session = CoachSession(
+        bridge: bridge,
+        machine: machine,
+        orchestrator: orchestrator,
+        config: const CoachConfig(
+          awayConfirm: Duration.zero,
+          awayGrace: Duration.zero,
+        ),
+        screenAwake: ScreenAwake(backend: NoWakelock()),
+        onSafety: safety.add,
+      );
+      session.startSet(targetReps: 12);
+    });
+
     test('leaving the frame mid-set is told with the rep he got to', () {
       orchestrator.repCount = 4;
       session.personAway(true);
@@ -934,6 +1059,14 @@ void main() {
       final n = bridge.observations.length;
       session.redoSet(reps: 1); // guiding：页面没在重新倒数
       expect(bridge.observations.length, n);
+    });
+
+    test('the rest reminder carries the next set focus', () async {
+      machine.go(TrainingState.resting);
+      session.restEnding(secondsLeft: 8, next: '第2组', focus: '别塌腕');
+      final text = bridge.observations.last.text;
+      expect(text, contains('下一组的重点：别塌腕'));
+      expect(text, contains('顺便点一下下一组的重点'));
     });
 
     test('the rest reminder only speaks while resting', () async {

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter_lina/coach/coach_config.dart';
 import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
@@ -144,6 +145,7 @@ void main() {
       link.addListener(() => seen.add(link.value));
 
       final rt = await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -198,6 +200,7 @@ void main() {
     () async {
       final link = ValueNotifier(CoachLink.idle);
       final rt = await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -215,6 +218,7 @@ void main() {
     final bridge = FakeBridge()..failConnect = true;
     final mic = NoMic();
     final rt = await CoachRuntime.start(
+      config: const CoachConfig(),
       action: _action,
       prompt: const TrainingPromptInput(),
       facts: _facts,
@@ -231,6 +235,7 @@ void main() {
     final bridge = FakeBridge();
     final mic = NoMic()..failDispose = true;
     final rt = (await CoachRuntime.start(
+      config: const CoachConfig(),
       action: _action,
       prompt: const TrainingPromptInput(),
       facts: _facts,
@@ -245,6 +250,7 @@ void main() {
   test('a reconnect uses the prompt input updated mid-session', () async {
     final bridge = FakeBridge();
     final rt = (await CoachRuntime.start(
+      config: const CoachConfig(),
       action: _action,
       prompt: const TrainingPromptInput(),
       facts: _facts,
@@ -273,6 +279,7 @@ void main() {
       final link = ValueNotifier(CoachLink.idle);
       var tones = 0;
       final rt = (await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -304,6 +311,7 @@ void main() {
       final bridge = FakeBridge();
       final link = ValueNotifier(CoachLink.idle);
       final rt = (await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -330,6 +338,7 @@ void main() {
     () async {
       final bridge = FakeBridge();
       final rt = (await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -395,6 +404,7 @@ void main() {
       () async {
         final bridge = FakeBridge();
         final rt = (await CoachRuntime.start(
+          config: const CoachConfig(),
           action: _action,
           prompt: const TrainingPromptInput(),
           facts: _facts,
@@ -432,6 +442,7 @@ void main() {
       'an exercise it cannot read is refused, the old one is kept',
       () async {
         final rt = (await CoachRuntime.start(
+          config: const CoachConfig(),
           action: _action,
           prompt: const TrainingPromptInput(),
           facts: _facts,
@@ -450,6 +461,7 @@ void main() {
   group('a failed switch suspends perception', () {
     Future<CoachRuntime> start(FakeBridge bridge) async =>
         (await CoachRuntime.start(
+          config: const CoachConfig(),
           action: _action,
           prompt: const TrainingPromptInput(),
           facts: _facts,
@@ -502,6 +514,7 @@ void main() {
     Future<(CoachRuntime, FakeBridge)> started() async {
       final bridge = FakeBridge();
       final rt = await CoachRuntime.start(
+        config: const CoachConfig(),
         action: _action,
         prompt: const TrainingPromptInput(),
         facts: _facts,
@@ -574,6 +587,7 @@ void main() {
         final transport = FakeTransport();
         final sink = _CountingSink();
         final rt = (await CoachRuntime.start(
+          config: const CoachConfig(),
           action: _action,
           prompt: const TrainingPromptInput(),
           facts: _facts,

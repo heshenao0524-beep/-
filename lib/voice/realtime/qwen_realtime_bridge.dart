@@ -138,6 +138,11 @@ class QwenRealtimeBridge implements RealtimeBridge {
   bool _leaked = false;
   bool _leakRetried = false;
 
+  /// 刚发出的那条 response.create 的参数：被服务端以「用户正在说话」拒绝时按它重发。
+  _PendingReply? _inflight;
+  int _createRetries = 0;
+  static const _maxCreateRetries = 3;
+
   // ── 同一句话不说第二遍 ─────────────────────────────────
   //
   // 真机上教练把上一组的收尾原样又说了一遍；检测一抖，「别跑了」连说十几次。
@@ -374,6 +379,18 @@ class QwenRealtimeBridge implements RealtimeBridge {
         ..expired = true;
       return;
     }
+    // 纠错 / 带教：她正在说上一句时不切断，排到说完再说（过期作废）。
+    // 切断会让用户只听到半截话，连着几次出错时每一句都被下一句掐掉。
+    if (priority == ObservationPriority.coaching && _slot.active != null) {
+      linaLog(logArea, '纠错排队：她还在说，等这句说完 rid=$_currentResponseId');
+      _queueReply(
+        priority: priority,
+        maxTokens: maxOutputTokens,
+        expiresAt: expiresAt,
+        patient: true,
+      );
+      return;
+    }
     if (!_slot.canPreempt(request)) {
       // 安全语音正在说，报数不打断，直接作废。
       latency.start(id, 'dropped', t0: t1)
@@ -401,6 +418,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
       );
       return;
     }
+    _inflight = _PendingReply(priority, maxOutputTokens, expiresAt);
     _trigger(id, priority.name, maxOutputTokens, t1);
   }
 
@@ -518,12 +536,28 @@ class QwenRealtimeBridge implements RealtimeBridge {
     required ObservationPriority priority,
     int? maxTokens,
     DateTime? expiresAt,
+    bool patient = false,
   }) {
     final cur = _pending;
     // 等着补发的是更高优先级的（安全回复）：低一级的不能顶掉它。
     if (cur != null && cur.priority.index < priority.index) return;
     _pending = _PendingReply(priority, maxTokens, expiresAt);
     _pendingTimer?.cancel();
+    if (patient) {
+      // 有耐心的排队：不去催旧回复结束（那等于切断她的话），只等它说完；
+      // 到了有效期还没轮到就作废，不再补发过时的提醒。
+      final ttl = expiresAt?.difference(DateTime.now());
+      _pendingTimer = ttl == null
+          ? null
+          : Timer(ttl < Duration.zero ? Duration.zero : ttl, () {
+              _pendingTimer = null;
+              if (identical(_pending?.expiresAt, expiresAt)) {
+                linaLog(logArea, '排队的提醒过期，作废');
+                _pending = null;
+              }
+            });
+      return;
+    }
     _pendingTimer = Timer(cancelWait, _onPendingDeadline);
   }
 
@@ -612,6 +646,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     if (!_slot.canPreempt(request)) return;
     _slot.acquire(request);
     _activeMaxTokens = p.maxTokens;
+    _inflight = p;
     _trigger(request.id, 'pending_${p.priority.name}', p.maxTokens, _nowMs());
   }
 
@@ -694,6 +729,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     _transcriptEmitted = false;
     _leaked = false;
     _repeatDropped = false;
+    _createRetries = 0;
     _firstAudioSeen = false;
     _adoptSlot();
   }
@@ -994,6 +1030,28 @@ class QwenRealtimeBridge implements RealtimeBridge {
       if (_phase == _ResponsePhase.cancelling) {
         // 服务端早已结束，当作 done 收尾。
         _onResponseDone(_currentResponseId, cancelled: true);
+      }
+      return;
+    }
+    // 「用户正在说话」：create 被拒是暂时的，不是这条回复不该说。真机上一组收完的
+    // 收尾、报数就这样整条丢了。等一会儿再发（有效期内最多 3 次）。
+    if (_phase == _ResponsePhase.creating &&
+        message.toLowerCase().contains('user is speaking')) {
+      final p = _inflight;
+      _resetResponseState();
+      final held = _slot.active;
+      if (held != null) _slot.release(held.id);
+      if (p != null && _createRetries < _maxCreateRetries) {
+        _createRetries++;
+        linaLog(logArea, '他正在说话，这条回复稍后再发（第$_createRetries次）');
+        _queueReply(
+          priority: p.priority,
+          maxTokens: p.maxTokens,
+          expiresAt: p.expiresAt,
+        );
+      } else {
+        linaLog(logArea, '他一直在说话，这条回复放弃');
+        _flushPendingReply();
       }
       return;
     }

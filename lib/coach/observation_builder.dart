@@ -21,6 +21,11 @@ class ObservationBuilder {
     String? currentError,
     String? currentErrorSide,
     String? pendingError,
+    List<String> moreErrors = const [],
+    String? sdkCue,
+    bool urgent = false,
+    String? coachingCue,
+    String? coverageNote,
     String? growth,
   }) {
     final b = StringBuffer()
@@ -39,6 +44,10 @@ class ObservationBuilder {
       }
     }
     if (pendingError != null) b.writeln('上一次：$pendingError');
+    if (moreErrors.isNotEmpty) b.writeln('同时还有：${moreErrors.join('、')}');
+    // 规则自带的提示比一个笼统的标签具体，纠正时可以参考，不用照念。
+    if (sdkCue != null) b.writeln('规则的提示：$sdkCue');
+    if (coverageNote != null) b.writeln('说明：$coverageNote');
     final pace = stats.paceSeconds;
     if (pace != null) {
       b.writeln(
@@ -46,8 +55,17 @@ class ObservationBuilder {
         '最近记到的3次平均${_sec(pace.last)}秒',
       );
     }
+    // 没有错误的这一下要明说：不然她看见自己上一句「手腕别塌」，会当成现在还在塌，
+    // 一次一次复读（真机上 8 次里 7 次是这样）。
+    final noError = currentError == null && pendingError == null;
+    if (noError && moreErrors.isEmpty) {
+      b.writeln('这一次没有收到任何纠错，不要再提前面说过的问题');
+    }
     if (recentUtterances.isNotEmpty) {
-      b.writeln('你最近说过：${recentUtterances.map((e) => '“$e”').join('、')}');
+      b.writeln(
+        '你最近说过（只是让你换说法、别重复，不是要你再说一遍）：'
+        '${recentUtterances.map((e) => '“$e”').join('、')}',
+      );
     }
     // 只在有问题、或者以前有问题这次没犯时带上经历：她才有东西可比。
     if (growth != null &&
@@ -59,8 +77,21 @@ class ObservationBuilder {
     } else if (targetReps > 0 && repIndex >= targetReps) {
       b.writeln('这是最后一次');
     }
-    // 这一下说不说由她定：这里不带“需要回应”，那个标记留给“该你开口了”的时刻。
-    b.write('这一下说不说由你定。不说就什么都不输出');
+    if (urgent) {
+      // 有要现在说的问题：不再「说不说由你定」，这是教练该做的事。
+      b.write(
+        '[需要回应] 先把「本次」或「上一次」里最要紧的一个问题说出来，不超过25个字，'
+        '给他一个能马上改的做法；不要念标记和数字，别一口气说几个',
+      );
+    } else if (coachingCue != null) {
+      b.writeln('带教提示：$coachingCue');
+      b.write(
+        '[需要回应] 像真人私教那样带他一句，不超过20个字，换个说法，别照念提示',
+      );
+    } else {
+      // 没有要说的：这一下说不说由她定，不说就什么都不输出。
+      b.write('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出');
+    }
     return b.toString();
   }
 
@@ -127,6 +158,8 @@ class ObservationBuilder {
     String? lastTimeNote,
     String? bodyStatusNote,
     bool firstTimeUser = false,
+    String? keyPoint,
+    String? usualError,
   }) {
     final b = StringBuffer();
     if (firstExerciseOfDay) {
@@ -143,6 +176,9 @@ class ObservationBuilder {
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
     b.writeln('他刚点了开始摆放机位，屏幕上是摄像头实时画面，他在放手机、走到器械前');
+    // 组前带教：提一个这个动作最关键的要领，再点一下他自己常犯的毛病。
+    if (keyPoint != null) b.writeln('这个动作的要领（挑一条提醒他就够，别全念）：$keyPoint');
+    if (usualError != null) b.writeln('他这个动作以前常犯：$usualError');
     b.write(
       '[需要回应] 像真人教练一样，一两句话：让器械和他整个人都进画面，'
       '再问他“准备好了吗”，放好了、准备好了就跟你说一声；这页没有按钮，他只能开口告诉你。'
@@ -188,14 +224,15 @@ class ObservationBuilder {
       '[需要回应] 只说一遍“3、2、1，开始”，数字短促有力、间隔均匀，不要加别的字，说完就停';
 
   /// 连续错误达到预警阈值（默认 4 次，可配置）。同一连续段只发一次。
-  String errorWarning({required int consecutive}) =>
-      '[观察] 他的动作连续$consecutive次出现错误，达到预警线\n'
+  String errorWarning({required int consecutive, String? main}) =>
+      '[观察] 他的动作连续$consecutive次出现错误，达到预警线'
+      '${main == null ? '' : '，出得最多的是「$main」'}\n'
       '[需要回应] 语音预警一次：指出最要紧的一个问题，告诉他再这样下去会先停下来调整；'
       '语气稳，不吓他';
 
   /// 连续错误达到强制暂停阈值（默认 6 次，可配置），系统已进入 forcedPause。
-  String forcedPause({required int consecutive}) =>
-      '[观察] 连续错误达到$consecutive次，系统已强制暂停这一组，'
+  String forcedPause({required int consecutive, String? main}) =>
+      '[观察] 连续错误达到$consecutive次${main == null ? '' : '（主要是「$main」）'}，系统已强制暂停这一组，'
       '手机上进入暂停页，他可以选再试、跳过或结束\n'
       '[需要回应] 先让他停下、放下重量、看手机，一两句，语气稳';
 

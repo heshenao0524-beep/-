@@ -314,6 +314,15 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
+  /// 动作要领写成一条一句，带教时提一条用。后端没给要领就是空，不编。
+  static List<String> _keyPointLines(PlannedExercise ex) => [
+    for (final k in ex.keyPoints)
+      if (k.title.trim().isNotEmpty)
+        k.detail.trim().isEmpty
+            ? k.title.trim()
+            : '${k.title.trim()}：${k.detail.trim()}',
+  ];
+
   /// 示范页、摆放手机页：教练连上了就主动开口，每个动作各一次。
   /// 教练可能晚于页面连上，所以进入阶段和连上两个时机都会调用。
   void _maybeSpeakStage() {
@@ -342,6 +351,22 @@ class _SessionPageState extends State<SessionPage> {
     }
   }
 
+  /// 下一组的重点：刚做完这组出得最多的错误，没有错误就取动作要领里的一条。
+  String? _nextSetFocus() {
+    final o = _coach?.session.orchestrator;
+    if (o == null) return null;
+    String? best;
+    var most = 0;
+    for (final e in o.stats.errors.entries) {
+      if (e.value.count > most) {
+        most = e.value.count;
+        best = e.key;
+      }
+    }
+    if (best != null) return '改掉「$best」（上一组出现了$most次）';
+    return o.keyPoints.isEmpty ? null : o.keyPoints.first;
+  }
+
   /// 休息还剩 10 秒：教练提醒一句准备下一组（休息里唯一一次主动开口）。
   static const restReminderAt = Duration(seconds: 10);
   bool _restReminded = false;
@@ -362,7 +387,11 @@ class _SessionPageState extends State<SessionPage> {
     final next = _flow.isLastSetOfExercise
         ? '下一个动作'
         : '第${_flow.setIndex + 1}组';
-    _coach?.session.restEnding(secondsLeft: left.inSeconds, next: next);
+    _coach?.session.restEnding(
+      secondsLeft: left.inSeconds,
+      next: next,
+      focus: _nextSetFocus(),
+    );
   }
 
   // ── 道别：整个训练结束时教练说一句再走 ─────────────────
@@ -650,6 +679,7 @@ class _SessionPageState extends State<SessionPage> {
     final ctx = await _buildContext();
     if (!mounted || _flow.state != TrainingState.prepareReadyCheck) return;
     c.session.orchestrator.growth = ctx.exerciseGrowth;
+    c.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
     c.prompt = ctx.prompt;
     c.session.askReady(
       exerciseName: ctx.facts.exerciseName,
@@ -662,6 +692,10 @@ class _SessionPageState extends State<SessionPage> {
       lastTimeNote: ctx.facts.lastTimeNote,
       bodyStatusNote: ctx.facts.bodyStatusNote,
       firstTimeUser: ctx.facts.firstTimeUser,
+      keyPoint: _keyPointLines(_flow.exercise).firstOrNull,
+      usualError: (ctx.exerciseGrowth ?? '').trim().isEmpty
+          ? null
+          : ctx.exerciseGrowth,
     );
   }
 
@@ -1229,6 +1263,7 @@ class _SessionPageState extends State<SessionPage> {
     }
     _coach = runtime;
     runtime?.session.orchestrator.growth = ctx.exerciseGrowth;
+    runtime?.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
     _attachCoach(runtime);
     setState(() {});
     // 教练可能在机位确认之后才连上：连上就补问准备好了吗。
