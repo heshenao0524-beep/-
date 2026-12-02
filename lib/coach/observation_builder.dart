@@ -1,3 +1,4 @@
+import 'perception_event.dart';
 import 'set_stats.dart';
 
 /// 把状态写成观察消息。只陈述事实，不规定措辞（工程文档 §2/§3）。
@@ -99,6 +100,28 @@ class ObservationBuilder {
     return b.toString();
   }
 
+  /// SDK 给出事实，模型只决定怎么自然地提醒。
+  String correction({
+    required int setIndex,
+    required Iterable<FormErrorEvent> errors,
+    String? improvement,
+  }) =>
+      '[观察] 第$setIndex组动作纠错：${errors.map(_correctionFact).join('；')}。\n'
+      '${improvement == null ? '' : '$improvement。只说明这一项的改善。\n'}'
+      '[需要回应] 用自己的话像现场教练一样提醒一句。只挑一个最要紧的错误，'
+      '给一个可以马上试的调整办法；不念次数或标记，不猜测侧别或其他问题。';
+
+  static String _correctionFact(FormErrorEvent e) {
+    final side = switch (e.side) {
+      'left' => e.errorType == '塌腕' ? '左手' : '左侧',
+      'right' => e.errorType == '塌腕' ? '右手' : '右侧',
+      _ => '',
+    };
+    final cue = e.cue;
+    return '第${e.repIndex}次出现${e.errorType}${side.isEmpty ? '' : '，$side'}'
+        '${cue == null || cue.isEmpty ? '' : '，规则的提示：$cue'}';
+  }
+
   /// 一组结束。
   ///
   /// 只写事实：做了几次、错误出现在第几次、每次用时、接下来页面去哪。
@@ -113,6 +136,7 @@ class ObservationBuilder {
     String? growth,
     bool clean = false,
     String? improvement,
+    Iterable<FormErrorEvent> recentCorrections = const [],
   }) {
     final b = StringBuffer()
       ..writeln(
@@ -131,6 +155,10 @@ class ObservationBuilder {
       b.writeln('有些次数没有有效形态评估，不评价整组稳定度。');
     }
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
+    if (recentCorrections.isNotEmpty) {
+      b.writeln('最近确认的纠错：${recentCorrections.map(_correctionFact).join('；')}');
+      b.writeln('如果刚才还没提醒这些问题，收尾时用自己的话补一句最重要的；说过就不重复。');
+    }
     final timed = stats.timedReps;
     if (timed.isNotEmpty) {
       b.writeln(

@@ -214,6 +214,28 @@ void main() {
       );
     });
 
+    testWidgets('lists every recorded error with its own rep numbers', (
+      t,
+    ) async {
+      phone(t);
+      flow.finishSet(
+        result(
+          errors: {
+            '右膝内扣': [11, 9, 10],
+            '耸肩': [2, 1],
+            '没有发生的项目': [],
+          },
+        ),
+      );
+      await open(t);
+      expect(find.text('右膝内扣出现 3 次'), findsOneWidget);
+      expect(find.text('在第 9、10、11 次。'), findsOneWidget);
+      expect(find.text('耸肩出现 2 次'), findsOneWidget);
+      expect(find.text('在第 1、2 次。'), findsOneWidget);
+      expect(find.text('2 项'), findsOneWidget);
+      expect(find.textContaining('没有发生的项目'), findsNothing);
+    });
+
     testWidgets('a clean set says so instead of inventing a problem', (
       t,
     ) async {

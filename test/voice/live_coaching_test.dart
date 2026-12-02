@@ -690,6 +690,38 @@ void main() {
     },
   );
 
+  test('Live 合并有效纠错；过期的不送，没播放的不回执', () async {
+    final w = _Wire();
+    final b = QwenRealtimeBridge(
+      audioSink: FakeSink(),
+      transportFactory: transportFor(w),
+      credentialFetch: stubCredential,
+    );
+    addTearDown(b.close);
+    await b.connect(systemPrompt: 'Lina', tools: []);
+    w.voice('我们开始。', 100);
+    final played = <String>[];
+    for (final fact in ['右肩抬高', '手腕内扣', '旧的提醒']) {
+      b.sendObservation(
+        fact,
+        respond: true,
+        priority: ObservationPriority.coaching,
+        expiresAt: fact == '旧的提醒' ? DateTime(2000) : null,
+        onPlaybackStart: (_) => played.add(fact),
+      );
+    }
+    expect(w.prompts, isEmpty);
+    await wait(750);
+    expect(w.prompts.single, contains('右肩抬高'));
+    expect(w.prompts.single, contains('手腕内扣'));
+    expect(w.prompts.single, isNot(contains('旧的提醒')));
+    expect(played, isEmpty);
+    w.voice('先把肩放松一点。', 1200);
+    await wait(0);
+    expect(played, ['右肩抬高', '手腕内扣']);
+    expect(w.sentOf('response.create'), isEmpty);
+  });
+
   test(
     'Live training: full ready turn, one acknowledgment/countdown, real form-feedback queue',
     () async {
@@ -763,6 +795,8 @@ void main() {
       coach.onPerception(
         const RepPhaseEvent(2, phase: RepPhase.peak, repIndex: 1),
       );
+      // 同帧 SDK 事件批处理结束，提醒已排队；之后才收到另一轮用户转写。
+      await wait(0);
       expect(w.prompts.last, isNot(contains('保持手腕中立')));
       w.input('刚才说的我听懂了', 8200); // late ASR must not erase the pending correction
       await wait(750);

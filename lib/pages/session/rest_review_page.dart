@@ -65,6 +65,7 @@ class _RestReviewPageState extends State<RestReviewPage> {
   Widget build(BuildContext context) {
     final flow = widget.flow;
     final result = flow.lastResult;
+    final summary = result == null ? null : ReviewSummary.from(result);
     return Scaffold(
       backgroundColor: SessionColors.page,
       body: SafeArea(
@@ -103,15 +104,12 @@ class _RestReviewPageState extends State<RestReviewPage> {
                 padding: const EdgeInsets.fromLTRB(20, 14, 20, 12),
                 children: [
                   _timerCard(flow),
-                  if (result != null) ...[
+                  if (result != null && summary != null) ...[
                     const SizedBox(height: 14),
-                    _summaryCard(result),
-                    if (ReviewSummary.from(result).hasError &&
-                        widget.compareBuilder != null) ...[
+                    _summaryCard(result, summary),
+                    if (summary.hasError && widget.compareBuilder != null) ...[
                       const SizedBox(height: 14),
-                      widget.compareBuilder!(
-                        ReviewSummary.from(result).mainError!,
-                      ),
+                      widget.compareBuilder!(summary.mainError!),
                     ],
                   ],
                   if (widget.nextFocus != null &&
@@ -268,8 +266,7 @@ class _RestReviewPageState extends State<RestReviewPage> {
     ),
   );
 
-  Widget _summaryCard(SetResult result) {
-    final s = ReviewSummary.from(result);
+  Widget _summaryCard(SetResult result, ReviewSummary s) {
     return SessionCard(
       padding: const EdgeInsets.all(18),
       child: Column(
@@ -333,22 +330,20 @@ class _RestReviewPageState extends State<RestReviewPage> {
   /// 复盘提示：只陈述本组的真实数据，不给建议、不下评语，也不放教练头像：
   /// 好不好、下一组怎么做，由教练自己说，这里不替他说。
   Widget _notice(SetResult result, ReviewSummary s) {
-    final String title;
-    final String detail;
-    if (s.hasError) {
-      title = '${s.mainError}出现 ${s.mainErrorReps.length} 次';
-      detail = '在第 ${s.mainErrorReps.join('、')} 次。';
-    } else if (result.stoppedEarly) {
-      title = '这一组提前结束了';
-      detail = '你完成了 ${result.reps} 次，我记下了。';
-    } else if (result.forcedPause) {
-      // 中途被强制暂停过，但没有记到具体错误：不能再说“没有检测到错误”。
-      title = '这一组中途暂停过一次';
-      detail = '';
-    } else {
-      title = result.hasFullAssessment ? '这一组我没看到动作错误' : '这一组的动作数据不足，暂不评价稳定度';
-      detail = '';
-    }
+    final lines = [
+      if (s.hasError)
+        for (final error in s.errorDetails)
+          (
+            title: '${error.name}出现 ${error.reps.length} 次',
+            detail: '在第 ${error.reps.join('、')} 次。',
+          )
+      else if (result.stoppedEarly)
+        (title: '这一组提前结束了', detail: '你完成了 ${result.reps} 次，我记下了。')
+      else if (result.forcedPause)
+        (title: '这一组中途暂停过一次', detail: '')
+      else
+        (title: result.hasFullAssessment ? '这一组我没看到动作错误' : '这一组的动作数据不足，暂不评价稳定度', detail: ''),
+    ];
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -368,26 +363,29 @@ class _RestReviewPageState extends State<RestReviewPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  title,
-                  key: const ValueKey('review-title'),
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: SessionColors.ink,
-                  ),
-                ),
-                if (detail.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                for (final (i, line) in lines.indexed) ...[
+                  if (i > 0) const SizedBox(height: 12),
                   Text(
-                    detail,
-                    key: const ValueKey('review-detail'),
+                    line.title,
+                    key: i == 0 ? const ValueKey('review-title') : null,
                     style: const TextStyle(
-                      fontSize: 13,
-                      color: SessionColors.inkSoft,
-                      height: 1.4,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800,
+                      color: SessionColors.ink,
                     ),
                   ),
+                  if (line.detail.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      line.detail,
+                      key: i == 0 ? const ValueKey('review-detail') : null,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: SessionColors.inkSoft,
+                        height: 1.4,
+                      ),
+                    ),
+                  ],
                 ],
               ],
             ),

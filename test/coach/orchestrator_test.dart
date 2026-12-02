@@ -80,37 +80,38 @@ void main() {
       RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep);
 
   group('带教：纠错不丢、按进度带', () {
-    test('一次动作里有两个错误：两个都带上，不互相覆盖', () {
+    test('一次动作里有两个错误：两个都带上，不互相覆盖', () async {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'));
       o.onPerception(const FormErrorEvent(0, errorType: '手肘抬高', repIndex: 1, side: 'left'));
-      o.onPerception(peak(1));
+      await Future<void>.value();
       final t = bridge.sent.single.text;
-      expect(t, contains('本次：塌腕，右手'));
-      expect(t, contains('同时还有：手肘抬高，左手'));
+      expect(t, contains('第1次出现塌腕，右手'));
+      expect(t, contains('第1次出现手肘抬高，左侧'));
+      expect(o.repCount, 0);
     });
 
-    test('带错误的这一轮是 coaching（不切断她正在说的话）、有效期 4 秒、回复上限 70：晚一点也要说', () {
+    test('纠错请求使用 coaching，4 秒有效期，回复上限 70', () async {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
-      o.onPerception(peak(1));
+      await Future<void>.value();
       final s = bridge.sent.single;
       expect(s.priority, ObservationPriority.coaching);
       expect(s.maxTokens, 70);
       expect(s.expiresAt, now.add(const Duration(seconds: 4)));
       expect(s.text, contains('[需要回应]'));
-      expect(s.text, contains('最要紧的一个问题'));
+      expect(s.text, contains('只挑一个最要紧的错误'));
     });
 
-    test('规则自带的提示带给教练，同一种错误冷却内不再升级成催促', () {
+    test('SDK 提示随纠错发送，冷却期间不重复播报但仍记入复盘', () async {
       o.onPerception(
         const FormErrorEvent(0, errorType: '打开过大', repIndex: 1, cue: '两臂与肩成一线即可'),
       );
-      o.onPerception(peak(1));
-      expect(bridge.sent.last.text, contains('规则的提示：两臂与肩成一线即可'));
-      // 下一次又是同一个错：刚说过，不当成要现在催的事。
+      await Future<void>.value();
+      expect(bridge.sent.single.text, contains('规则的提示：两臂与肩成一线即可'));
       o.onPerception(const FormErrorEvent(0, errorType: '打开过大', repIndex: 2));
       o.onPerception(peak(2));
-      expect(bridge.sent.last.priority, ObservationPriority.normal);
-      expect(bridge.sent.last.text, contains('本次：打开过大'), reason: '事实照样给');
+      await Future<void>.value();
+      expect(bridge.sent, hasLength(1));
+      expect(o.stats.errors['打开过大']!.reps, unorderedEquals([1, 2]));
     });
 
     test('没有错误的这一下明说「没有收到纠错」，免得她复读自己上一句', () {
@@ -179,13 +180,15 @@ void main() {
       expect(o.dispute('手肘'), '手肘抬高');
     });
 
-    test('新的一组重新带：过半提示每组都有，反驳不带到下一组', () {
+    test('反驳不带到下一组', () async {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
       o.dispute('塌腕');
+      await Future<void>.value();
+      expect(bridge.sent, isEmpty);
       o.startSet(targetReps: 12);
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
-      o.onPerception(peak(1));
-      expect(bridge.sent.last.text, contains('本次：塌腕'));
+      await Future<void>.value();
+      expect(bridge.sent.single.text, contains('第1次出现塌腕'));
     });
   });
 
@@ -270,7 +273,7 @@ void main() {
         async.flushMicrotasks();
         expect(bridge.sent, hasLength(2));
         expect(bridge.sent.last.text, contains('双手不同步」这项通过了检查'));
-        expect(bridge.sent.last.text, contains('本次：塌腕'));
+        expect(bridge.sent.last.text, contains('第2次出现塌腕'));
         expect(bridge.sent.last.priority, ObservationPriority.coaching);
       });
     });
@@ -328,14 +331,21 @@ void main() {
       expect(bridge.sent.last.text, contains('这是最后一次'));
     });
 
-    test('a form error rides along with its rep', () {
-      o.onPerception(peak(1));
-      o.onPerception(
-        FormErrorEvent(0, errorType: '塌腕', repIndex: 2, side: 'right'),
-      );
-      o.onPerception(peak(2));
-      expect(bridge.sent.last.text, contains('塌腕'));
-    });
+    test(
+      'the peak still updates the count without repeating a correction',
+      () async {
+        o.onPerception(peak(1));
+        o.onPerception(
+          const FormErrorEvent(0, errorType: '塌腕', repIndex: 2, side: 'right'),
+        );
+        await Future<void>.value();
+        expect(o.repCount, 1);
+        expect(bridge.sent.last.text, contains('第2次出现塌腕'));
+        o.onPerception(peak(2));
+        expect(o.repCount, 2);
+        expect(bridge.sent, hasLength(2));
+      },
+    );
 
     test(
       'observation expires after the configured ttl and is length capped',
@@ -374,20 +384,28 @@ void main() {
   });
 
   group('form error gate', () {
-    test('error before the peak goes into this rep observation', () {
-      o.onPerception(
-        const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'),
-      );
-      o.onPerception(peak(1));
-      expect(bridge.sent.single.text, contains('本次：塌腕，右手'));
-    });
+    test(
+      'error before the peak is sent immediately with its rep and side',
+      () async {
+        o.onPerception(
+          const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'),
+        );
+        await Future<void>.value();
+        expect(o.repCount, 0);
+        expect(bridge.sent.single.text, contains('第1次出现塌腕，右手'));
+      },
+    );
 
-    test('error after the peak is carried into the next observation', () {
+    test('error after the peak does not wait for the next rep', () async {
       o.onPerception(peak(1));
       o.onPerception(const FormErrorEvent(0, errorType: '没回到位', repIndex: 1));
+      await Future<void>.value();
+      expect(o.repCount, 1);
+      expect(bridge.sent.last.text, contains('第1次出现没回到位'));
+      expect(bridge.sent.last.priority, ObservationPriority.coaching);
       o.onPerception(peak(2));
-      expect(bridge.sent.last.text, contains('上一次：没回到位'));
-      expect(bridge.sent.last.text, isNot(contains('本次：')));
+      expect(bridge.sent.last.priority, ObservationPriority.normal);
+      expect(bridge.sent.last.text, isNot(contains('第1次出现没回到位')));
     });
 
     for (final s in TrainingState.values.where(
@@ -405,6 +423,25 @@ void main() {
   });
 
   group('set end', () {
+    test('wrap-up can still relay the latest correction if it displaced its reply', () async {
+      o.onPerception(
+        const FormErrorEvent(
+          0,
+          errorType: '耸肩',
+          repIndex: 12,
+          cue: '放松右肩',
+        ),
+      );
+      await Future<void>.value();
+      expect(bridge.sent.single.priority, ObservationPriority.coaching);
+
+      o.endSet(reps: 12);
+      final wrap = bridge.sent.last;
+      expect(wrap.priority, ObservationPriority.high);
+      expect(wrap.text, contains('放松右肩'));
+      expect(wrap.text, contains('如果刚才还没提醒'));
+    });
+
     test('endSet asks for a wrap-up line without moving the state', () {
       o.onPerception(peak(12));
       bridge.sent.clear();

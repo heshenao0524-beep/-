@@ -421,12 +421,13 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     final liveText = !_session!.isLive || !respond ? null : fromPage
         ? '$context\n请现在用声音带领用户完成这个环节。这是应用发起的带教，不是用户对你说了一句话。'
         : context;
+    final isCorrection = respond && !fromPage && priority == ObservationPriority.coaching;
     void rememberFact() {
       if (!_session!.isLive) return;
       final fact = text.split('[需要回应]').first.replaceAll('[观察] ', '').trim();
       _session!.noteLiveBackground(fact);
     }
-    if (!_session!.isLive && context.isNotEmpty) {
+    if (!_session!.isLive && context.isNotEmpty && (!isCorrection || _userSpeaking)) {
       _session!.createItem(role: 'user', text: context, remember: !fromPage);
     }
     if (!respond) {
@@ -450,6 +451,11 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
       }
     }
     final acknowledge = onPlaybackStart == null ? null : acknowledgeStart;
+    final reply = _PendingReply(priority, maxOutputTokens, expiresAt,
+      onPlaybackStart: acknowledge, liveText: liveText, corrections: [
+        if (isCorrection) (text: context, expiresAt: expiresAt, acknowledge: acknowledge),
+      ],
+    );
     final request = SlotRequest(
       isTrainingCue: priority.index >= ObservationPriority.coaching.index,
       id: id,
@@ -476,6 +482,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         expiresAt: expiresAt,
         onPlaybackStart: acknowledge,
         liveText: liveText,
+        corrections: reply.corrections,
         patient: true,
       );
       return;
@@ -493,7 +500,8 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     _activeMaxTokens = maxOutputTokens;
     if (priority != ObservationPriority.normal) {
       // 新的、要回答的请求自己带着上下文回答：等着补发的那条不用了。
-      _clearPendingReply();
+      // 正在等旧回复结束时，由 _queueReply 合并纠错并保留更高优先级的请求。
+      if (!isCorrection || !_responseBusy) _clearPendingReply();
       _leakRetried = false;
     }
     if (_responseBusy) {
@@ -505,28 +513,39 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         priority: priority,
         maxTokens: maxOutputTokens,
         expiresAt: expiresAt,
-        onPlaybackStart: acknowledge,
         liveText: liveText,
+        onPlaybackStart: acknowledge,
+        corrections: reply.corrections,
+        patient: isCorrection,
       );
       return;
     }
-    _inflight = _PendingReply(
-      priority,
-      maxOutputTokens,
-      expiresAt,
-      acknowledge,
-      liveText,
-    );
-    _trigger(id, priority.name, maxOutputTokens, t1);
+    _trigger(id, priority.name, reply, t1);
   }
 
-  void _trigger(int id, String kind, int? maxOutputTokens, int t1) {
+  void _trigger(int id, String kind, _PendingReply reply, int t1, {
+    List<_CorrectionInput>? validCorrections,
+  }) {
+    final session = _session;
+    if (session == null) return;
+    final valid = validCorrections ?? reply.validCorrectionsAt(DateTime.now());
+    final correctionText = valid.map((e) => e.text).join('\n\n');
+    if (reply.corrections.isNotEmpty) {
+      if (correctionText.isEmpty) {
+        _slot.release(id);
+        return;
+      }
+      final itemId = 'correction_$id';
+      if (!session.isLive) session.createItem(role: 'user', text: correctionText, itemId: itemId);
+      linaLog(logArea, '纠错条目已提交 id=$itemId');
+    }
+    _inflight = reply;
     _record = latency.start(id, kind, t0: t1)
       ..t1 = t1
       ..t2 = _nowMs();
     _phase = _ResponsePhase.creating;
     _expectLiveToolReply = false;
-    _session?.responseCreate(maxOutputTokens: maxOutputTokens, liveInstruction: _inflight?.liveText);
+    session.responseCreate(maxOutputTokens: reply.maxTokens, liveInstruction: reply.corrections.isEmpty ? reply.liveText : correctionText);
   }
 
   @override
@@ -598,6 +617,11 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     _session?.setReadyGate(mode == ListenMode.readyTurn);
     _session?.fullDuplexConversation = _freeConversation;
     _session?.countdownCadence = mode == ListenMode.countdown;
+    // 暂停、休息等阶段不补播组中的纠错；不动收尾和安全回复。
+    if (mode != ListenMode.full &&
+        _pending?.priority == ObservationPriority.coaching) {
+      _clearPendingReply();
+    }
   }
 
   @override
@@ -673,23 +697,52 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     int? maxTokens,
     DateTime? expiresAt,
     void Function()? onPlaybackStart,
+    List<_CorrectionInput> corrections = const [],
     bool patient = false,
     String? liveText,
   }) {
+    if (priority == ObservationPriority.coaching &&
+        _listenMode != ListenMode.full) {
+      return;
+    }
     final cur = _pending;
     // 等着补发的是更高优先级的（安全回复）：低一级的不能顶掉它。
     if (cur != null && cur.priority.index < priority.index) return;
-    _pending = _PendingReply(priority, maxTokens, expiresAt, onPlaybackStart, liveText);
+    final now = DateTime.now();
+    // 不同帧发现的错误也要交给模型挑重点，不互相覆盖，每条保留自己的有效期。
+    final merged = [
+      if (cur != null && corrections.isNotEmpty)
+        ...cur.corrections.where((e) => e.expiresAt?.isAfter(now) ?? true),
+      ...corrections,
+    ];
+    var replyExpiry = expiresAt;
+    if (merged.length > corrections.length) {
+      final curExpiry = cur!.expiresAt;
+      if (curExpiry == null || expiresAt == null) {
+        replyExpiry = null;
+      } else if (curExpiry.isAfter(expiresAt)) {
+        replyExpiry = curExpiry;
+      }
+    }
+    final pending = _PendingReply(
+      priority,
+      maxTokens,
+      replyExpiry,
+      onPlaybackStart: onPlaybackStart,
+      liveText: liveText,
+      corrections: merged,
+    );
+    _pending = pending;
     _pendingTimer?.cancel();
     if (patient) {
       // 有耐心的排队：不去催旧回复结束（那等于切断她的话），只等它说完；
       // 到了有效期还没轮到就作废，不再补发过时的提醒。
-      final ttl = expiresAt?.difference(DateTime.now());
+      final ttl = replyExpiry?.difference(now);
       _pendingTimer = ttl == null
           ? null
           : Timer(ttl < Duration.zero ? Duration.zero : ttl, () {
               _pendingTimer = null;
-              if (identical(_pending?.expiresAt, expiresAt)) {
+              if (identical(_pending, pending)) {
                 linaLog(logArea, '排队的提醒过期，作废');
                 _pending = null;
               }
@@ -776,23 +829,31 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     if (ownsSpokenTurns && _userSpeaking && p.priority.index >= ObservationPriority.coaching.index) return;
     _clearPendingReply();
     // 到期未开口：作废，不再触发。
-    if (p.expiresAt != null && DateTime.now().isAfter(p.expiresAt!)) {
+    final now = DateTime.now();
+    if (p.expiresAt != null && now.isAfter(p.expiresAt!)) {
       linaLog(logArea, '补发的回复已过期，作废');
       return;
     }
+    final valid = p.validCorrectionsAt(now);
+    if (p.corrections.isNotEmpty && valid.isEmpty) return;
     final request = SlotRequest(
       isTrainingCue: p.priority.index >= ObservationPriority.coaching.index,
       id: ++_nextId,
       priority: p.priority,
-      createdAt: DateTime.now(),
+      createdAt: now,
       expiresAt: p.expiresAt,
-      onPlaybackStart: p.onPlaybackStart,
+      onPlaybackStart: p.corrections.isEmpty ? p.onPlaybackStart : () {
+        // 只确认这次确实送进模型的事实，不因生成音频的耗时漏掉回执。
+        for (final c in valid) {
+          c.acknowledge?.call();
+        }
+      },
     );
     if (!_slot.canPreempt(request)) return;
     _slot.acquire(request);
     _activeMaxTokens = p.maxTokens;
-    _inflight = p;
-    _trigger(request.id, 'pending_${p.priority.name}', p.maxTokens, _nowMs());
+    _trigger(request.id, 'pending_${p.priority.name}', p, _nowMs(),
+        validCorrections: valid);
   }
 
   // ── 服务端事件 ────────────────────────────────────────
@@ -1265,12 +1326,19 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         active == null || active.priority != ObservationPriority.normal;
     if (answeringUser && !_leakRetried) {
       _leakRetried = true;
+      final correction = active?.priority == ObservationPriority.coaching
+          ? _inflight
+          : null;
       _queueReply(
-        priority: active?.priority == ObservationPriority.safety
-            ? ObservationPriority.safety
-            : ObservationPriority.high,
+        priority:
+            correction?.priority ??
+            (active?.priority == ObservationPriority.safety
+                ? ObservationPriority.safety
+                : ObservationPriority.high),
         maxTokens: _activeMaxTokens,
         liveText: _session?.isLive == true ? '接着刚才的带教或问题，用自己的话简短回应，不提系统内容。' : null,
+        expiresAt: correction?.expiresAt,
+        corrections: correction?.corrections ?? const [],
       );
     }
     if (!_events.isClosed) _events.add(LeakDetected(kind, _currentResponseId));
@@ -1350,6 +1418,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
           expiresAt: p.expiresAt,
           onPlaybackStart: p.onPlaybackStart,
           liveText: p.liveText,
+          corrections: p.corrections,
         );
       } else {
         linaLog(logArea, '他一直在说话，这条回复放弃');
@@ -1417,21 +1486,28 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
   }
 }
 
+typedef _CorrectionInput = ({String text, DateTime? expiresAt, void Function()? acknowledge});
+
 /// 等着补发的一条回复。
 class _PendingReply {
   const _PendingReply(
     this.priority,
     this.maxTokens,
-    this.expiresAt,
+    this.expiresAt, {
     this.onPlaybackStart,
     this.liveText,
-  );
+    this.corrections = const [],
+  });
 
   final ObservationPriority priority;
   final int? maxTokens;
   final void Function()? onPlaybackStart;
   final String? liveText;
   final DateTime? expiresAt;
+  final List<_CorrectionInput> corrections;
+
+  List<_CorrectionInput> validCorrectionsAt(DateTime now) =>
+      corrections.where((e) => e.expiresAt?.isAfter(now) ?? true).toList();
 }
 
 /// 回复阶段：只由服务端事件推进，出站 create/cancel 据此串行化。

@@ -112,78 +112,155 @@ class PoseFrameAdapter {
   }
 }
 
-// One selected trainee per set. Ambiguous association never changes identity.
+/// 跟踪同一组训练者；证据不足时保留最后可信的位置，不接纳遮挡者。
 class TrainerLock {
+  static const _lossGapSec = .25;
+  static const _confirmSec = .33;
+  static const _epsilon = 1e-9;
+
   PosePerson _last;
   double _lastTime;
   bool lost = false;
+
+  bool _checkingReturn = false;
+  PosePerson? _returnCandidate;
+  double _returnSince = 0;
+  double _returnLastSeen = 0;
+
   TrainerLock(this._last, this._lastTime);
+
   List<double> get box => _last.box;
+
   PosePerson? match(PoseFrame frame) {
     if (lost) return null;
-    if (frame.timestamp - _lastTime > 0.25 + 1e-9) {
+    if (frame.timestamp - _lastTime > _lossGapSec + _epsilon) {
       lost = true;
+      _checkingReturn = true;
       return null;
     }
-    final scored = <(PosePerson, double)>[];
-    for (final person in frame.people) {
-      final a = _last.box, b = person.box;
-      final aw = a[2] - a[0],
-          ah = a[3] - a[1],
-          bw = b[2] - b[0],
-          bh = b[3] - b[1];
-      final iw = math.max(0.0, math.min(a[2], b[2]) - math.max(a[0], b[0]));
-      final ih = math.max(0.0, math.min(a[3], b[3]) - math.max(a[1], b[1]));
-      final iou = iw * ih / (aw * ah + bw * bh - iw * ih);
-      final dx = (a[0] + a[2] - b[0] - b[2]) / 2,
-          dy = (a[1] + a[3] - b[1] - b[3]) / 2;
-      if (iou >= 0.2 &&
-          bw / aw >= 0.65 &&
-          bw / aw <= 1.55 &&
-          bh / ah >= 0.65 &&
-          bh / ah <= 1.55 &&
-          math.sqrt(dx * dx + dy * dy) <= 0.4 * math.sqrt(aw * aw + ah * ah)) {
-        scored.add((person, iou));
-      }
-    }
-    scored.sort((a, b) => b.$2.compareTo(a.$2));
-    if (scored.isEmpty ||
-        (scored.length > 1 && scored.first.$2 - scored[1].$2 < 0.15)) {
+    if (_checkingReturn) return _confirmReturn(frame);
+    final candidate = _select(frame, recovering: false);
+    if (candidate == null) {
+      _checkingReturn = true;
       return null;
     }
-    _last = scored.first.$1;
-    _lastTime = frame.timestamp;
-    return _last;
+    return _accept(candidate, frame.timestamp);
   }
 
-  /// 丢失后重新找回：画面里只有一个人，或者有一个人明显在原来的位置附近，就认他。
-  ///
-  /// 人离开画面一下（挪手机、坐上器械、手挡镜头）是训练里常有的事，不能因此
-  /// 换人或者结束这一组。找回后 [lost] 复位，接着跟踪。
-  PosePerson? reacquire(PoseFrame frame) {
-    if (frame.people.isEmpty) return null;
-    PosePerson? best;
-    var bestScore = 0.0;
-    final a = _last.box;
+  /// 画面里只有一人也必须与遮挡前的训练者相符，且连续通过确认。
+  PosePerson? reacquire(PoseFrame frame) => _confirmReturn(frame);
+
+  PosePerson? _confirmReturn(PoseFrame frame) {
+    final candidate = _select(frame, recovering: true);
+    if (candidate == null) {
+      _returnCandidate = null;
+      return null;
+    }
+    final previous = _returnCandidate;
+    if (previous == null ||
+        frame.timestamp - _returnLastSeen > _lossGapSec + _epsilon ||
+        _plausibleOverlap(previous, candidate, recovering: true) == null) {
+      _returnSince = frame.timestamp;
+    }
+    _returnCandidate = candidate;
+    _returnLastSeen = frame.timestamp;
+    if (frame.timestamp - _returnSince + _epsilon < _confirmSec) return null;
+    return _accept(candidate, frame.timestamp);
+  }
+
+  PosePerson _accept(PosePerson candidate, double timestamp) {
+    _last = candidate;
+    _lastTime = timestamp;
+    lost = false;
+    _checkingReturn = false;
+    _returnCandidate = null;
+    return candidate;
+  }
+
+  PosePerson? _select(PoseFrame frame, {required bool recovering}) {
+    final scored = <(PosePerson, double)>[
+      for (final person in frame.people)
+        if (_plausibleOverlap(_last, person, recovering: recovering)
+            case final score?)
+          (person, score),
+    ]..sort((a, b) => b.$2.compareTo(a.$2));
+    if (scored.isEmpty ||
+        (scored.length > 1 && scored.first.$2 - scored[1].$2 < .15)) {
+      return null;
+    }
+    return scored.first.$1;
+  }
+
+  static double? _plausibleOverlap(
+    PosePerson reference,
+    PosePerson candidate, {
+    required bool recovering,
+  }) {
+    final a = reference.box, b = candidate.box;
     final aw = a[2] - a[0], ah = a[3] - a[1];
-    for (final p in frame.people) {
-      final b = p.box;
-      final bw = b[2] - b[0], bh = b[3] - b[1];
-      final iw = math.max(0.0, math.min(a[2], b[2]) - math.max(a[0], b[0]));
-      final ih = math.max(0.0, math.min(a[3], b[3]) - math.max(a[1], b[1]));
-      final iou = iw * ih / (aw * ah + bw * bh - iw * ih);
-      if (iou > bestScore) {
-        bestScore = iou;
-        best = p;
+    final bw = b[2] - b[0], bh = b[3] - b[1];
+    final widthRatio = bw / aw, heightRatio = bh / ah;
+    if (widthRatio < .65 ||
+        widthRatio > 1.55 ||
+        heightRatio < .65 ||
+        heightRatio > 1.55 ||
+        (widthRatio > 1.22 && heightRatio > 1.22) ||
+        (widthRatio < .78 && heightRatio < .78)) {
+      return null;
+    }
+
+    final iw = math.max(0.0, math.min(a[2], b[2]) - math.max(a[0], b[0]));
+    final ih = math.max(0.0, math.min(a[3], b[3]) - math.max(a[1], b[1]));
+    final iou = iw * ih / (aw * ah + bw * bh - iw * ih);
+    final dx = (a[0] + a[2] - b[0] - b[2]) / 2;
+    final dy = (a[1] + a[3] - b[1] - b[3]) / 2;
+    final diagonal = math.sqrt(aw * aw + ah * ah);
+    if (iou < (recovering ? .35 : .2) ||
+        math.sqrt(dx * dx + dy * dy) > (recovering ? .22 : .4) * diagonal) {
+      return null;
+    }
+
+    // 手脚在做动作时变化很大，只对比可信的肩或髋。
+    var hasReference = false;
+    var hasSharedTorso = false;
+    for (final (left, right) in const [(5, 6), (11, 12)]) {
+      final before = _torsoPair(reference, left, right);
+      if (before == null) continue;
+      hasReference = true;
+      final now = _torsoPair(candidate, left, right);
+      if (now == null) continue;
+      hasSharedTorso = true;
+
+      final scale = now.span / before.span;
+      final tx = now.x - before.x, ty = now.y - before.y;
+      if (scale < (recovering ? .75 : .7) ||
+          scale > (recovering ? 1.33 : 1.4) ||
+          math.sqrt(tx * tx + ty * ty) > (recovering ? .12 : .18) * diagonal) {
+        return null;
       }
     }
-    final pick = frame.people.length == 1
-        ? frame.people.single
-        : (bestScore >= 0.3 ? best : null);
-    if (pick == null) return null;
-    _last = pick;
-    _lastTime = frame.timestamp;
-    lost = false;
-    return pick;
+    // shortcut: 框与躯干只能验证连续性；同位置、同体型的人仍可能无法区分。
+    if (!hasSharedTorso && (recovering || hasReference)) return null;
+    return iou;
+  }
+
+  static ({double x, double y, double span})? _torsoPair(
+    PosePerson person,
+    int left,
+    int right,
+  ) {
+    final points = person.points;
+    final l = left * 3, r = right * 3;
+    if (points.length <= r + 2 || points[l + 2] < .45 || points[r + 2] < .45) {
+      return null;
+    }
+    final dx = points[l] - points[r], dy = points[l + 1] - points[r + 1];
+    final span = math.sqrt(dx * dx + dy * dy);
+    if (span < 1) return null;
+    return (
+      x: (points[l] + points[r]) / 2,
+      y: (points[l + 1] + points[r + 1]) / 2,
+      span: span,
+    );
   }
 }

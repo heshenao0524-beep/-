@@ -2,8 +2,7 @@ import '../../coach/session_plan.dart';
 
 /// 这一组做得很好：做满目标次数，有问题的次数不超过一成，没被强制暂停、没中途放弃。
 ///
-/// 做得好就不打断他：留在训练画面休息，教练夸一句；
-/// 问题多才进复盘页，坐下来看哪里要改。
+/// 它只表示训练表现；若记录了错误，休息仍去复盘页展示明细。
 bool isCleanSet(SetResult r) {
   if (!r.hasFullAssessment ||
       !r.completed ||
@@ -22,9 +21,7 @@ class ReviewSummary {
   const ReviewSummary({
     required this.completedText,
     required this.stabilityPercent,
-    required this.attentionCount,
-    required this.mainError,
-    required this.mainErrorReps,
+    required this.errorDetails,
   });
 
   /// “12 / 12”
@@ -34,13 +31,17 @@ class ReviewSummary {
   final int? stabilityPercent;
 
   /// 出现过的错误类型数。
-  final int attentionCount;
+  int get attentionCount => errorDetails.length;
+
+  /// 本组各错误的名称与次数序号，出现得多的优先。
+  final List<({String name, List<int> reps})> errorDetails;
 
   /// 出现次数最多的错误；没有错误时为 null。
-  final String? mainError;
-  final List<int> mainErrorReps;
+  String? get mainError => hasError ? errorDetails.first.name : null;
+  List<int> get mainErrorReps =>
+      hasError ? errorDetails.first.reps : const <int>[];
 
-  bool get hasError => mainError != null;
+  bool get hasError => errorDetails.isNotEmpty;
 
   factory ReviewSummary.from(SetResult r) {
     int? stability;
@@ -48,21 +49,19 @@ class ReviewSummary {
       final clean = r.reps - r.repsWithErrors;
       stability = ((clean < 0 ? 0 : clean) * 100 / r.reps).round();
     }
-    String? main;
-    var mainReps = const <int>[];
-    for (final e in r.errors.entries) {
-      if (e.value.isEmpty) continue;
-      if (main == null || e.value.length > mainReps.length) {
-        main = e.key;
-        mainReps = List.of(e.value)..sort();
-      }
-    }
+    final errors =
+        [
+          for (final e in r.errors.entries)
+            if (e.value.isNotEmpty)
+              (name: e.key, reps: e.value.toSet().toList()..sort()),
+        ]..sort((a, b) {
+          final count = b.reps.length.compareTo(a.reps.length);
+          return count == 0 ? a.name.compareTo(b.name) : count;
+        });
     return ReviewSummary(
       completedText: '${r.reps} / ${r.targetReps}',
       stabilityPercent: stability,
-      attentionCount: r.errorTypes,
-      mainError: main,
-      mainErrorReps: mainReps,
+      errorDetails: errors,
     );
   }
 }

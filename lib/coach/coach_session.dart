@@ -42,8 +42,11 @@ class CoachSession {
 
   void _onTransition(TrainingState from, TrainingState to) {
     if (from == TrainingState.prepareReadyCheck) invalidateReadyTurn();
-    if (from == TrainingState.guiding && bridge is TransientCueControl) {
-      (bridge as TransientCueControl).discardTrainingCues();
+    if (from == TrainingState.guiding) {
+      orchestrator.discardPendingCues();
+      if (bridge is TransientCueControl) {
+        (bridge as TransientCueControl).discardTrainingCues();
+      }
     }
     // 状态变了，之前问过的“要不要结束”就不算数了。
     _finishAskedAtTurn = null;
@@ -977,6 +980,7 @@ class CoachSession {
   }
 
   Future<void> dispose() async {
+    orchestrator.discardPendingCues();
     invalidateReadyTurn();
     machine.removeListener(_onTransition);
     _awayTimer?.cancel();

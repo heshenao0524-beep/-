@@ -509,7 +509,7 @@ void main() {
       expect(verdicts, [(1, 'FAIL')]);
       expect(o.stats.errors['双手不同步']!.reps, {1});
       expect(
-        context().any((s) => s.contains('第1/12次') && s.contains('双手不同步')),
+        context().any((s) => s.contains('第1次出现双手不同步')),
         isTrue,
       );
       expect(context().where((s) => s.contains('通过了检查')), isEmpty);

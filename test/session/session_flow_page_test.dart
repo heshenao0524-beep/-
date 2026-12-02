@@ -788,6 +788,29 @@ void main() {
       expect(find.text('本组复盘'), findsOneWidget);
     });
 
+    testWidgets('one flawed rep still opens review and lists both errors', (
+      t,
+    ) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      flawedReps([8], error: '塌腕');
+      flawedReps([8], error: '耸肩');
+      flawedReps([13], error: '未完成的动作');
+      await endSetAndWrapUp(t, 12);
+
+      final wrap = bridge.observations.firstWhere(
+        (o) => o.text.contains('一句收尾'),
+      );
+      expect(wrap.text, contains('进入组间休息'));
+      expect(find.byKey(const ValueKey('rest-in-place')), findsNothing);
+      expect(find.text('本组复盘'), findsOneWidget);
+      expect(find.text('塌腕出现 1 次'), findsOneWidget);
+      expect(find.text('耸肩出现 1 次'), findsOneWidget);
+      expect(find.text('在第 8 次。'), findsNWidgets(2));
+      expect(find.textContaining('未完成的动作'), findsNothing);
+    });
+
     testWidgets('the next-set button works from there', (t) async {
       await open(t);
       await toSet(t);
