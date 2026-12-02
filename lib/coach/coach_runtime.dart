@@ -1,7 +1,7 @@
 import '../utils/lina_log.dart';
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:flutter/foundation.dart' show ValueNotifier, defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
@@ -18,6 +18,7 @@ import 'connection_supervisor.dart';
 import 'orchestrator.dart';
 import 'action_coverage.dart';
 import 'perception_event.dart';
+import 'ready_turn.dart';
 import 'sdk_perception_adapter.dart';
 import 'session_sync.dart';
 import 'training_state.dart';
@@ -62,21 +63,23 @@ class RecordMicInput implements MicInput {
   final AudioRecorder _rec = AudioRecorder();
 
   /// 回声消除交给系统：录音源用语音通话模式，系统的 AEC 才会把扬声器里
-  /// Lina 的声音从麦克风里减掉（播放端同样走通话通道，见 PcmPlayerSink）。
+  /// Lumi 的声音从麦克风里减掉（播放端同样走通话通道，见 PcmPlayerSink）。
   /// 进通话模式并保持外放：否则她的声音会走听筒，手机拿开就听不见。
   /// 录音停止时插件会把模式和扬声器恢复原样。
-  static const config = RecordConfig(
+  static final config = _config(null);
+  static RecordConfig _config(int? readBytes) => RecordConfig(
     encoder: AudioEncoder.pcm16bits,
     sampleRate: 16000,
     numChannels: 1,
+    streamBufferSize: readBytes,
     echoCancel: true,
     noiseSuppress: true,
-    androidConfig: AndroidRecordConfig(
+    androidConfig: const AndroidRecordConfig(
       audioSource: AndroidAudioSource.voiceCommunication,
       audioManagerMode: AudioManagerMode.modeInCommunication,
       speakerphone: true,
     ),
-    iosConfig: IosRecordConfig(
+    iosConfig: const IosRecordConfig(
       categoryOptions: [
         IosAudioCategoryOption.defaultToSpeaker,
         IosAudioCategoryOption.allowBluetooth,
@@ -88,6 +91,27 @@ class RecordMicInput implements MicInput {
   @override
   Future<Stream<Uint8List>?> start() async {
     if (!await _rec.hasPermission()) return null;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // record_android normally blocks on twice the hardware minimum before
+      // delivering anything to Dart. Use the supported minimum rounded UP
+      // to 20ms frames, never a hard-coded sub-minimum buffer.
+      int? minimum;
+      try {
+        minimum = await const MethodChannel('lina/system_settings')
+            .invokeMethod<int>('minVoiceInputBytes');
+      } on PlatformException {
+        // Fall back to the plugin default if the route cannot report a size.
+      } on MissingPluginException {
+        // Embeddings without our capability channel use the plugin default.
+      }
+      if (minimum != null && minimum > 0) {
+        try {
+          return await _rec.startStream(_config(((minimum + 639) ~/ 640) * 640));
+        } on Exception {
+          // A route change may invalidate the size between query and open.
+        }
+      }
+    }
     // 16kHz 16bit 单声道，逐帧推给实时会话。
     return _rec.startStream(config);
   }
@@ -194,6 +218,11 @@ class CoachRuntime {
 
   late final ConnectionSupervisor _supervisor;
   StreamSubscription<Uint8List>? _micSub;
+  bool _disposed = false;
+  CoachLink get effectiveLink =>
+      _supervisor.link == CoachLink.ready && _micSub == null
+      ? CoachLink.microphoneUnavailable
+      : _supervisor.link;
   final _clock = Stopwatch()..start();
   int get nowMs => _clock.elapsedMilliseconds;
 
@@ -213,6 +242,7 @@ class CoachRuntime {
     TrainingStateMachine? machine,
     CoachConfig? config,
     TrainingSpeech? localSpeech,
+    DecideReady? decideReady,
   }) async {
     final cfg =
         config ??
@@ -245,6 +275,10 @@ class CoachRuntime {
         machine: stateMachine,
         orchestrator: orchestrator,
         config: cfg,
+        decideReady: decideReady,
+        readyVerifier: decideReady == null && bridge is QwenRealtimeBridge
+            ? ReadyTurnVerifier()
+            : null,
       );
       cleanups.add(session.dispose);
       // 降级提示用系统 TTS（复用训练页已有的 TrainingSpeech）：
@@ -271,9 +305,13 @@ class CoachRuntime {
         final o = runtime.session.orchestrator;
         return buildTrainingPrompt(
           runtime.prompt.copyWith(
-            currentAction: runtime.facts.exerciseName,
+            currentAction: runtime.prompt.currentAction == '无'
+                ? runtime.facts.exerciseName
+                : runtime.prompt.currentAction,
             currentSet: '${o.setIndex}',
-            totalSets: '${runtime.facts.totalSets}',
+            totalSets: runtime.prompt.totalSets == '无'
+                ? '${runtime.facts.totalSets}'
+                : runtime.prompt.totalSets,
             currentRep: '${o.repCount}',
             consecutiveCorrect: '${o.consecutiveCorrect}',
             consecutiveErrors: '${runtime.session.consecutiveErrors}',
@@ -283,11 +321,31 @@ class CoachRuntime {
           ),
         );
       }
+
+      if (bridge is QwenRealtimeBridge) {
+        bridge.currentInstructions = promptNow;
+        bridge.onLiveTask = (_) async {
+          final o = session.orchestrator;
+          // Only disclose the current workout. History and edits use registered
+          // tools with their own permissions; a delegation never starts a set.
+          final action = runtime.prompt.currentAction == '无' ? runtime.facts.exerciseName : runtime.prompt.currentAction;
+          final inSet = runtime.machine.state == TrainingState.guiding;
+          return [
+            '这是当前训练进度的只读查询结果，不代表已执行其他任务。只选和用户问题有关的事实，用自己的话回应。',
+            '当前动作：$action。${o.stageHint}。',
+            if (inSet) '第${o.setIndex}组，本组计数${o.repCount}次。',
+            if (inSet && !runtime.perceptionSuspended && o.latestEvent != null) '最近一次检测反馈：${o.latestEvent}。',
+            ?coverageNote(o.coverage),
+            '查历史或更改训练需另用相应工具；查不到就说明，不编造。',
+          ].join(' ');
+        };
+      }
       cleanups.add(runtime.mic.dispose);
       runtime._supervisor = ConnectionSupervisor(
         events: bridge.events,
         onLink: (l) {
-          link.value = l;
+          if (runtime._disposed) return;
+          link.value = runtime.effectiveLink;
           runtime._onLinkChanged(l);
         },
         onDisconnectedTone: tone ?? runtime._defaultTone,
@@ -298,8 +356,8 @@ class CoachRuntime {
       cleanups.add(runtime._supervisor.dispose);
       await bridge.connect(systemPrompt: promptNow(), tools: trainingTools);
       linaLog('coach', '已连接');
-      runtime._supervisor.markReady();
       await runtime._startMic();
+      runtime._supervisor.markReady();
       // 开场观察不在这里发：页面走到 prepareReadyCheck 时调用 session.askReady。
       return runtime;
     } catch (e) {
@@ -315,7 +373,14 @@ class CoachRuntime {
   }
 
   /// 自动重连用完后，用户点“重新连接”再试一轮。
-  Future<void> reconnectNow() => _supervisor.retryNow();
+  Future<void> reconnectNow() async {
+    if (effectiveLink == CoachLink.microphoneUnavailable) {
+      await _startMic();
+      if (!_disposed) link.value = effectiveLink;
+    } else {
+      await _supervisor.retryNow();
+    }
+  }
 
   /// 断线提示音：系统提示音加一次震动。不是教练语音。
   void _defaultTone() {
@@ -326,6 +391,7 @@ class CoachRuntime {
   /// 重连后：告诉教练从当前进度接着说，不补说过时的内容。
   void _resumeAfterReconnect() {
     final s = machine.state;
+    if (s == TrainingState.prepareReadyCheck) return; // 页面负责重新询问。
     final guiding = s == TrainingState.guiding;
     bridge.sendObservation(
       '[观察] 刚才网络断了一下，现在恢复了。当前进度：'
@@ -346,7 +412,18 @@ class CoachRuntime {
         return; // 没有权限
       }
       linaLog('coach', '麦克风已开');
-      _micSub = stream.listen(bridge.pushMicAudio);
+      if (_disposed) return;
+      void lost() {
+        _micSub = null;
+        if (!_disposed) link.value = effectiveLink;
+      }
+
+      _micSub = stream.listen(
+        bridge.pushMicAudio,
+        onDone: lost,
+        onError: (Object _) => lost(),
+        cancelOnError: true,
+      );
     } catch (e) {
       linaLog('coach', '麦克风打开失败：$e');
       // 没有麦克风时教练仍能报数，只是听不到用户说话。
@@ -407,6 +484,7 @@ class CoachRuntime {
   }
 
   Future<void> dispose() async {
+    _disposed = true;
     // 每一步单独兜底，一步失败不跳过后面的清理。
     try {
       _voiceDegraded = false;

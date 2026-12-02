@@ -1,9 +1,9 @@
 /// 通话怎么开始的。
 enum CallMode {
-  /// 用户在对话页点电话按钮。Lina 简短问好，等用户开口。
+  /// 用户在对话页点电话按钮。Lumi 简短问好，等用户开口。
   userInitiated,
 
-  /// 训练前系统打来的提醒。Lina 先提醒训练。
+  /// 训练前系统打来的提醒。Lumi 先提醒训练。
   reminder,
 }
 
@@ -12,7 +12,7 @@ enum CallEndReason {
   /// 用户点挂断。
   userHangup,
 
-  /// Lina 说完结束语后挂断（用户表示知道了）。
+  /// Lumi 说完结束语后挂断（用户表示知道了）。
   coachEnded,
 
   /// 用户一直没说话，超过静默上限。
@@ -36,7 +36,7 @@ enum CallPhase {
   /// 通话中。
   active,
 
-  /// Lina 在说结束语，说完就挂断。
+  /// Lumi 在说结束语，说完就挂断。
   ending,
 
   /// 已结束。
@@ -62,7 +62,7 @@ class CallLimits {
   /// 提醒来电的总时长上限。用户主动打的不设上限（方案只定了静默上限）。
   final Duration reminderMax;
 
-  /// 触发结束后，最多等 Lina 说多久结束语，到点直接挂断。
+  /// 触发结束后，最多等 Lumi 说多久结束语，到点直接挂断。
   final Duration farewellWait;
 
   /// 结束语说完后停多久再挂。真人说完“待会见”不会立刻挂断，秒挂显得很生硬。

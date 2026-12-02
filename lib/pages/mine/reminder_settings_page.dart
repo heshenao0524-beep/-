@@ -7,6 +7,7 @@ import '../../call/reminder_settings_store.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/prefs_key_value_store.dart';
 import '../../models/v1/lina_settings.dart';
+import '../../coach/coach_identity.dart';
 
 /// 提醒来电设置：开关、提前多久、免打扰时段。保存后立即生效（宿主会重排提醒）。
 ///
@@ -306,7 +307,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
       child: Text(
         _settings.reminderCallEnabled
-            ? '到点前 Lina 会给你打个电话提醒训练。只提醒设置了具体时间的训练，已经练过的当天不再打，'
+            ? '到点前 $coachDisplayName 会给你打个电话提醒训练。只提醒设置了具体时间的训练，已经练过的当天不再打，'
                   '没接到不会重拨。'
             : '提醒已关闭，不会再给你打提醒电话。',
         key: const ValueKey('reminder-desc'),

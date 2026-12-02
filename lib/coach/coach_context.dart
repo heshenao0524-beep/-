@@ -4,7 +4,7 @@ import '../utils/lina_log.dart';
 import 'coach_prompts.dart';
 import 'coach_runtime.dart';
 
-/// 时段，用来问好。按现在的时间，不是训练时间。训练、电话说的是同一个 Lina，
+/// 时段，用来问好。按现在的时间，不是训练时间。训练、电话说的是同一个 Lumi，
 /// 同一时刻问好的说法也要一样，所以只留这一份。
 String partOfDayOf(DateTime t) {
   final h = t.hour;
@@ -19,7 +19,7 @@ String partOfDayOf(DateTime t) {
 /// 训练入口读档案和记忆、合成教练上下文的唯一实现。
 ///
 /// 首页的实时指导、单动作入口都经过训练页；训练页里的识别页单独使用时也走这里，
-/// 所以任何训练入口里的 Lina 都认识他、记得他。档案读一次就缓存，记忆每次重读
+/// 所以任何训练入口里的 Lumi 都认识他、记得他。档案读一次就缓存，记忆每次重读
 /// （训练中保存的偏好要能带进重连提示词）。读不到就退回空，训练照常。
 class CoachContextLoader {
   CoachContextLoader({
@@ -108,6 +108,9 @@ class CoachContext {
     return CoachContext(
       exerciseGrowth: memory.thisExerciseGrowth,
       prompt: TrainingPromptInput(
+        coachingPreferences: memory.enabled && memory.preferences.isNotEmpty
+            ? memory.preferences.join('；')
+            : '无',
         goal: profile.goal ?? '无',
         experienceLevel: profile.level ?? '无',
         injuryNotes: profile.injuries.isEmpty ? '无' : profile.injuries.join('、'),

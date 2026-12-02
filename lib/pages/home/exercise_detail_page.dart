@@ -371,6 +371,7 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => SessionPage(
+          videoPlanTitle: exercise.name,
           exercises: [_plannedExercise(exercise)],
           exerciseModels: [exercise],
           nickname: _nickname(),

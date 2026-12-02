@@ -55,9 +55,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) => observations.add(Obs(text, respond, priority));
 
   @override
@@ -77,11 +79,12 @@ class FakeBridge implements RealtimeBridge {
   bool closed = false;
 }
 
-class NoMic implements MicInput {
+class FakeMic implements MicInput {
   bool disposed = false;
   bool failDispose = false;
   @override
-  Future<Stream<Uint8List>?> start() async => null;
+  Future<Stream<Uint8List>?> start() async =>
+      StreamController<Uint8List>().stream;
   @override
   Future<void> dispose() async {
     disposed = true;
@@ -151,7 +154,7 @@ void main() {
         facts: _facts,
         link: link,
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
       );
 
       expect(rt, isNotNull);
@@ -188,7 +191,7 @@ void main() {
         facts: _facts,
         link: link,
         bridgeOverride: FakeBridge(),
-        mic: NoMic(),
+        mic: FakeMic(),
       );
       expect(rt, isNull);
       expect(link.value, CoachLink.unavailable);
@@ -206,7 +209,7 @@ void main() {
         facts: _facts,
         link: link,
         bridgeOverride: FakeBridge()..failConnect = true,
-        mic: NoMic(),
+        mic: FakeMic(),
       );
       expect(rt, isNull);
       expect(link.value, CoachLink.unavailable);
@@ -216,7 +219,7 @@ void main() {
   test('a failed start releases what was already created', () async {
     final link = ValueNotifier(CoachLink.idle);
     final bridge = FakeBridge()..failConnect = true;
-    final mic = NoMic();
+    final mic = FakeMic();
     final rt = await CoachRuntime.start(
       config: const CoachConfig(),
       action: _action,
@@ -233,7 +236,7 @@ void main() {
 
   test('dispose keeps cleaning up when one step throws', () async {
     final bridge = FakeBridge();
-    final mic = NoMic()..failDispose = true;
+    final mic = FakeMic()..failDispose = true;
     final rt = (await CoachRuntime.start(
       config: const CoachConfig(),
       action: _action,
@@ -256,7 +259,7 @@ void main() {
       facts: _facts,
       link: ValueNotifier(CoachLink.idle),
       bridgeOverride: bridge,
-      mic: NoMic(),
+      mic: FakeMic(),
       tone: () {},
       localSpeech: TrainingSpeech(engine: _FakeEngine()),
     ))!;
@@ -285,7 +288,7 @@ void main() {
         facts: _facts,
         link: link,
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
         tone: () => tones++,
         localSpeech: TrainingSpeech(engine: _FakeEngine()),
       ))!;
@@ -317,7 +320,7 @@ void main() {
         facts: _facts,
         link: link,
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
         tone: () {},
         localSpeech: TrainingSpeech(engine: _FakeEngine()),
       ))!;
@@ -333,22 +336,20 @@ void main() {
     },
   );
 
-  test(
-    'the screen counts confirmed reps, the coach counts peaks',
-    () async {
-      final bridge = FakeBridge();
-      final rt = (await CoachRuntime.start(
-        config: const CoachConfig(),
-        action: _action,
-        prompt: const TrainingPromptInput(),
-        facts: _facts,
-        link: ValueNotifier(CoachLink.idle),
-        bridgeOverride: bridge,
-        mic: NoMic(),
-      ))!;
-      toGuiding(rt);
-      rt.onSetStarted(12);
-      bridge.observations.clear();
+  test('the screen counts confirmed reps, the coach counts peaks', () async {
+    final bridge = FakeBridge();
+    final rt = (await CoachRuntime.start(
+      config: const CoachConfig(),
+      action: _action,
+      prompt: const TrainingPromptInput(),
+      facts: _facts,
+      link: ValueNotifier(CoachLink.idle),
+      bridgeOverride: bridge,
+      mic: FakeMic(),
+    ))!;
+    toGuiding(rt);
+    rt.onSetStarted(12);
+    bridge.observations.clear();
 
       // 屏幕数的是 SDK 确认的次数（completed_reps）；教练数顶点。
       final screen = RepCounterOffset();
@@ -393,8 +394,8 @@ void main() {
   );
 
   test('link labels shown on the page match the states', () {
-    expect(CoachLink.connecting.label, 'Lina 连接中…');
-    expect(CoachLink.ready.label, 'Lina 在线');
+    expect(CoachLink.connecting.label, 'Lumi 连接中…');
+    expect(CoachLink.ready.label, 'Lumi 在线');
     expect(CoachLink.unavailable.label, contains('计数和纠错照常'));
   });
 
@@ -410,7 +411,7 @@ void main() {
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
           bridgeOverride: bridge,
-          mic: NoMic(),
+          mic: FakeMic(),
         ))!;
         // 换到侧平举：相位是 RAISING / LOWERING。
         expect(
@@ -448,7 +449,7 @@ void main() {
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
           bridgeOverride: FakeBridge(),
-          mic: NoMic(),
+          mic: FakeMic(),
         ))!;
         final before = rt.adapter;
         expect(rt.switchAction({'x': 1}), isFalse);
@@ -467,7 +468,7 @@ void main() {
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
           bridgeOverride: bridge,
-          mic: NoMic(),
+          mic: FakeMic(),
         ))!;
 
     test('frames are ignored until a later switch succeeds', () async {
@@ -520,7 +521,7 @@ void main() {
         facts: _facts,
         link: ValueNotifier(CoachLink.idle),
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
       );
       toGuiding(rt!);
       rt.onSetStarted(12);
@@ -597,15 +598,16 @@ void main() {
             audioSink: sink,
             credentialFetch: stubCredential,
           ),
-          mic: NoMic(),
+          mic: FakeMic(),
         ))!;
         Uint8List frame() => Uint8List.fromList([1, 2, 3, 4]);
 
-        // 开口前就按了静音：开场白不出声。
-        // 示范页只听意图，服务端自发的回复会被丢；这里测静音，先到全量收音的状态。
+        // 测外放静音，而不是准备确认。只有进入正式带练才放行自由的双工回复。
         rt.session.machine
           ..go(TrainingState.prepareCameraGuide)
-          ..go(TrainingState.prepareReadyCheck);
+          ..go(TrainingState.prepareReadyCheck)
+          ..go(TrainingState.prepareCountdown)
+          ..go(TrainingState.guiding);
         rt.setCoachMuted(true);
         transport.emit('response.created', {'response': {'id': 'r1'}});
         transport.emit('response.audio.delta', {
@@ -619,6 +621,10 @@ void main() {
         transport.emit('response.audio.delta', {
           'response_id': 'r1',
           'delta': base64Encode(frame()),
+        });
+        transport.emit('response.audio_transcript.done', {
+          'response_id': 'r1',
+          'transcript': '你好',
         });
         await pump();
         expect(sink.written, 1);

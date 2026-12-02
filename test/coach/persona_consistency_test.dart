@@ -4,7 +4,7 @@ import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 训练、文字对话、电话（主动打和提醒来电）说的是同一个 Lina。
+/// 训练、文字对话、电话（主动打和提醒来电）说的是同一个 Lumi。
 /// 这几条测试保证：改共用的人设段落只改一处，各入口一起变，不会再各写各的。
 /// 各入口专属的规则（训练的事件响应、对话和电话的改时间）由各自的测试保证。
 void main() {
@@ -45,7 +45,8 @@ void main() {
 
   test('every entry shares the same identity, temperament, tone and safety', () {
     for (final e in all.entries) {
-      expect(e.value, contains('你是 Lina，他的健身私教'), reason: e.key);
+      expect(e.value, contains('你是 Lumi，他的健身私教'), reason: e.key);
+      expect(e.value, contains('中文语音里念「露米」'), reason: e.key);
       expect(e.value, contains(linaTemperament), reason: e.key);
       expect(e.value, contains(linaTone), reason: e.key);
       expect(e.value, contains(linaSafetyRule), reason: e.key);
@@ -80,7 +81,7 @@ void main() {
   });
 
   test('the identity sentence appears once in chat and call, not twice', () {
-    const identity = '你是 Lina，他的健身私教。';
+    const identity = '你是 Lumi，他的健身私教。';
     for (final p in [training, chat, reminderCall, manualCall]) {
       expect(identity.allMatches(p).length, 1);
     }

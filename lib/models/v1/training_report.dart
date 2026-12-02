@@ -11,6 +11,7 @@ class TrainingReport {
     this.totalReps = 0,
     this.errorCount = 0,
     this.videoUrl,
+    this.localVideoArchiveId,
   });
 
   /// 报告 id。
@@ -34,8 +35,12 @@ class TrainingReport {
   /// 训练视频地址，可空（未同意上传或后端未生成时为 null）。
   final String? videoUrl;
 
-  factory TrainingReport.fromJson(Map<String, Object?> json) {
+  /// 只从本机报告存储读取，不作为 API 字段。
+  final String? localVideoArchiveId;
+
+  factory TrainingReport.fromJson(Map<String, Object?> json, {String? localVideoArchiveId}) {
     return TrainingReport(
+      localVideoArchiveId: localVideoArchiveId,
       id: _pickString(json, const ['id', 'report_id', 'reportId']),
       date: _pickString(
         json,

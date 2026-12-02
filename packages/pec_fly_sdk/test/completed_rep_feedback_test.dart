@@ -47,6 +47,16 @@ void main() {
         'elbow_rise': '右侧手肘放低',
         'bilateral_sync': rules['bilateral_sync']['feedback'],
       });
+      // elbow_rise is a display-only metric without formal feedback opt-in.
+      expect(result['events'].single['coach_rule_results'], {
+        'bilateral_sync': 'FAIL',
+      });
+      final pass = snapshot(config, {
+        'bilateral_sync': {'result': 'PASS'},
+      });
+      expect(pass['events'].single['coach_rule_results'], {
+        'bilateral_sync': 'PASS',
+      });
       expect(result['events'].single['rules'], checks);
       expect(
         (result['errors'] as List).map((e) => e['code']),

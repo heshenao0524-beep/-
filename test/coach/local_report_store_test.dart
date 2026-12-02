@@ -1,5 +1,6 @@
 import 'package:flutter_lina/coach/local_report_store.dart';
 import 'package:flutter_lina/coach/session_flow.dart';
+import 'package:flutter_lina/coach/session_sync.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
@@ -44,6 +45,7 @@ void main() {
     final flow = SessionFlow(
       machine: TrainingStateMachine(),
       exercises: const [squat, lunge],
+      sync: SessionSync(videoArchiveId: 's123'),
       clock: () => Duration.zero,
       reports: LocalReportStore(() => kv, () => 'u1'),
     );
@@ -57,6 +59,7 @@ void main() {
       ),
     );
     flow.next();
+    flow.confirmReady();
     flow.countdownFinished();
     flow.finishSet(result(2, reps: 10));
     flow.next();
@@ -71,6 +74,8 @@ void main() {
     expect(reports, hasLength(1));
     final report = reports.single;
     expect(report.date, isNotEmpty);
+    expect(report.localVideoArchiveId, 's123');
+    expect(report.toJson().containsKey('local_video_archive'), isFalse);
     expect([for (final a in report.actions) a.name], ['徒手深蹲', '箭步蹲']);
     expect([for (final a in report.actions) a.reps], [22, 8]);
     expect([for (final a in report.actions) a.errors], [2, 0]);

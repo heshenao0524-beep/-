@@ -16,6 +16,7 @@ class SetStats {
   SetStats();
 
   final Map<String, ErrorRecord> errors = {};
+  final Set<int> evaluatedReps = {};
 
   /// 每次动作发力那一段用了多久（毫秒），按第几次记。个别次数拿不到时长
   /// （暂停后接着做、补发的顶点），所以不一定每次都有。只记数字，不下结论：
@@ -28,6 +29,7 @@ class SetStats {
   int? repOverride;
 
   void addError(String type, int repIndex, {String? side}) {
+    evaluatedReps.add(repIndex);
     final rec = errors.putIfAbsent(type, () => ErrorRecord(side: side));
     if (!rec.reps.contains(repIndex)) rec.reps.add(repIndex);
     rec.side ??= side;
@@ -58,6 +60,7 @@ class SetStats {
   /// 他说数错了，实际只做了 [n] 次：第 n 次以后的用时和错误不属于这一组。
   /// 被他否认过的错误记录留着，否认本身还要作数。
   void trimAfter(int n) {
+    evaluatedReps.removeWhere((rep) => rep > n);
     concentricMsByRep.removeWhere((rep, _) => rep > n);
     for (final r in errors.values) {
       r.reps.removeWhere((rep) => rep > n);

@@ -448,7 +448,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
               // 倒计时已结束、进入 guiding：认出人就自动开始这一组，不再等“开始”按钮。
               widget.embedded?.onStatus('已识别到你 · 开始这一组', true);
               WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) unawaited(_start());
+                if (mounted && widget.embedded?.autoStart == true) {
+                  unawaited(_start());
+                }
               });
             }
           } else if (widget.embedded?.autoStart == true &&
@@ -457,7 +459,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             // 进入 guiding 后 autoStart 才变 true，这时不是「新目标」，也要开始。
             widget.embedded?.onStatus('已识别到你 · 开始这一组', true);
             WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) unawaited(_start());
+              if (mounted && widget.embedded?.autoStart == true) {
+                unawaited(_start());
+              }
             });
           }
         }
@@ -651,6 +655,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   /// 开始训练：启动 worker + 锁定选人
   Future<void> _start() async {
     if (_exitRequested ||
+        widget.embedded?.autoStart == false ||
         _phase != _SetPhase.idle ||
         _selectedPerson == null ||
         _action == null) {
@@ -764,7 +769,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           _ownCoach == null &&
           _coachLink.value != CoachLink.unavailable) {
         _coachStarting ??= () async {
-          // 单独打开识别页也是同一个 Lina：和训练页一样读他的档案和记忆。
+          // 单独打开识别页也是同一个 Lumi：和训练页一样读他的档案和记忆。
           final ctx = await _standaloneContext();
           _ownCoach = await widget.startCoach(
             action: action.action,
@@ -904,7 +909,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         });
         if (_exitRequested) _popGuidance();
       }
-      widget.embedded?.onSetStopped(reason, _countVN.value);
+      if (mounted) widget.embedded?.onSetStopped(reason, _countVN.value);
     }
   }
 

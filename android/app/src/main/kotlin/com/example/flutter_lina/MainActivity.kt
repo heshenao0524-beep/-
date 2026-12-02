@@ -2,6 +2,8 @@ package com.example.flutter_lina
 
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
 import android.media.Ringtone
 import android.media.RingtoneManager
 import android.media.AudioManager
@@ -20,6 +22,10 @@ class MainActivity : FlutterActivity() {
             "lina/system_settings"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                // Capability query only; does not create or start a recorder.
+                "minVoiceInputBytes" -> result.success(AudioRecord.getMinBufferSize(
+                    16000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
+                ))
                 "openStorageSettings" -> {
                     if (openStorageSettings()) {
                         result.success(null)

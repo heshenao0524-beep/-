@@ -17,7 +17,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'multi_exercise_day_test.dart'
-    show FakeBridge, NoMic, NoTts, Obs, StubProfile;
+    show FakeBridge, FakeMic, NoTts, Obs, StubProfile;
 
 const _ex1 = PlannedExercise(
   name: '蝴蝶机夹胸',
@@ -62,7 +62,7 @@ void main() {
         facts: facts,
         link: link,
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
         machine: machine,
         localSpeech: TrainingSpeech(
           engine: NoTts(),
@@ -83,6 +83,7 @@ void main() {
   Future<void> throughPrepare(WidgetTester t) async {
     await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
+    bridge.controller.add(const UserSpeechStart());
     bridge.controller.add(
       const ToolCallEvent(
         ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
@@ -272,12 +273,12 @@ void main() {
       t.widget<Text>(find.byKey(const ValueKey('live-link'))).data,
       kExerciseUnsupportedLabel,
     );
-    expect(find.text('Lina 在线'), findsNothing);
+    expect(find.text('Lumi 在线'), findsNothing);
     // 不支持的动作不显示“重新连接”。
     expect(find.text('重新连接'), findsNothing);
 
-    await endSet(t, _ex2.reps);
-    await t.tap(find.text('下一个动作'));
+    expect(embedded!.autoStart, isFalse);
+    await t.tap(find.text('跳过这个动作'));
     await t.pump();
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
@@ -459,44 +460,42 @@ void main() {
     expect(farewells(), hasLength(1));
   });
 
-  testWidgets('farewell: coach unavailable, no farewell and 完成 leaves', (
-    t,
-  ) async {
-    await open(
-      t,
-      [_ex1],
-      coach:
-          ({
-            required action,
-            required prompt,
-            required facts,
-            required link,
-            bridgeOverride,
-            tone,
-            mic,
-            machine,
-          }) async {
-            link.value = CoachLink.unavailable;
-            return null;
-          },
-    );
-    await t.tap(find.text('看完了，摆放手机'));
-    await pumpAsync(t);
-    await throughPrepare(t);
-    // 教练不可用：没有语音确认，准备阶段两秒后自己进倒计时，这里再补上这一段。
-    await t.pump(const Duration(seconds: 3));
-    await t.pump(const Duration(seconds: 3));
-    embedded!.onCount(_ex1.reps);
-    embedded!.onSetStopped('user_stop', _ex1.reps);
-    await pumpAsync(t);
-    await t.tap(find.text('完成训练'));
-    await pumpAsync(t);
-    expect(find.text('今天的训练完成了'), findsOneWidget);
-    expect(farewells(), isEmpty);
-    await t.tap(find.text('完成'));
-    await t.pumpAndSettle();
-    expect(find.byType(SessionPage), findsNothing);
-  });
+  testWidgets(
+    'unavailable coach: does not auto-start and user can reconnect or leave',
+    (t) async {
+      await open(
+        t,
+        [_ex1],
+        coach:
+            ({
+              required action,
+              required prompt,
+              required facts,
+              required link,
+              bridgeOverride,
+              tone,
+              mic,
+              machine,
+            }) async {
+              link.value = CoachLink.unavailable;
+              return null;
+            },
+      );
+      await t.tap(find.text('看完了，摆放手机'));
+      await pumpAsync(t);
+      await throughPrepare(t);
+      await t.pump(const Duration(seconds: 15));
+      expect(embedded!.autoStart, isFalse);
+      expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+      expect(find.text('重新连接'), findsOneWidget);
+      expect(farewells(), isEmpty);
+      await t.tap(find.byIcon(Icons.close));
+      await t.pumpAndSettle();
+      await t.tap(find.text('退出'));
+      await t.pumpAndSettle();
+      expect(find.byType(SessionPage), findsNothing);
+    },
+  );
 
   testWidgets('weight: second exercise does not inherit the first weight', (
     t,

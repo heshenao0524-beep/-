@@ -22,6 +22,7 @@ void main() {
     await File(paths.trackPath).writeAsString('{"frames":[]}');
     clip = TrainingClip(
       id: 'c1',
+      ownerId: '',
       sessionId: 's1',
       exerciseCode: 'pec_fly',
       exerciseName: '蝴蝶机夹胸',
@@ -72,7 +73,7 @@ void main() {
     expect((await store.loadClips()).single.uploaded, isFalse);
   });
 
-  test('上传成功：登记远端 id、清理本地 mp4、保留轨迹 JSON', () async {
+  test('上传成功：登记远端 id、保留本地 mp4、保留轨迹 JSON', () async {
     final uploader = TrainingVideoUploader(
       store: store,
       confirmConsent: () async => true,
@@ -87,7 +88,7 @@ void main() {
     expect(updated.remoteId, '42');
     expect(updated.remoteUrl, 'https://cdn/v/42.mp4');
     expect(updated.errors, clip.errors);
-    expect(await File(clip.videoPath).exists(), isFalse);
+    expect(await File(clip.videoPath).exists(), isTrue);
     expect(await File(clip.trackPath).exists(), isTrue);
 
     // 再跑一遍：已上传的不再重复上传。
@@ -116,7 +117,7 @@ void main() {
     expect(await File(clip.videoPath).exists(), isTrue);
   });
 
-  test('视频文件丢失的登记被清理，不永远卡在待上传', () async {
+  test('视频文件丢失不删除原有轨迹和计划登记', () async {
     await File(clip.videoPath).delete();
     final uploader = TrainingVideoUploader(
       store: store,
@@ -124,7 +125,7 @@ void main() {
       upload: (path) async => {},
     );
     await uploader.uploadPending();
-    expect(await store.loadClips(), isEmpty);
+    expect((await store.loadClips()).single.uploaded, isFalse);
   });
 
   test('按远端 id 找回本地登记（复盘取轨迹用）', () async {

@@ -50,8 +50,8 @@ void main() {
     final r = reminder('remind-1', DateTime(2026, 11, 26, 19, 0));
 
     test('says which training, in plain words', () {
-      expect(ReminderNotification.title(), 'Lina 来电');
-      expect(ReminderNotification.body(r), '19:00 的训练快开始了，接听让 Lina 提醒你');
+      expect(ReminderNotification.title(), 'Lumi 来电');
+      expect(ReminderNotification.body(r), '19:00 的训练快开始了，接听让 Lumi 提醒你');
     });
 
     test('the payload round trips', () {

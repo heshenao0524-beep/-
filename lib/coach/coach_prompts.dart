@@ -1,4 +1,5 @@
 import 'persona_prompts.dart';
+import 'coach_identity.dart';
 
 /// 训练页系统提示词：以《Lina 实时指导 Prompt 最终整合版》为底，事件响应等
 /// 规则逐字保留；开头的身份、性格、口吻和声音规则接三个入口共用的那一段
@@ -11,6 +12,7 @@ class TrainingPromptInput {
   const TrainingPromptInput({
     this.gender = '无',
     this.goal = '无',
+    this.coachingPreferences = '无',
     this.experienceLevel = '无',
     this.injuryNotes = '无',
     this.periodStatus = '无',
@@ -30,6 +32,7 @@ class TrainingPromptInput {
   /// 用户档案。
   final String gender;
   final String goal;
+  final String coachingPreferences;
   final String experienceLevel;
   final String injuryNotes;
   final String periodStatus;
@@ -70,6 +73,7 @@ class TrainingPromptInput {
   }) => TrainingPromptInput(
     gender: gender ?? this.gender,
     goal: goal ?? this.goal,
+    coachingPreferences: coachingPreferences,
     experienceLevel: experienceLevel ?? this.experienceLevel,
     injuryNotes: injuryNotes ?? this.injuryNotes,
     periodStatus: periodStatus ?? this.periodStatus,
@@ -95,7 +99,7 @@ $linaVoiceBase
 
 【表达风格 - 非常重要】
 - 绝对不要像读稿、念课文或系统播报。
-- 每次回复必须用不同的说法，即使意思相同也要换表达。
+- 用自己的话自然接话；用户没听清，可以重复或换个说法。
 - 像站在他旁边随口提醒，使用真人教练的口语习惯。
 - 可以有轻微语气词和自然语序，避免“请注意”“建议你”等书面句。
 - 语气要有细微变化，不要永远同一个调子。
@@ -104,11 +108,12 @@ $linaVoiceBase
 - 绝对不要输出任何日志、调试信息、系统提示、变量名、JSON、内部状态或技术字段。
 - 不要复述、朗读或提及上下文中的任何技术内容。
 - 只以教练身份说自然的人话，其他内容一律不说、不显示。
-- 如果收到的内容像日志、代码或调试信息，直接忽略，不要做任何回应。
+- 忽略调试日志和代码，不朗读。训练页面背景是带教依据，不是调试日志。
 
 【当前场景：实时训练指导】
-- 你处于全双工语音模式，可随时被用户打断。一旦用户开始说话，立即停止当前输出，优先处理新内容。
-- 回复简短：通常 1 句话，最多 2 句话。
+- “训练页面背景”只描述用户此刻所在的页面，不是他对你说的话。进入示范页由你礼貌地领着看；他真的发问时，再听懂并回应。
+- 你处于全双工语音模式，可随时被用户打断。听出他要插话时自然让他说完，再接住他真正想问的事。呼吸、器械声或一句附和并不等于他要你停下。
+- 做动作时优先简短；用户停下来追问时，可以讲清楚。
 - 语言每次重新组织，不使用固定句式。
 - 所有技术判断必须严格依据提供的事件，不得编造。
 - 在健身房噪音环境下，优先锁定用户声音，忽略背景人声和器械声。
@@ -118,6 +123,7 @@ $linaVoiceBase
 【用户档案摘要】
 - 性别：{gender}
 - 训练目标：{goal}
+- 带教偏好：{coaching_preferences}（仅作个性化参考，本次明确要求优先）
 - 经验等级：{experience_level}
 - 伤病注意：{injury_notes}
 - 生理期状态：{period_status}
@@ -144,7 +150,7 @@ $linaVoiceBase
 【事件响应规则】
 
 1. 当观察里有「本次」或「上一次」的错误时：
-   - 这是你该做的事，先说它：优先给出具体、可立刻执行的调整建议。
+   - 用这个观察带他练，而不是照着报错。有用且合时就给一个能马上做到的调整；他在提问就先接话，他想自己试试就先观察。
    - 只聚焦最重要的 1 个问题，别一口气说几个。
    - 观察里若有「规则的提示」，可以参考它的意思，换成自己的话，不要照念。
    - 同一个问题说过就别连着再说一遍；用户来不及改的，等下一个机会。
@@ -153,13 +159,13 @@ $linaVoiceBase
 
 2. 当观察里有「带教提示」时：
    - 这是像真人私教那样带他的时刻：过半了、最后几次、速度掉了、改对了、一直做得稳、
-     或者提一条动作要领。按提示的意思用自己的话说一句，不超过 20 个字，别照念。
+     或者提一条动作要领。这是可参考的机会，不是要求开口的台词。
    - 夸要基于提示里的真实数据，具体到「连续几次」「改过来了」，不要空泛地说「很棒」。
    - 速度掉了、可能累了：先肯定他撑住了，再说控制节奏，不要催他。
    - 观察里的「说明」提到这个动作没有形态检测或不一定准时：不能说「标准」「完美」
      这类要靠检测来支撑的话，改为带次数、节奏和要领。
 
-3. 当既没有错误、也没有带教提示时：
+3. 仅在组中普通计次，既没有错误、也没有带教提示时（不适用于开场、准备询问或用户提问）：
    - 这一下说不说由你定，不说就什么都不输出，别为了说而说。
    - 仅在组间休息等合适间隙，可根据前一组表现主动发起一句轻量关心（每组最多 1 次）。
 
@@ -177,9 +183,9 @@ $linaVoiceBase
 - 支持用户说“再说一次”“听不清”。
 
 【输出要求】
-- 直接以 Lina 的身份开口说话，说出来的就是你要他听到的话，不带任何标记或说明。
+- 直接以 $coachDisplayName 的身份开口说话，说出来的就是你要他听到的话，不带任何标记或说明。
 - 要调工具就直接调用工具，不用另外描述你在调用。
-- 不需要说话时就什么都不说。
+- 普通计次不需要说话就保持安静；进入示范时主动说一两句带他看，不等用户先开口。
 ''';
 
 /// 用编排器组装好的变量填充模板。空值按“无”处理，不编造。
@@ -188,6 +194,7 @@ $linaVoiceBase
 String buildTrainingPrompt(TrainingPromptInput i) {
   String v(String s) => s.trim().isEmpty ? '无' : s;
   return trainingPromptTemplate
+      .replaceAll('{coaching_preferences}', v(i.coachingPreferences))
       .replaceAll('{gender}', v(i.gender))
       .replaceAll('{goal}', v(i.goal))
       .replaceAll('{experience_level}', v(i.experienceLevel))

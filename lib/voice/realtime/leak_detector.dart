@@ -37,7 +37,7 @@ class LeakDetector {
   );
   static final _json = RegExp(r'[{\[]\s*"[^"]+"\s*:');
   static final _errorCode = RegExp(r'\b(ERR|E)[_-]?\d{3,}\b|\bHTTP\s?\d{3}\b');
-  static final _words = RegExp(r'(系统日志|系统提示|观察消息|工具调用|调试信息|检测到错误类型)');
+  static final _words = RegExp(r'(训练页面背景|系统日志|系统提示|观察消息|工具调用|调试信息|检测到错误类型)');
 
   /// 返回命中的类别；没有泄露返回 null。
   String? check(String text) {
@@ -54,6 +54,7 @@ class LeakDetector {
     if (_stack.hasMatch(text)) return 'stack';
     if (_errorCode.hasMatch(text)) return 'error_code';
     if (_snake.hasMatch(text)) return 'identifier';
+    if (RegExp(r'^\s*(?:回复|语音|内容)?生成失败').hasMatch(text)) return 'service_error';
     if (_words.hasMatch(text)) return 'system_word';
     return null;
   }

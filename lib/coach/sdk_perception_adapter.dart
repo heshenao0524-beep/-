@@ -320,7 +320,22 @@ class SdkPerceptionAdapter {
           ? (counted ? completed : null)
           : _numberFor(repId);
       if (number == null || number < 1 || number <= _ignoreRepsUpTo) continue;
+      final formal = e['coach_rule_results'];
+      if (formal is Map) {
+        for (final r in formal.entries) {
+          if (r.value == 'PASS' && _reported.add('pass:$number:${r.key}')) {
+            out.add(
+              RulePassEvent(
+                nowMs,
+                ruleLabel: errorLabel('${r.key}'),
+                repIndex: _offset + number,
+              ),
+            );
+          }
+        }
+      }
       for (final id in corrections.keys) {
+        if (formal is Map && formal[id] != 'FAIL') continue;
         final side = _sideFromMessage('${corrections[id]}');
         final key = '$number:${errorLabel('$id')}:${side ?? ''}';
         if (!_reported.add(key)) continue;

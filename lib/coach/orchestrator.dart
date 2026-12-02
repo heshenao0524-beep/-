@@ -62,9 +62,10 @@ class Orchestrator {
 
   /// 每种错误上次让她开口的时间：同一种错误隔一会儿再提，不连环催。
   final Map<String, DateTime> _errorSpokenAt = {};
+  int _setEpoch = 0;
 
-  /// 上一次动作有错、这一次没有时，是哪个错：用来说「改过来了」。
-  String? _prevRepError;
+  /// 等待同一项后续正式 PASS 的问题和次数。
+  final Map<String, int> _lastIssueRep = {};
 
   /// 用户明确说「我没犯这个错」的那些问题。这一组里不再提，只记着他不认。
   final Set<String> _disputed = {};
@@ -144,11 +145,15 @@ class Orchestrator {
     _holdTimer?.cancel();
     _holdTimer = null;
     _heldPeak = null;
+    _heldImprovements.clear();
     if (!continuing) stats = _newStats();
+    _setEpoch++;
+    _errorSpokenAt.clear();
+    _latestEvent = null;
     _currentErrors.clear();
     _pendingErrors.clear();
     _consecutiveCorrect = 0;
-    _prevRepError = null;
+    _lastIssueRep.clear();
     _disputed.clear();
     _cues.reset();
   }
@@ -165,6 +170,30 @@ class Orchestrator {
         _onFormError(e);
       case RepPhaseEvent():
         _onRepPhase(e);
+      case RulePassEvent():
+        if (!machine.state.acceptsFormErrors) return;
+        stats.evaluatedReps.add(e.repIndex);
+        final issue = _lastIssueRep[e.ruleLabel];
+        if (issue == null ||
+            issue >= e.repIndex ||
+            _disputed.contains(e.ruleLabel)) {
+          return;
+        }
+        _lastIssueRep.remove(e.ruleLabel);
+        final fact = '第${e.repIndex}次，刚才的「${e.ruleLabel}」这项通过了检查';
+        if (_heldPeak?.repIndex == e.repIndex) {
+          // SDK 的正式判定和结束事件常在同一帧。合进那一次的观察，
+          // 免得刚告诉她“改正了”，下一条普通报数又指示她“别再提”。
+          _heldImprovements.add(fact);
+          return;
+        }
+        _latestEvent = fact;
+        bridge.sendObservation(
+          '[观察] 第$setIndex组，$_latestEvent。只对这项变化给反馈，不推断整个动作都标准。',
+          respond: true,
+          priority: ObservationPriority.coaching,
+          expiresAt: _clock().add(config.errorObservationTtl),
+        );
       case PersonEvent():
         break; // 检测不到人在页面侧处理
       case ViewQualityEvent():
@@ -190,13 +219,21 @@ class Orchestrator {
       linaLog('coach', '纠错静音：${e.errorType} 第${e.repIndex}次，他已经反驳过');
       return;
     }
+    if (e.repIndex > (_lastIssueRep[e.errorType] ?? 0)) {
+      _lastIssueRep[e.errorType] = e.repIndex;
+    }
     _consecutiveCorrect = 0;
     _latestEvent =
         '第${e.repIndex}次出现${e.errorType}'
         '${e.side == null ? '' : '（${e.side == 'left' ? '左手' : '右手'}）'}';
     final err = _Err(e.errorType, e.side, e.repIndex, e.cue);
     final into = e.repIndex > repCount ? _currentErrors : _pendingErrors;
-    if (!into.any((x) => x.label == err.label && x.side == err.side)) {
+    if (!into.any(
+      (x) =>
+          x.repIndex == err.repIndex &&
+          x.label == err.label &&
+          x.side == err.side,
+    )) {
       into.add(err);
     }
     final held = _heldPeak != null;
@@ -252,24 +289,35 @@ class Orchestrator {
 
   /// 压着没说的一次顶点（没有错误的那种），等纠错结果。
   RepPhaseEvent? _heldPeak;
+  final List<String> _heldImprovements = [];
   Timer? _holdTimer;
+
+  String? _takeHeldImprovement() {
+    if (_heldImprovements.isEmpty) return null;
+    final fact = _heldImprovements.join('；');
+    _heldImprovements.clear();
+    return fact;
+  }
 
   void _releaseHeldPeak() {
     _holdTimer?.cancel();
     _holdTimer = null;
     final e = _heldPeak;
+    final improvement = _takeHeldImprovement();
     if (e == null) return;
     _heldPeak = null;
     if (machine.state != TrainingState.guiding) return;
-    _settlePeak(e);
+    _settlePeak(e, improvement: improvement);
   }
 
   /// 记下这一次的结论（有没有检测到错误），再交给教练。
-  void _settlePeak(RepPhaseEvent e) {
+  void _settlePeak(RepPhaseEvent e, {String? improvement}) {
     if (_currentErrors.isEmpty && _pendingErrors.isEmpty) {
       switch (coverage) {
         case ActionCoverage.live:
-          _consecutiveCorrect++;
+          _consecutiveCorrect = stats.evaluatedReps.contains(e.repIndex)
+              ? _consecutiveCorrect + 1
+              : 0;
           _latestEvent = '第${e.repIndex}次完成，未检测到错误';
         case ActionCoverage.postRep:
           _latestEvent = '第${e.repIndex}次完成，暂未收到纠错（纠错在动作结束后才出）';
@@ -277,8 +325,9 @@ class Orchestrator {
           // 没有形态检测的动作不能说「未检测到错误」：那等于告诉她动作没问题。
           _latestEvent = '第${e.repIndex}次完成（本动作没有形态检测）';
       }
+      if (improvement != null) _latestEvent = improvement;
     }
-    _announcePeak(e);
+    _announcePeak(e, improvement: improvement);
   }
 
   /// 每一下动作都把事实交给她，并给她一个回合：说不说、说什么由她自己判断。
@@ -289,11 +338,14 @@ class Orchestrator {
   /// 没有错误时按进度带教（过半、最后几次、要领、速度、改对了、肯定），见 [CueScheduler]。
   /// 通道上只做一件事：她一句话还没说完，普通的一下不去切断它（见 VoiceSlot），
   /// 这一下的事实照样进了上下文。
-  void _announcePeak(RepPhaseEvent e) {
-    final current = List<_Err>.of(_currentErrors);
-    final pending = List<_Err>.of(_pendingErrors);
-    _currentErrors.clear();
-    _pendingErrors.clear();
+  void _announcePeak(RepPhaseEvent e, {String? improvement}) {
+    final observations = [..._currentErrors, ..._pendingErrors];
+    final current = observations
+        .where((x) => x.repIndex == e.repIndex)
+        .toList();
+    final pending = observations.where((x) => x.repIndex < e.repIndex).toList();
+    _currentErrors.removeWhere((x) => x.repIndex <= e.repIndex);
+    _pendingErrors.removeWhere((x) => x.repIndex <= e.repIndex);
     final all = [...current, ...pending];
     final now = _clock();
     final fresh = [
@@ -305,22 +357,20 @@ class Orchestrator {
     final urgent = fresh.isNotEmpty;
 
     CoachingCue? cue;
-    String? recovered;
-    if (all.isEmpty) {
-      recovered = _prevRepError;
+
+    if (all.isEmpty && improvement == null) {
       if (config.cuesEnabled) {
         cue = _cues.next(
           repIndex: e.repIndex,
           targetReps: targetReps,
           consecutiveCorrect: _consecutiveCorrect,
           coverage: coverage,
-          recoveredFrom: recovered,
+
           pace: stats.paceSeconds,
           keyPoints: keyPoints,
         );
       }
     }
-    _prevRepError = all.isEmpty ? null : all.first.label;
 
     String describe(_Err x) =>
         '${x.label}${x.side == null ? '' : '，${_sideName(x.side!)}'}';
@@ -328,7 +378,7 @@ class Orchestrator {
     final rest = [
       for (final x in current.skip(first == null ? 0 : 1)) describe(x),
     ];
-    final late = pending.map(describe).toList();
+    final late = [for (final x in pending) '${describe(x)}（第${x.repIndex}次）'];
     final text = builder.peak(
       setIndex: setIndex,
       repIndex: e.repIndex,
@@ -341,15 +391,15 @@ class Orchestrator {
       moreErrors: [...rest, ...late.skip(1)],
       sdkCue: (fresh.isEmpty ? null : fresh.first.cue),
       urgent: urgent,
+      improvement: improvement,
       coachingCue: cue?.text,
       coverageNote: coverageNote(coverage),
       growth: growth,
     );
-    for (final x in fresh) {
-      _errorSpokenAt[x.label] = now;
-    }
+    final epoch = _setEpoch;
     // 纠错用 coaching：比报数要紧，但不切断她正在说的话（连着出错时会把每一句掐成半截）。
-    final priority = urgent
+    final coaching = urgent || improvement != null;
+    final priority = coaching
         ? ObservationPriority.coaching
         : ObservationPriority.normal;
     linaLog(
@@ -363,11 +413,21 @@ class Orchestrator {
       text,
       respond: true,
       priority: priority,
-      maxOutputTokens: urgent
+      onPlaybackStart: !urgent
+          ? null
+          : (_) {
+              if (epoch != _setEpoch || !machine.state.acceptsFormErrors) {
+                return;
+              }
+              for (final x in fresh) {
+                _errorSpokenAt[x.label] = _clock();
+              }
+            },
+      maxOutputTokens: coaching
           ? config.errorReplyTokens
           : (cue != null ? config.cueReplyTokens : config.maxSetReplyTokens),
       expiresAt: now.add(
-        urgent
+        coaching
             ? config.errorObservationTtl
             : (cue != null
                   ? config.cueObservationTtl
@@ -393,6 +453,7 @@ class Orchestrator {
     // 最后一次还压着没说：收尾话本来就会讲这一组，不再单独说一句再被收尾打断
     // （高优先级撞高优先级会在回复刚创建时取消，真机上收尾话因此丢过）。
     final held = _heldPeak;
+    final improvement = _takeHeldImprovement();
     _holdTimer?.cancel();
     _holdTimer = null;
     _heldPeak = null;
@@ -413,6 +474,7 @@ class Orchestrator {
         weightKg: weightKg,
         growth: growth,
         clean: clean,
+        improvement: held != null && held.repIndex <= repCount ? improvement : null,
       ),
       respond: true,
       priority: ObservationPriority.high,

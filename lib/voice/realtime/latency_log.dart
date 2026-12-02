@@ -1,6 +1,6 @@
 /// 一次开口的时间点（毫秒，单调时钟）。
 ///
-/// t0 感知事件；t1 观察发出；t2 触发生成；t3 首个音频包；t4 开始播放。
+/// t0 感知事件；t1 观察发出；t2 触发生成；t3 首个有效音频包；t4 提交本地播放队列（非扬声器回执）。
 class LatencyRecord {
   LatencyRecord({required this.id, required this.kind, this.t0});
 

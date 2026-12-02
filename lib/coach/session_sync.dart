@@ -62,6 +62,7 @@ SessionSnapshot? pickRecoverySnapshot({
 /// 未登录（userId 为空）时只维持内存快照，不落盘、不发请求。
 class SessionSync {
   SessionSync({
+    this.videoArchiveId,
     SessionV1Api? api,
     SessionSnapshotStore? store,
     String Function()? userId,
@@ -71,6 +72,7 @@ class SessionSync {
 
   static String _currentUserId() => AppSession.current?.id ?? '';
 
+  final String? videoArchiveId;
   final SessionV1Api? _apiOverride;
   final SessionSnapshotStore? _storeOverride;
   final String Function() _userId;
@@ -220,7 +222,7 @@ class SessionSync {
     final userId = _userId();
     if (userId.isEmpty) return;
     try {
-      unawaited(_store.save(userId, _snapshot).catchError((Object _) {}));
+      unawaited(_store.save(userId, _snapshot, videoArchiveId: videoArchiveId).catchError((Object _) {}));
     } catch (_) {}
   }
 

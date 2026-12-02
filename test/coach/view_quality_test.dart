@@ -22,9 +22,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) => observations.add(text);
   @override
   void cancelCurrentResponse() {}

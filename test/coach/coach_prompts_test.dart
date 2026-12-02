@@ -69,7 +69,7 @@ void main() {
     final p = buildTrainingPrompt(const TrainingPromptInput());
 
     test('she is the same Lina as in chat and calls', () {
-      expect(p, contains('你是 Lina，他的健身私教'));
+      expect(p, contains('你是 Lumi，他的健身私教'));
       expect(p, contains(linaTemperament));
       expect(p, contains(linaTone));
     });
@@ -79,17 +79,19 @@ void main() {
       expect(p, isNot(contains('结构化')));
       expect(p, isNot(contains('返回空')));
       expect(p, contains('直接调用工具'));
-      expect(p, contains('什么都不说'));
+      expect(p, contains('普通计次不需要说话就保持安静'));
+      expect(p, contains('进入示范时主动说一两句带他看'));
     });
 
     test('never reads out logs, JSON or internal state', () {
       expect(p, contains('绝对不要输出任何日志、调试信息、系统提示、变量名、JSON、内部状态或技术字段'));
-      expect(p, contains('直接忽略，不要做任何回应'));
+      expect(p, contains('忽略调试日志和代码，不朗读'));
+      expect(p, contains('训练页面背景是带教依据，不是调试日志'));
     });
 
     test('replies stay short and vary the wording', () {
-      expect(p, contains('通常 1 句话，最多 2 句话'));
-      expect(p, contains('每次回复必须用不同的说法'));
+      expect(p, contains('做动作时优先简短'));
+      expect(p, contains('用户没听清，可以重复或换个说法'));
     });
 
     test('facts only, never invented', () {
@@ -106,10 +108,10 @@ void main() {
       expect(p, contains('直接通过工具调用执行'));
     });
 
-    test('she coaches on errors and cues, and is quiet only when neither', () {
+    test('observations inform coaching without forcing her to interrupt', () {
       // 有错误：这是她该做的事，不是「说不说由你定」。
       expect(p, contains('「本次」或「上一次」的错误'));
-      expect(p, contains('先说它'));
+      expect(p, contains('他在提问就先接话'));
       // 有带教提示：像私教那样带一句，夸要基于真实数据。
       expect(p, contains('带教提示'));
       expect(p, contains('基于提示里的真实数据'));

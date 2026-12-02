@@ -5,7 +5,11 @@ import '../../coach/session_plan.dart';
 /// 做得好就不打断他：留在训练画面休息，教练夸一句；
 /// 问题多才进复盘页，坐下来看哪里要改。
 bool isCleanSet(SetResult r) {
-  if (!r.completed || r.stoppedEarly || r.forcedPause || r.reps <= 0) {
+  if (!r.hasFullAssessment ||
+      !r.completed ||
+      r.stoppedEarly ||
+      r.forcedPause ||
+      r.reps <= 0) {
     return false;
   }
   return r.repsWithErrors * 10 <= r.reps;
@@ -40,7 +44,7 @@ class ReviewSummary {
 
   factory ReviewSummary.from(SetResult r) {
     int? stability;
-    if (r.reps > 0) {
+    if (r.hasFullAssessment) {
       final clean = r.reps - r.repsWithErrors;
       stability = ((clean < 0 ? 0 : clean) * 100 / r.reps).round();
     }

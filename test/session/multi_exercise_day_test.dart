@@ -41,10 +41,16 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
-  }) => observations.add(Obs(text, respond));
+    void Function(String responseId)? onPlaybackStart,
+  }) {
+    observations.add(Obs(text, respond));
+    if (respond) onPlaybackStart?.call('fake-reply');
+  }
+
   @override
   void cancelCurrentResponse() {}
   @override
@@ -66,9 +72,10 @@ class FakeBridge implements RealtimeBridge {
   Future<void> close() async {}
 }
 
-class NoMic implements MicInput {
+class FakeMic implements MicInput {
   @override
-  Future<Stream<Uint8List>?> start() async => null;
+  Future<Stream<Uint8List>?> start() async =>
+      StreamController<Uint8List>().stream;
   @override
   Future<void> dispose() async {}
 }
@@ -163,7 +170,7 @@ void main() {
         facts: facts,
         link: link,
         bridgeOverride: bridge,
-        mic: NoMic(),
+        mic: FakeMic(),
         machine: machine,
         localSpeech: TrainingSpeech(
           engine: NoTts(),
@@ -204,6 +211,7 @@ void main() {
   Future<void> throughPrepare(WidgetTester t) async {
     await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
+    bridge.controller.add(const UserSpeechStart());
     bridge.controller.add(
       const ToolCallEvent(
         ToolCall(callId: 'go', name: 'confirm_ready', arguments: {}),
@@ -217,6 +225,15 @@ void main() {
   /// 下一组的 3-2-1 倒计时走完，进入 guiding。
   Future<void> throughCountdown(WidgetTester t) async {
     await t.pump();
+    if (embedded?.runtime()?.machine.state.name == 'prepareReadyCheck') {
+      bridge.controller.add(const UserSpeechStart());
+      bridge.controller.add(
+        const ToolCallEvent(
+          ToolCall(callId: 'next-ready', name: 'confirm_ready', arguments: {}),
+        ),
+      );
+      await pumpAsync(t);
+    }
     await t.pump(const Duration(seconds: 6));
     await t.pump();
   }

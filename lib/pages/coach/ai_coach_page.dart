@@ -24,6 +24,7 @@ import '../../voice/realtime/audio_sink.dart';
 import '../../voice/realtime/pcm_player_sink.dart';
 import '../../voice/realtime/realtime_chat_client.dart';
 import '../../voice/realtime/realtime_bridge.dart';
+import '../../coach/coach_identity.dart';
 
 /// AI 教练：对话式入口，参考商用设计稿的 coach 页面，
 /// 配色与首页一致（深色 Hero + 薄荷绿点缀）。
@@ -43,7 +44,7 @@ class AiCoachPage extends StatefulWidget {
   /// 改计划用的。默认真实后端；测试传入假的。
   final PlanEditor? planEditor;
 
-  /// 播放 Lina 语音的地方。默认真实播放；测试传入假的。
+  /// 播放 Lumi 语音的地方。默认真实播放；测试传入假的。
   final AudioSink? voiceSink;
 
   /// 对话框通知（通话改了计划、未接来电）。默认读本机，测试可注入。
@@ -71,9 +72,7 @@ class AiCoachPage extends StatefulWidget {
   /// 作为底部 Tab 内嵌时隐藏返回键（由 MainShell 负责切换）。
   final bool embedded;
 
-  /// 音色：和训练、电话用同一个配置（`LINA_COACH_VOICE`）。
-  /// 空或 `default` 表示不指定，返回 null，客户端就不会往会话里写 voice 字段；
-  /// 写一个空字符串过去，服务端会当成无效音色。
+  /// 注入测试客户端时，空或 `default` 表示不传显式音色覆盖。
   @visibleForTesting
   static String? clientVoice(String configured) {
     final v = configured.trim();
@@ -121,7 +120,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
   Future<RealtimeChatClient>? _clientFuture;
   AudioSink? _sinkInstance;
 
-  /// 语音提问的回复用 Lina 本人的声音（千问，和训练、电话同一个音色）。
+  /// 语音提问的回复用 Lumi 本人的声音（千问，和训练、电话同一个音色）。
   AudioSink get _voice => _sinkInstance ??= widget.voiceSink ?? PcmPlayerSink();
 
   /// 播放失败（没有音频设备、插件异常）只是没声音，文字气泡照常。
@@ -314,7 +313,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
             instructions: prompt,
             tools: _chatTools,
             onToolCall: _onToolCall,
-            voice: voice,
+            voice: coachVoiceDefault,
           );
     _clientInstance = client;
     return client;
@@ -549,7 +548,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
     try {
       final client = await _getClient();
-      // 语音提问：回复边生成边用 Lina 的声音播出来。
+      // 语音提问：回复边生成边用 Lumi 的声音播出来。
       _stopVoice();
       linaLog('chat', '语音提问：录到 ${pcm.length ~/ 32} 毫秒');
       final reply = await client.askAudio(pcm, speak: _playVoice);
@@ -663,7 +662,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
                 ),
               const Expanded(
                 child: Text(
-                  'Lina',
+                  coachDisplayName,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.white,
@@ -674,7 +673,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
               ),
               _HeroIconButton(
                 icon: Icons.call_rounded,
-                tooltip: '打电话给 Lina',
+                tooltip: '打电话给 $coachDisplayName',
                 onTap: _call,
               ),
               const SizedBox(width: 8),
@@ -802,7 +801,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
                   onSubmitted: (_) => _send(),
                   style: const TextStyle(fontSize: 13, color: _ink),
                   decoration: InputDecoration(
-                    hintText: '和 Lina 说点什么…',
+                    hintText: '和 $coachDisplayName 说点什么…',
                     hintStyle: const TextStyle(color: _hint, fontSize: 13),
                     filled: true,
                     fillColor: const Color(0xFFF4F7FB),
@@ -1120,7 +1119,7 @@ class _TypingBubble extends StatelessWidget {
                 ),
                 SizedBox(width: 8),
                 Text(
-                  'Lina 正在想…',
+                  '$coachDisplayName 正在想…',
                   style: TextStyle(
                     color: _AiCoachPageState._hint,
                     fontSize: 11,

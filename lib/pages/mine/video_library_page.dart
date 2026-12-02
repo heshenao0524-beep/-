@@ -1,18 +1,15 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 
 import '../../api/v1/video_v1_api.dart';
 import '../../memory/memory_provider.dart';
 import '../../utils/lina_log.dart';
-import '../../video/pose_track.dart';
+import '../../app/app_session.dart';
+import '../session/plan_video_review_page.dart';
 import '../../video/training_video_store.dart';
 import '../session/session_theme.dart';
 import '../session/video_review_page.dart';
 
-/// 训练视频管理：服务端已上传列表（契约 GET /api/v1/video/list）+ 删除，
-/// 以及本机待上传片段的补传入口。点条目进复盘页回放并高亮错误关节。
+/// 一次计划一条本机回放。云端备份不阻塞本机列表，未关联的云端视频单独保留。
 class VideoLibraryPage extends StatefulWidget {
   const VideoLibraryPage({super.key, this.api, this.store, this.uploader});
 
@@ -32,7 +29,12 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
   VideoV1Api get _api => widget.api ?? VideoV1Api.instance;
 
   List<Map<String, dynamic>> _remote = const [];
-  List<TrainingClip> _pending = const [];
+  final _owner = AppSession.current?.id ?? '';
+  List<TrainingVideoPlan> _plans = const [];
+  bool _hasPending = false;
+  String? _localError;
+  int _generation = 0;
+  bool get _sameOwner => _owner == (AppSession.current?.id ?? '');
   bool _loading = true;
   bool _uploading = false;
   String? _error;
@@ -41,32 +43,40 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
   void initState() {
     super.initState();
     _load();
+    MemoryProvider.loadSettings().then((_) {
+      if (mounted && _sameOwner) setState(() {});
+    });
   }
 
   Future<void> _load() async {
+    final token = ++_generation;
     setState(() {
       _loading = true;
       _error = null;
+      _localError = null;
     });
-    List<TrainingClip> clips = const [];
     try {
-      clips = await _store.loadClips();
-    } catch (_) {}
+      final all = await _store.loadClips();
+      if (!mounted || token != _generation || !_sameOwner) return;
+      final clips = all.where((c) => c.ownerId == null || c.ownerId == _owner);
+      setState(() {
+        _plans = TrainingVideoPlan.group(clips);
+        _hasPending = clips.any((c) => c.ownerId == _owner && !c.uploaded);
+      });
+    } catch (_) {
+      if (!mounted || token != _generation) return;
+      setState(() => _localError = '本机录像清单暂时无法读取，原文件未删除');
+    }
     List<Map<String, dynamic>> remote = const [];
     String? error;
     try {
       remote = await _api.list();
-    } catch (e) {
-      // 接口没上线 / 断网：已上传的列表拿不到，本机的片段照常显示。
-      linaLog('video', '已上传视频列表加载失败：$e');
-      error = clips.any((c) => !c.uploaded)
-          ? null
-          : '已上传的视频暂时拿不到，请稍后重试';
+    } catch (_) {
+      error = '已上传的视频暂时拿不到，请稍后重试';
     }
-    if (!mounted) return;
+    if (!mounted || token != _generation || !_sameOwner) return;
     setState(() {
       _remote = remote;
-      _pending = clips.where((c) => !c.uploaded).toList();
       _error = error;
       _loading = false;
     });
@@ -95,37 +105,19 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
     'path',
   ]);
 
-  /// 打开复盘：优先用列表里的播放地址（短时效签名 URL），
-  /// 再按服务端 id 找本机轨迹与错误记录做骨骼高亮。
+  /// 没有关联本机计划的云端视频仍按服务端地址回放。
   Future<void> _openReview(Map<String, dynamic> item) async {
     final url = _remoteUrl(item);
     if (url == null) {
       _toast('这条视频还没有播放地址');
       return;
     }
-    PoseTrack? track;
-    var errors = const <String, List<int>>{};
-    final id = _remoteId(item);
-    try {
-      final clip = id == null ? null : await _store.clipByRemoteId(id);
-      if (clip != null) {
-        errors = clip.errors;
-        final file = File(clip.trackPath);
-        if (await file.exists()) {
-          track = PoseTrack.fromJson(jsonDecode(await file.readAsString()));
-        }
-      }
-    } catch (_) {
-      // 轨迹读不到就纯视频回放。
-    }
-    if (!mounted) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => VideoReviewPage(
           videoUrl: url,
-          track: track,
-          errors: errors,
-          title: _pick(item, const ['name', 'fileName', 'file_name', 'title']) ??
+          title:
+              _pick(item, const ['name', 'fileName', 'file_name', 'title']) ??
               '训练复盘',
         ),
       ),
@@ -142,7 +134,7 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('删除这段训练视频？'),
-        content: const Text('删除后服务器与本机都不再保留，无法恢复。'),
+        content: const Text('将从云端删除这条视频，无法恢复。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
@@ -158,12 +150,8 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
     if (confirmed != true || !mounted) return;
     try {
       await _api.delete(id);
-      try {
-        final clip = await _store.clipByRemoteId(id);
-        if (clip != null) await _store.removeClip(clip.id);
-      } catch (_) {}
       _toast('已删除');
-      await _load();
+      if (mounted) await _load();
     } catch (e) {
       linaLog('video', '删除视频失败：$e');
       _toast('删除失败，请稍后重试');
@@ -171,20 +159,76 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
   }
 
   Future<void> _retryUpload() async {
-    if (_uploading) return;
+    if (!mounted || _uploading || !_sameOwner) return;
     setState(() => _uploading = true);
     try {
       await _uploader.uploadPending();
-      await _load();
+      if (mounted) await _load();
     } finally {
       if (mounted) setState(() => _uploading = false);
     }
   }
 
   void _toast(String message) {
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text(message)),
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> _deletePlan(TrainingVideoPlan plan) async {
+    final localOnly = plan.isDeviceArchive;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('删除这次计划录像？'),
+        content: Text(
+          localOnly ? '只删除这次旧版录像的本机文件，无法恢复。' : '将删除这次计划的本机录像及已关联的云端视频，无法恢复。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
     );
+    if (yes != true || !mounted || !_sameOwner) return;
+    try {
+      for (final part in plan.clips) {
+        await _store.withClip(part.videoPath, () async {
+          if (!_sameOwner) throw StateError('account changed');
+          final clip = (await _store.loadClips())
+              .where((c) => c.id == part.id && c.ownerId == part.ownerId)
+              .firstOrNull;
+          if (clip == null) return;
+          if (!localOnly && clip.uploaded) {
+            final id =
+                clip.remoteId ??
+                _remote
+                    .where(
+                      (r) =>
+                          _remoteUrl(r) == clip.remoteUrl &&
+                          clip.remoteUrl != null,
+                    )
+                    .map(_remoteId)
+                    .nonNulls
+                    .firstOrNull;
+            if (id == null) throw StateError('missing remote id');
+            await _api.delete(id);
+          }
+          await _store.removeClip(clip.id);
+        });
+      }
+      _toast('这次计划录像已删除');
+    } catch (_) {
+      _toast('未能全部删除，剩余录像已保留');
+    }
+    if (mounted) await _load();
   }
 
   @override
@@ -220,51 +264,58 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                   ),
                 ),
               ),
-            if (_pending.isNotEmpty) ...[
-              const SizedBox(height: 12),
-              SessionCard(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            '待上传',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w800,
-                              color: SessionColors.ink,
-                            ),
-                          ),
-                        ),
-                        TextButton(
-                          onPressed: _uploading ? null : _retryUpload,
-                          child: Text(_uploading ? '上传中…' : '重试上传'),
-                        ),
-                      ],
-                    ),
-                    for (final clip in _pending)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          '${clip.exerciseName.isEmpty ? clip.exerciseCode : clip.exerciseName}'
-                          ' · 第${clip.setIndex + 1}组 · ${clip.createdAt.month}月${clip.createdAt.day}日',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: SessionColors.inkSoft,
+            if (_localError != null) Text(_localError!),
+            if (consent && _hasPending)
+              Align(
+                alignment: Alignment.centerRight,
+                child: TextButton(
+                  onPressed: _uploading ? null : _retryUpload,
+                  child: Text(_uploading ? '上传中…' : '重试备份'),
+                ),
+              ),
+            for (final plan in _plans)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: SessionCard(
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.play_circle_outline),
+                      title: Text(plan.title),
+                      subtitle: Text(
+                        '${plan.date.year}/${plan.date.month}/${plan.date.day} ${formatClockTime(plan.date)} · ${plan.actions.length} 个动作 · 连续回放',
+                      ),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => PlanVideoReviewPage(
+                            plan: plan,
+                            localOnly: plan.isDeviceArchive,
+                            remoteUrls: {
+                              for (final item in _remote)
+                                if (_remoteId(item) != null &&
+                                    _remoteUrl(item) != null)
+                                  _remoteId(item)!: _remoteUrl(item)!,
+                            },
                           ),
                         ),
                       ),
-                  ],
+                      trailing: IconButton(
+                        tooltip: '删除这次计划录像',
+                        onPressed: () => _deletePlan(plan),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    ),
+                  ),
                 ),
               ),
-            ],
             const SizedBox(height: 12),
             if (_loading)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 48),
-                child: Center(child: CircularProgressIndicator(strokeWidth: 2.5)),
+                child: Center(
+                  child: CircularProgressIndicator(strokeWidth: 2.5),
+                ),
               )
             else if (_error != null)
               SessionCard(
@@ -282,27 +333,41 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                   ],
                 ),
               )
-            else if (_remote.isEmpty)
+            else if (_remote.isEmpty && _plans.isEmpty && _localError == null)
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 48),
                 child: Text(
-                  '还没有已上传的训练视频',
+                  '还没有可回放的计划录像',
                   textAlign: TextAlign.center,
                   style: TextStyle(fontSize: 13, color: SessionColors.inkSoft),
                 ),
               )
             else
-              for (final item in _remote) _remoteTile(item),
+              for (final item in _remote)
+                if (!_plans.any(
+                  (p) =>
+                      !p.isDeviceArchive &&
+                      p.clips.any(
+                        (c) =>
+                            (c.remoteId != null &&
+                                c.remoteId == _remoteId(item)) ||
+                            (c.remoteUrl != null &&
+                                c.remoteUrl == _remoteUrl(item)),
+                      ),
+                ))
+                  _remoteTile(item),
           ],
         ),
       ),
     );
   }
 
+  String formatClockTime(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
   Widget _remoteTile(Map<String, dynamic> item) {
     final name =
-        _pick(item, const ['name', 'fileName', 'file_name', 'title']) ??
-        '训练视频';
+        _pick(item, const ['name', 'fileName', 'file_name', 'title']) ?? '训练视频';
     final time = _pick(item, const [
       'createTime',
       'create_time',

@@ -4,13 +4,20 @@
 /// reason / note 四个字段，其余字段按现有训练页口径先行定义；
 /// 解析同时兼容 snake_case 与 camelCase，缺失字段给合理默认值。
 class TodayPlan {
-  const TodayPlan({this.actions = const []});
+  const TodayPlan({this.actions = const [], this.name});
+
+  final String? name;
 
   /// 按计划顺序排列的动作列表。
   final List<PlannedAction> actions;
 
   factory TodayPlan.fromJson(Map<String, Object?> json) {
-    return TodayPlan(actions: _parseActions(json['actions']));
+    return TodayPlan(
+      actions: _parseActions(json['actions']),
+      name: _asNullableString(
+        json['plan_name'] ?? json['planName'] ?? json['name'],
+      ),
+    );
   }
 
   /// 后端直接返回数组时的入口。
@@ -19,7 +26,10 @@ class TodayPlan {
   }
 
   Map<String, Object?> toJson() {
-    return {'actions': [for (final action in actions) action.toJson()]};
+    return {
+      'plan_name': ?name,
+      'actions': [for (final action in actions) action.toJson()],
+    };
   }
 
   static List<PlannedAction> _parseActions(Object? value) {
@@ -105,9 +115,7 @@ class PlannedAction {
       demoVideo: _asNullableString(
         _pick(json, const ['demo_video', 'demoVideo']),
       ),
-      keyPoints: _asStringList(
-        _pick(json, const ['key_points', 'keyPoints']),
-      ),
+      keyPoints: _asStringList(_pick(json, const ['key_points', 'keyPoints'])),
       cameraGuide: _asNullableString(
         _pick(json, const ['camera_guide', 'cameraGuide']),
       ),

@@ -330,14 +330,14 @@ class VideoCapture: NSObject, @unchecked Sendable {
         DispatchQueue.main.async { completionBox.value(nil) }
         return
       }
-      guard self.movieFileOutput.isRecording else {
+      guard self.movieFileOutput.isRecording || self.pendingAutoStopReason != nil else {
         DispatchQueue.main.async { completionBox.value(nil) }
         return
       }
       self.recordingStopCompletion = completionBox.value
       self.recordingToken &+= 1
       let token = self.recordingToken
-      self.movieFileOutput.stopRecording()
+      if self.pendingAutoStopReason == nil { self.movieFileOutput.stopRecording() }
       // 兜底：didFinish 未在 5s 内到达时释放 Dart 侧的 await，并按中断回报。
       self.cameraQueue.asyncAfter(deadline: .now() + 5.0) { [weak self] in
         guard let self, self.recordingToken == token,
@@ -355,7 +355,7 @@ class VideoCapture: NSObject, @unchecked Sendable {
   /// 若 Dart 恰好正在等待 stopRecording，则路径照常交给该调用，不再重复发事件。
   func stopRecordingSafely(reason: String) {
     cameraQueue.async { [weak self] in
-      guard let self, self.movieFileOutput.isRecording else { return }
+      guard let self, self.movieFileOutput.isRecording, self.pendingAutoStopReason == nil, self.recordingStopCompletion == nil else { return }
       self.pendingAutoStopReason = reason
       self.movieFileOutput.stopRecording()
     }

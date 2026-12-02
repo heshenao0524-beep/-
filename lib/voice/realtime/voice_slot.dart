@@ -7,12 +7,16 @@ class SlotRequest {
     required this.priority,
     required this.createdAt,
     this.expiresAt,
+    this.onPlaybackStart,
+    this.isTrainingCue = false,
   });
 
   final int id;
   final ObservationPriority priority;
   final DateTime createdAt;
   final DateTime? expiresAt;
+  final void Function()? onPlaybackStart;
+  final bool isTrainingCue;
 
   bool isExpired(DateTime now) => expiresAt != null && now.isAfter(expiresAt!);
 }

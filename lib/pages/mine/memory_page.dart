@@ -10,6 +10,7 @@ import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
 import '../../memory/prefs_key_value_store.dart';
 import '../../models/v1/lina_settings.dart';
+import '../../coach/coach_identity.dart';
 
 /// 记忆设置页：开关、说明、教练记住的内容（可单条删除、可全部清除）。
 ///
@@ -254,7 +255,7 @@ class _MemoryPageState extends State<MemoryPage> {
         Padding(
           padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
           child: Text(
-            '开启后，Lina 会记住你告诉她的偏好和身体状况，并在之后的训练、聊天和通话里用上，'
+            '开启后，$coachDisplayName 会记住你告诉她的偏好和身体状况，并在之后的训练、聊天和通话里用上，'
             '让指导更贴合你。以下是她记住的内容，你可以随时删除。',
             key: const ValueKey('memory-desc'),
             style: const TextStyle(fontSize: 13, height: 1.6, color: _hint),
@@ -265,7 +266,7 @@ class _MemoryPageState extends State<MemoryPage> {
           _hintBlock(
             Icons.pause_circle_outline,
             '记忆已关闭',
-            '关闭期间不会保存新内容，Lina 也不会使用已记住的内容。重新开启后继续可用。',
+            '关闭期间不会保存新内容，$coachDisplayName 也不会使用已记住的内容。重新开启后继续可用。',
             key: 'memory-off',
           ),
         if (_entries.isEmpty && _enabled) _empty(),
@@ -324,7 +325,7 @@ class _MemoryPageState extends State<MemoryPage> {
         const Text('✨', style: TextStyle(fontSize: 54)),
         const SizedBox(height: 26),
         const Text(
-          '你告诉 Lina 的偏好和身体状况会展示在这里。\n比如“组中少说点”“最近膝盖不舒服”。',
+          '你告诉 $coachDisplayName 的偏好和身体状况会展示在这里。\n比如“组中少说点”“最近膝盖不舒服”。',
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 15, height: 1.6, color: _hint),
         ),

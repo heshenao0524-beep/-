@@ -6,6 +6,8 @@ import '../../coach/local_report_store.dart';
 import '../../models/v1/training_report.dart';
 import '../../utils/ui.dart';
 import '../session/video_review_page.dart';
+import '../session/plan_video_review_page.dart';
+import '../../video/training_video_store.dart';
 
 /// 训练档案：查看每一次训练的报告。
 ///
@@ -32,6 +34,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   /// 时间段只提供「近 7 天 / 近 30 天」两个选项。
   static const _quickRangeOptions = [_QuickRange.last7, _QuickRange.last30];
 
+  Map<String,String?> _localArchives = const {};
   List<TrainingReport> _items = const [];
   bool _loading = true;
   String? _error;
@@ -83,6 +86,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
       return db.compareTo(da);
     });
     setState(() {
+      _localArchives = {for (final r in local) r.id: r.localVideoArchiveId};
       _items = sorted;
       _loading = false;
       _error = failure;
@@ -214,12 +218,19 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   // ======================= 详情 =======================
 
   Future<void> _openDetail(TrainingReport report) async {
+    final archive = _localArchives[report.id];
+    TrainingVideoPlan? plan;
+    if (archive != null) {
+      try { plan = await TrainingVideoStore().planForExecution(archive); } catch (_) { /* 云端视频仍可单独回放。 */ }
+      if (!mounted) return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _ReportDetailSheet(
         report: report,
+        localPlan: plan,
         loader: report.id.isEmpty ? null : _api.detail,
       ),
     );
@@ -923,7 +934,9 @@ class _Tag extends StatelessWidget {
 
 /// 报告详情：点开卡片后拉取 `GET /api/v1/reports/{id}`，展示动作汇总与视频。
 class _ReportDetailSheet extends StatefulWidget {
-  const _ReportDetailSheet({required this.report, this.loader});
+  const _ReportDetailSheet({required this.report, this.loader, this.localPlan});
+
+  final TrainingVideoPlan? localPlan;
 
   /// 列表里的报告，详情加载失败时兜底展示。
   final TrainingReport report;
@@ -1108,7 +1121,7 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
                     },
                   ),
           ),
-          if (videoUrl != null) ...[
+          if (widget.localPlan != null || videoUrl != null) ...[
             const SizedBox(height: 12),
             SizedBox(
               height: 46,
@@ -1116,8 +1129,8 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     // 复盘回放：签名 URL 过期时页面内提供重试与网页兜底。
-                    builder: (_) => VideoReviewPage(
-                      videoUrl: videoUrl,
+                    builder: (_) => widget.localPlan != null ? PlanVideoReviewPage(plan: widget.localPlan!) : VideoReviewPage(
+                      videoUrl: videoUrl!,
                       title: '训练视频复盘',
                     ),
                   ),

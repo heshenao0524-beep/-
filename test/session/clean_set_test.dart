@@ -13,6 +13,7 @@ SetResult set({
   bool forced = false,
 }) => SetResult(
   setIndex: 1,
+  evaluatedReps: reps,
   reps: reps,
   targetReps: target,
   errors: flawed.isEmpty ? {} : {'塌腕': flawed},
@@ -29,6 +30,12 @@ void main() {
       'full set without problems is clean',
       () => expect(isCleanSet(set()), isTrue),
     );
+
+    test('missing assessments are not a perfect score', () {
+      const unknown = SetResult(setIndex: 1, reps: 12, targetReps: 12);
+      expect(ReviewSummary.from(unknown).stabilityPercent, isNull);
+      expect(isCleanSet(unknown), isFalse);
+    });
 
     test('one flawed rep in twelve is still clean', () {
       expect(isCleanSet(set(flawed: [3])), isTrue);

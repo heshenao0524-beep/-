@@ -50,6 +50,17 @@ class FormErrorEvent extends PerceptionEvent {
   final double confidence;
 }
 
+/// A formal SDK verdict for this rule on this completed repetition, not a missing error.
+class RulePassEvent extends PerceptionEvent {
+  const RulePassEvent(
+    super.t, {
+    required this.ruleLabel,
+    required this.repIndex,
+  });
+  final String ruleLabel;
+  final int repIndex;
+}
+
 class PersonEvent extends PerceptionEvent {
   const PersonEvent(super.t, {required this.present});
   final bool present;

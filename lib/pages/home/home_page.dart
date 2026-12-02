@@ -295,6 +295,17 @@ class _HomePageState extends State<HomePage> {
       (_todayPlan?.actions ?? const <PlannedAction>[]).isNotEmpty ||
       (_todayPlan == null && _startableItemsOn(_today).isNotEmpty);
 
+  String _videoPlanTitle() {
+    if (_todayPlan != null) {
+      final name = _todayPlan?.name?.trim() ?? '';
+      return name.isEmpty ? '当日训练计划' : name;
+    }
+    final names = _schedulesOn(_today).where(_isStartable)
+        .map((s) => (s.planName ?? _planFor(s)?.name ?? '').trim())
+        .where((name) => name.isNotEmpty).toSet();
+    return names.isEmpty ? '当日训练计划' : names.join('、');
+  }
+
   /// 底部「开始 AI 指导」：把今日计划里的动作连起来做。
   Future<void> _startAiGuidance() async {
     if (_startingAi) return;
@@ -353,6 +364,7 @@ class _HomePageState extends State<HomePage> {
         builder: (_) =>
             widget.sessionBuilder?.call(merged) ??
             SessionPage(
+              videoPlanTitle: _videoPlanTitle(),
               exercises: [for (final e in merged.entries) e.planned],
               exerciseModels: [for (final e in merged.entries) e.exercise],
               nickname: AppSessionScope.of(context).name,

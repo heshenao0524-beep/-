@@ -3,6 +3,7 @@ import '../fitness/fitness_action.dart';
 import '../models/exercise.dart';
 import '../models/plan_template.dart';
 import 'session_plan.dart';
+import 'coach_identity.dart';
 
 /// 能进入 AI 实时指导的一个动作：计划数据 + 动作库实体。
 class SessionEntry {
@@ -73,7 +74,7 @@ class SessionLoader {
     if (isDuration) {
       return (
         entry: null,
-        skipped: SkippedExercise(name, '计时类动作 Lina 暂时还不能实时指导'),
+        skipped: SkippedExercise(name, '计时类动作 $coachDisplayName 暂时还不能实时指导'),
       );
     }
     Exercise? exercise;

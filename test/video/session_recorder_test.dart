@@ -13,6 +13,7 @@ import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 class _FakeCamera extends YOLOViewController {
   final List<String> startedPaths = [];
   int stopCalls = 0;
+  Completer<void>? stopGate;
   bool _rec = false;
   final _stopped = StreamController<Map<String, dynamic>>.broadcast();
 
@@ -33,6 +34,7 @@ class _FakeCamera extends YOLOViewController {
   @override
   Future<String?> stopRecording() async {
     stopCalls++;
+    await stopGate?.future;
     _rec = false;
     return startedPaths.isEmpty ? null : startedPaths.last;
   }
@@ -69,7 +71,8 @@ PoseFrame _pose(int captureNs, {bool withPerson = true}) => PoseFrame(
 );
 
 /// 等录像器内部的异步启动/收尾跑完。
-Future<void> _settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+Future<void> _settle() =>
+    Future<void>.delayed(const Duration(milliseconds: 20));
 
 void main() {
   late Directory temp;
@@ -230,6 +233,29 @@ void main() {
       expect(camera.startedPaths[0], isNot(camera.startedPaths[1]));
       await recorder.stop();
       expect((await store.loadClips()).length, 2);
+    });
+
+    test('最后一段解绑与完成交错，完成等待落盘；同一组重新进入不会覆盖', () async {
+      consent = true;
+      arm();
+      recorder.attachCamera(camera);
+      recorder.onPoseFrame(_pose(0), null);
+      await _settle();
+      camera.stopGate = Completer<void>();
+      recorder.detachCamera(camera);
+      var flushed = false;
+      final finished = recorder.stop().then((_) => flushed = true);
+      await _settle();
+      expect(flushed, isFalse);
+      camera.stopGate!.complete();
+      await finished;
+      arm();
+      recorder.attachCamera(camera);
+      recorder.onPoseFrame(_pose(10), null);
+      await _settle();
+      await recorder.stop();
+      final plan = TrainingVideoPlan.group(await store.loadClips()).single;
+      expect(plan.clips.map((c) => c.videoPath).toSet().length, 2);
     });
 
     test('stop 幂等：没在录像时为空操作', () async {

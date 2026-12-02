@@ -5,7 +5,7 @@ import '../../models/qwen_realtime_credential.dart';
 import '../../utils/lina_log.dart';
 import 'credential_retry.dart';
 import 'qwen_realtime_bridge.dart' show stripStageCues;
-import 'realtime_bridge.dart' show defaultRealtimeModel;
+import 'realtime_bridge.dart' show defaultRealtimeModel, resolveCoachVoice;
 import 'realtime_session.dart';
 import 'realtime_socket.dart';
 
@@ -47,7 +47,7 @@ class RealtimeChatClient {
   )
   onToolCall;
 
-  /// 音色；为空时用服务端默认音色。
+  /// null 不指定音色；空字符串采用当前协议的 Lumi 默认音色。
   final String? voice;
 
   final String model;
@@ -115,12 +115,29 @@ class RealtimeChatClient {
   /// 文字提问：写入用户文字并触发回答，收集字幕直到本轮结束。不播音频。
   Future<String> askText(String text) => _serialized(() => _askText(text));
 
+  /// An isolated, read-only classifier may return a self-delimiting result.
+  /// Do not reuse its socket: the corresponding spoken audio may still be in
+  /// flight. Plain chat and incomplete frames still wait for normal completion.
+  Future<String> askTextOnce(
+    String text, {
+    required bool Function(String) isCompleteFrame,
+  }) => _serialized(() async {
+    try {
+      return await _askText(text, isCompleteFrame: isCompleteFrame);
+    } finally {
+      await dispose();
+    }
+  });
+
+  bool Function(String)? _frameComplete;
+
   /// 语音提问：把录好的 16kHz PCM16 上传并提交，触发回答；回复音频边收边
   /// 交给 [speak] 播放（24kHz PCM16），同时收集文字转录作为返回值。
   Future<String> askAudio(
     Uint8List pcm16, {
     required void Function(Uint8List pcm24k) speak,
   }) {
+    if (pcm16.length.isOdd) throw const FormatException('录音不是完整的 16 位 PCM');
     if (pcm16.isEmpty) {
       throw const FormatException('录音为空');
     }
@@ -133,6 +150,9 @@ class RealtimeChatClient {
     _turnTail = done.future;
     return previous.then((_) => body()).whenComplete(done.complete);
   }
+
+  /// Establish the session only. No question, mic data or response.create.
+  Future<void> warmUp() => _ensureConnected();
 
   Future<void> _ensureConnected() {
     if (_disposed) throw StateError('RealtimeChatClient 已释放');
@@ -161,7 +181,10 @@ class RealtimeChatClient {
             await transport.close();
             throw StateError('连接已作废');
           }
-          final session = RealtimeSession(transport: transport, logArea: 'chat');
+          final session = RealtimeSession(
+            transport: transport,
+            logArea: 'chat',
+          );
           attempt = session;
           _session = session;
           _sub = session.events.listen(_onEvent);
@@ -171,7 +194,7 @@ class RealtimeChatClient {
               instructions: instructions,
               tools: _toRealtimeTools(tools),
               turnDetection: null,
-              voice: voice,
+              voice: resolveCoachVoice(voice, isLive: session.isLive),
             );
           } catch (_) {
             if (identical(_session, session)) _resetConnection();
@@ -225,20 +248,47 @@ class RealtimeChatClient {
       },
   ];
 
-  Future<String> _askText(String text) async {
+  Future<String> _askText(String text, {bool Function(String)? isCompleteFrame}) async {
     await _ensureConnected();
     await _waitSettled();
     final completer = Completer<String>();
     final gen = _beginTurn(completer, speak: null);
-    _session!.createItem(role: 'user', text: text);
+    final session = _session!;
+    _frameComplete = session.isLive && tools.isEmpty ? isCompleteFrame : null;
+    session.createItem(role: 'user', text: text);
     _createResponse(gen);
-    return completer.future.timeout(
-      turnTimeout,
-      onTimeout: () {
-        _abortTurn(gen);
-        throw TimeoutException('问答超时', turnTimeout);
-      },
-    );
+    // Live's duplex timeline is driven by 16 kHz input even for typed turns.
+    // This client never has a live mic; no fabricated speech and no idle timer
+    // while warming/updating the connection or after the question completes.
+    Timer? clock;
+    if (session.isLive) {
+      final silence = Uint8List(640);
+      clock = Timer.periodic(const Duration(milliseconds: 20), (timer) {
+        if (gen != _gen || _pending == null || !identical(session, _session)) {
+          timer.cancel();
+          return;
+        }
+        try {
+          session.appendAudio(silence);
+        } catch (_) {
+          timer.cancel();
+          _failPending('语音连接中断');
+          _resetConnection();
+        }
+      });
+    }
+    try {
+      return await completer.future.timeout(
+        turnTimeout,
+        onTimeout: () {
+          _abortTurn(gen);
+          throw TimeoutException('问答超时', turnTimeout);
+        },
+      );
+    } finally {
+      clock?.cancel();
+      _frameComplete = null;
+    }
   }
 
   Future<String> _askAudio(
@@ -250,16 +300,61 @@ class RealtimeChatClient {
     final completer = Completer<String>();
     final gen = _beginTurn(completer, speak: speak);
     final session = _session!;
-    session.appendAudio(pcm16);
-    session.commitAudio();
-    _createResponse(gen);
+    if (session.isLive) {
+      _createResponse(
+        gen,
+      ); // local ownership only, no foreground response.create
+      unawaited(
+        _streamRecording(session, pcm16, gen).catchError((Object _) {
+          if (!_disposed && gen == _gen) _failPending('语音输入中断');
+        }),
+      );
+    } else {
+      session.appendAudio(pcm16);
+      session.commitAudio();
+      _createResponse(gen);
+    }
     return completer.future.timeout(
-      turnTimeout,
+      turnTimeout +
+          (session.isLive
+              ? Duration(milliseconds: pcm16.length ~/ 32)
+              : Duration.zero),
       onTimeout: () {
         _abortTurn(gen);
         throw TimeoutException('问答超时', turnTimeout);
       },
     );
+  }
+
+  // Uploaded recordings need a realtime clock too. Streaming them all at once
+  // (or committing like Realtime) truncates turn detection on Live.
+  Future<void> _streamRecording(
+    RealtimeSession s,
+    Uint8List pcm,
+    int generation,
+  ) async {
+    const frame = 640;
+    final clock = Stopwatch()..start();
+    final silence = Uint8List(frame);
+    for (int at = 0; at < pcm.length + 3 * 32000; at += frame) {
+      if (_disposed ||
+          generation != _gen ||
+          !identical(_session, s) ||
+          _pending == null) {
+        return;
+      }
+      final chunk = at >= pcm.length
+          ? silence
+          : Uint8List.sublistView(pcm, at, (at + frame).clamp(at, pcm.length));
+      s.appendAudio(
+        chunk.length == frame ? chunk : (Uint8List(frame)..setAll(0, chunk)),
+      );
+      final delay =
+          Duration(microseconds: (at + frame) * 1000000 ~/ 32000) -
+          clock.elapsed;
+      await Future<void>.delayed(delay.isNegative ? Duration.zero : delay);
+    }
+    s.flushAudio();
   }
 
   /// 上一问的回复还没被服务端确认结束：等它 settled，免得 create 被拒。
@@ -324,6 +419,12 @@ class RealtimeChatClient {
     _turnHadToolCall = false;
     _pendingToolTrigger = false;
     _gen++;
+    if (_session?.isLive == true) {
+      // Live has no foreground cancel acknowledgement or server turn ID.
+      // A late answer from this connection cannot own the next question.
+      _resetConnection();
+      return;
+    }
     // 超时属 App 主动丢弃：回复还在生成时发一次 cancel 促它结束。
     if (_phase == _ResponsePhase.creating) _cancelOnStart = true;
     _cancelResponse();
@@ -358,6 +459,12 @@ class RealtimeChatClient {
         if (!_acceptContent) return;
         _markActive();
         _segment.write(text);
+        final complete = _frameComplete;
+        final pending = _pending;
+        if (complete != null && pending != null && !pending.isCompleted) {
+          final frame = _segment.toString();
+          if (complete(frame)) pending.complete(frame);
+        }
       case CoachTextDone(:final text):
         if (!_acceptContent) return;
         _markActive();
@@ -414,6 +521,7 @@ class RealtimeChatClient {
     if (callId.isEmpty || name.isEmpty) return;
     _turnHadToolCall = true;
     final gen = _gen;
+    final session = _session;
     linaLog('chat', '教练调用工具：$name');
     unawaited(() async {
       Map<String, Object?> result;
@@ -423,8 +531,21 @@ class RealtimeChatClient {
         result = {'ok': false, 'reason': '没有保存成功'};
       }
       // 超时后晚到的结果：这一轮已作废，不再写回、不再触发。
-      if (_disposed || _session == null || gen != _gen) return;
-      _session!.createItem(type: 'function_call_output', callId: callId, output: result);
+      if (_disposed ||
+          session == null ||
+          !identical(session, _session) ||
+          gen != _gen) {
+        return;
+      }
+      if (_session!.isLive) {
+        _session!.liveToolResult(callId, result, respond: true);
+        return;
+      }
+      _session!.createItem(
+        type: 'function_call_output',
+        callId: callId,
+        output: result,
+      );
       // 发起调用的那条回复还没结束：结果先静默写回，done 后补触发。
       if (_phase != _ResponsePhase.idle) {
         _pendingToolTrigger = true;
@@ -449,8 +570,8 @@ class RealtimeChatClient {
     }
     _reply.write(_segment.toString());
     _segment.clear();
-    if (status == 'cancelled') {
-      _failPending('回复被取消');
+    if (status != 'completed') {
+      _failPending(status == 'cancelled' ? '回复被取消' : '回复未完成');
       return;
     }
     if (_pendingToolTrigger) {
@@ -462,7 +583,7 @@ class RealtimeChatClient {
     final hadTool = _turnHadToolCall;
     _turnHadToolCall = false;
     // 这条回复只是发起了工具调用，没有文字：等结果回传后的下一轮再完成。
-    if (hadTool && _reply.isEmpty) return;
+    if (hadTool && (_session?.isLive == true || _reply.isEmpty)) return;
 
     final pending = _pending;
     _pending = null;

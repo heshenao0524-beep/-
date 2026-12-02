@@ -11,6 +11,8 @@ class QwenRealtimeCredential {
     this.expiresIn = 0,
     this.issuedAt = 0,
     this.websocketUrl = '',
+    this.workspaceId = '',
+    this.region = '',
   });
 
   /// 模型名称，如 qwen-audio-3.1-realtime-plus。
@@ -34,6 +36,9 @@ class QwenRealtimeCredential {
   /// WebSocket 接入地址（已带 model 查询参数）。
   final String websocketUrl;
 
+  final String workspaceId;
+  final String region;
+
   factory QwenRealtimeCredential.fromJson(Map<String, Object?> json) {
     return QwenRealtimeCredential(
       model: _asText(json['model']) ?? '',
@@ -43,6 +48,8 @@ class QwenRealtimeCredential {
       expiresIn: _asInt(json['expiresIn']) ?? 0,
       issuedAt: _asInt(json['issuedAt']) ?? 0,
       websocketUrl: _asText(json['websocketUrl']) ?? '',
+      workspaceId: _asText(json['workspaceId']) ?? '',
+      region: _asText(json['region']) ?? '',
     );
   }
 

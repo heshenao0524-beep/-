@@ -3,7 +3,13 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../utils/lina_log.dart';
+import 'realtime_bridge.dart' show linaLiveVoice;
 import 'realtime_socket.dart';
+import 'live_endpoint.dart';
+import 'live_delegation.dart';
+import 'live_playout_timing.dart';
+
+part 'live_session.dart';
 
 /// 等服务端建会话 / 确认更新的最长时间。
 const realtimeSessionTimeout = Duration(seconds: 10);
@@ -20,19 +26,25 @@ sealed class RealtimeEvent {
 
 /// 用户开口。服务端判定的人声起点，会自己取消正在生成的回复。
 class SpeechStarted extends RealtimeEvent {
-  const SpeechStarted();
+  const SpeechStarted([this.itemId]) : transcriptOnly = false;
+  // Live ASR is a text timeline, not an acoustic onset or a playout command.
+  const SpeechStarted.transcript(this.itemId) : transcriptOnly = true;
+  final String? itemId;
+  final bool transcriptOnly;
 }
 
 /// 用户停下。`reason = turn_invalid` 表示这轮被判为无意义，不会触发回复。
 class SpeechStopped extends RealtimeEvent {
-  const SpeechStopped(this.reason);
+  const SpeechStopped(this.reason, [this.itemId]);
   final String? reason;
+  final String? itemId;
 }
 
 /// 用户这句话的完整转写。
 class UserHeard extends RealtimeEvent {
-  const UserHeard(this.text);
+  const UserHeard(this.text, [this.itemId]);
   final String text;
+  final String? itemId;
 }
 
 /// 无意义声音（“嗯”“啊”）的转写，不触发回复。
@@ -110,11 +122,14 @@ RealtimeEvent parseRealtimeMap(Map<String, Object?> json) {
       (response is Map ? (response['id'] as String? ?? '') : '');
   switch (type) {
     case 'input_audio_buffer.speech_started':
-      return const SpeechStarted();
+      return SpeechStarted(json['item_id'] as String?);
     case 'input_audio_buffer.speech_stopped':
-      return SpeechStopped(json['reason'] as String?);
+      return SpeechStopped(
+        json['reason'] as String?,
+        json['item_id'] as String?,
+      );
     case 'conversation.item.input_audio_transcription.completed':
-      return UserHeard(_text(json['transcript']));
+      return UserHeard(_text(json['transcript']), json['item_id'] as String?);
     case 'conversation.item.ambient_audio_transcription.completed':
       return AmbientTranscript(_text(json['transcript']));
     case 'conversation.item.ambient_audio_transcription.delta':
@@ -129,7 +144,10 @@ RealtimeEvent parseRealtimeMap(Map<String, Object?> json) {
       return CoachTextDone(rid, _text(json['transcript']));
     case 'response.audio.delta':
       final b64 = _text(json['delta']);
-      return CoachAudioDelta(rid, b64.isEmpty ? Uint8List(0) : base64Decode(b64));
+      return CoachAudioDelta(
+        rid,
+        b64.isEmpty ? Uint8List(0) : base64Decode(b64),
+      );
     case 'response.output_item.done':
       final item = json['item'];
       if (item is Map && item['type'] == 'function_call') {
@@ -177,8 +195,11 @@ class RealtimeSession {
   RealtimeSession({
     required this.transport,
     this.logArea = 'train',
+    this.onLiveTask,
+    this.spokenConversation = false,
     List<Map<String, Object?>>? history,
   }) : history = history ?? <Map<String, Object?>>[] {
+    if (transport is LiveWire) _live = _LiveSession(this);
     _sub = transport.messages.listen(
       _onMessage,
       onError: (Object _) => _linkClosed(),
@@ -187,6 +208,8 @@ class RealtimeSession {
   }
 
   final RealtimeTransport transport;
+  final bool spokenConversation;
+  final LiveTaskHandler? onLiveTask;
   final String logArea;
   final _events = StreamController<RealtimeEvent>.broadcast(sync: true);
   final _link = Completer<void>();
@@ -206,21 +229,58 @@ class RealtimeSession {
   /// 连接断开时完成。自己 [close] 时不会触发。
   Future<void> get closed => _link.future;
 
+  _LiveSession? _live;
+  bool get isLive => _live != null;
+  bool fullDuplexConversation = false;
+  // Playout only. Never cancels model inference or makes a training decision.
+  bool Function(int precedingQuietMs, int allowedLeadMs)? trimLatePlayout;
+  int get playoutLeadMs => _live?._timing.leadMs ?? 0;
+  bool _countdownCadence = false;
+  bool get countdownCadence => _countdownCadence;
+  set countdownCadence(bool value) {
+    if (_countdownCadence && !value) _live?.leaveCountdown();
+    _countdownCadence = value;
+  }
+  bool ownsLiveCall(String id) => _live?.ownsCall(id) ?? false;
+  bool liveToolResult(
+    String id,
+    Map<String, Object?> result, {
+    required bool respond,
+  }) => _live?.toolResult(id, result, respond: respond) ?? false;
+  void setReadyGate(bool value) => _live?.setGated(value);
+
   void _linkClosed() {
+    _live?.stop();
+    final updating = _updated;
+    if (isLive && updating != null && !updating.isCompleted) {
+      updating.completeError(StateError('Live 会话已关闭'));
+    }
     if (!_link.isCompleted) _link.complete();
   }
 
   void _onMessage(String raw) {
-    final event = parseRealtimeEvent(raw);
+    if (isLive) {
+      try {
+        final m = jsonDecode(raw);
+        if (m is Map<String, Object?>) _live!.receive(m);
+      } on FormatException {
+        /* Ignore malformed frames. */
+      }
+      return;
+    }
+    _accept(parseRealtimeEvent(raw), raw);
+  }
+
+  void _accept(RealtimeEvent event, [String? raw]) {
     switch (event) {
       case UnknownEvent(type: 'session.created'):
         _sessionCreated = true;
-        _created?.complete();
+        if (_created?.isCompleted == false) _created!.complete();
       case UnknownEvent(type: 'session.updated'):
-        _updated?.complete();
+        if (_updated?.isCompleted == false) _updated!.complete();
       case UnknownEvent(type: 'conversation.item.created'):
         // 服务端自己写入的 system 条目（如生成失败说明）会被模型念出来，记下来便于定位。
-        final item = (jsonDecode(raw) as Map)['item'];
+        final item = (jsonDecode(raw!) as Map)['item'];
         if (item is Map && item['role'] == 'system') {
           linaLog(logArea, '服务端写入 system 条目：${item['content']}');
         }
@@ -236,7 +296,9 @@ class RealtimeSession {
         final updated = _updated;
         // 回复生成中的报错（如 response_in_progress）来自 response.create，
         // 不是热更新被拒；误判会让桥白重建一次会话。
-        if (!_responseActive && updated != null && !updated.isCompleted) {
+        if ((isLive || !_responseActive) &&
+            updated != null &&
+            !updated.isCompleted) {
           updated.completeError(StateError(message));
         }
       case UserHeard(text: final text) when text.isNotEmpty:
@@ -262,7 +324,14 @@ class RealtimeSession {
     _created = created;
     _updated = updated;
     try {
-      if (!_sessionCreated) await created.future.timeout(realtimeSessionTimeout);
+      if (isLive) {
+        _live!.configure(instructions, tools, voice);
+        await updated.future.timeout(realtimeSessionTimeout);
+        return;
+      }
+      if (!_sessionCreated) {
+        await created.future.timeout(realtimeSessionTimeout);
+      }
       _send({
         'type': 'session.update',
         'session': {
@@ -288,27 +357,40 @@ class RealtimeSession {
   Future<void> updateInstructions(
     String instructions, {
     Duration timeout = const Duration(seconds: 3),
-  }) async {
-    final updated = Completer<void>();
-    _updated = updated;
-    _send({
-      'type': 'session.update',
-      'session': {'instructions': instructions},
-    });
+  }) =>
+      _live?.replaceInstructions(instructions, timeout) ??
+      _applyInstructions({
+        'session': {'instructions': instructions},
+      }, timeout);
+
+  void noteLiveBackground(String fact) => _live?.background(fact);
+
+  Future<void> _applyInstructions(
+    Map<String, Object?> payload,
+    Duration timeout,
+  ) async {
+    final updated = _updated = Completer<void>();
     try {
+      if (isLive) {
+        _live!.send('session.update', payload);
+      } else {
+        _send({'type': 'session.update', ...payload});
+      }
       await updated.future.timeout(timeout);
     } finally {
-      _updated = null;
+      if (identical(_updated, updated)) _updated = null;
     }
   }
 
-  /// 上传麦克风 PCM16 16kHz 单声道：按 40ms 一帧切片，零头留在缓冲里。
+  /// 上传麦克风 PCM16 16kHz 单声道：Live 按 20ms，旧协议按 40ms 切片，零头留在缓冲里。
   void appendAudio(Uint8List pcm16) {
+    if (_live case final live? when !live.ready || live.closing) return;
+    final frameSize = isLive ? 640 : audioFrameBytes;
     _buffer.add(pcm16);
-    while (_buffer.length >= audioFrameBytes) {
+    while (_buffer.length >= frameSize) {
       final pending = _buffer.takeBytes();
-      _sendAudio(Uint8List.sublistView(pending, 0, audioFrameBytes));
-      _buffer.add(Uint8List.sublistView(pending, audioFrameBytes));
+      _sendAudio(Uint8List.sublistView(pending, 0, frameSize));
+      _buffer.add(Uint8List.sublistView(pending, frameSize));
     }
   }
 
@@ -321,25 +403,50 @@ class RealtimeSession {
   /// 手动提交一段录音（按住说话；自动轮次模式下服务端会忽略）。
   void commitAudio() {
     flushAudio();
-    _send({'type': 'input_audio_buffer.commit'});
+    if (!isLive) _send({'type': 'input_audio_buffer.commit'});
   }
 
-  void responseCreate({int? maxOutputTokens}) => _send({
-    'type': 'response.create',
-    if (maxOutputTokens != null) 'response': {'max_output_tokens': maxOutputTokens},
-  });
+  void responseCreate({int? maxOutputTokens, String? liveInstruction}) {
+    if (isLive) {
+      _live!.prompt(liveInstruction);
+      return;
+    }
+    _send({
+      'type': 'response.create',
+      if (maxOutputTokens != null)
+        'response': {'max_output_tokens': maxOutputTokens},
+    });
+  }
 
-  void responseCancel() => _send({'type': 'response.cancel'});
+  void responseCancel() {
+    if (isLive) {
+      _live!.cancelOutput();
+      return;
+    }
+    _send({'type': 'response.cancel'});
+  }
 
   /// 写一条对话条目：文字消息（user / assistant / system）或工具结果。
   /// 文字消息会进对话历史，重连时回放。
   void createItem({
     String type = 'message',
     String role = 'user',
+    bool remember = true,
     String? text,
     String? callId,
     Map<String, Object?>? output,
   }) {
+    if (isLive) {
+      if (type == 'function_call_output') {
+        if (callId != null) {
+          liveToolResult(callId, output ?? const {}, respond: true);
+        }
+      } else {
+        _live!.remember(text ?? '');
+        if (remember) _remember(_textItem(role, text ?? ''));
+      }
+      return;
+    }
     if (type == 'function_call_output') {
       _send({
         'type': 'conversation.item.create',
@@ -353,20 +460,27 @@ class RealtimeSession {
     }
     final item = _textItem(role, text ?? '');
     _send({'type': 'conversation.item.create', 'item': item});
-    _remember(item);
+    if (remember) _remember(item);
   }
 
   void recordAssistant(String text) => _remember(_textItem('assistant', text));
 
   void replay() {
+    if (isLive) {
+      return; // Live history is supplied as background in the reconnect instructions.
+    }
     for (final item in history) {
       _send({'type': 'conversation.item.create', 'item': item});
     }
   }
 
   Future<void> close() async {
-    await _sub.cancel();
-    await transport.close();
+    try {
+      if (_live != null) await _live!.close();
+    } finally {
+      await _sub.cancel();
+      await transport.close();
+    }
     await _events.close();
   }
 
@@ -381,14 +495,22 @@ class RealtimeSession {
     'type': 'message',
     'role': role,
     'content': [
-      {'type': role == 'assistant' ? 'output_text' : 'input_text', 'text': text},
+      {
+        'type': role == 'assistant' ? 'output_text' : 'input_text',
+        'text': text,
+      },
     ],
   };
 
-  void _send(Map<String, Object?> message) => transport.send(jsonEncode(message));
+  void _send(Map<String, Object?> message) =>
+      transport.send(jsonEncode(message));
 
-  void _sendAudio(Uint8List frame) => _send({
-    'type': 'input_audio_buffer.append',
-    'audio': base64Encode(frame),
-  });
+  void _sendAudio(Uint8List frame) {
+    final payload = {'audio': base64Encode(frame)};
+    if (isLive) {
+      _live!.send('session.input_audio.append', payload);
+    } else {
+      _send({'type': 'input_audio_buffer.append', ...payload});
+    }
+  }
 }

@@ -195,6 +195,16 @@ class TypedFitnessSession {
       const {'shoulder_tilt', 'bilateral_sync', 'shoulder_shrug'}.contains(id) ||
       rule['type'] == 'metric_threshold';
 
+  bool _formalRule(RepEvent ev, String id) {
+    final rule = _cfg.ruleFor(id);
+    return ev.productionErrorFeedbackEnabled &&
+        _cfg.rules['production_error_feedback_enabled'] == true &&
+        _cfg.ruleEnabled(id) &&
+        (_requiresFeedbackOptIn(id, rule)
+            ? rule['feedback_enabled'] == true
+            : rule['feedback_enabled'] != false);
+  }
+
   /// Final display only. A silent metric can appear here without becoming a live error.
   Map<String, String> _completedCorrections(RepEvent ev) {
     final corrections = <String, String>{};
@@ -203,11 +213,10 @@ class TypedFitnessSession {
       final id = entry.key;
       if (entry.value['result'] != 'FAIL' || !_cfg.ruleEnabled(id)) continue;
       final rule = _cfg.ruleFor(id);
-      final observation = rule['type'] == 'metric_threshold' && rule['feedback_enabled'] != true;
-      final formalEnabled = (_requiresFeedbackOptIn(id, rule)
-          ? rule['feedback_enabled'] == true
-          : rule['feedback_enabled'] != false);
-      if (!observation && !(ev.productionErrorFeedbackEnabled && formalEnabled)) {
+      final observation =
+          rule['type'] == 'metric_threshold' &&
+          rule['feedback_enabled'] != true;
+      if (!observation && !_formalRule(ev, id)) {
         continue;
       }
       final message = entry.value['message'];
@@ -240,10 +249,23 @@ class TypedFitnessSession {
           'observation_coverage': ev.observationCoverage,
           'rules': ev.rules,
           if (ev.feedbackStage == 'final' &&
-              const {'complete_reversal_confirmed', 'complete_settled_return'}.contains(ev.status))
-            'completed_rep_corrections': _completedCorrections(ev),
+              const {
+                'complete_reversal_confirmed',
+                'complete_settled_return',
+              }.contains(ev.status)) ...{
+            'completed_rep_corrections': _completedCorrections(
+              ev,
+            ), // Includes display-only observations.
+            'coach_rule_results': {
+              for (final r in ev.rules.entries)
+                if (_formalRule(ev, r.key) &&
+                    const {'PASS', 'FAIL'}.contains(r.value['result']))
+                  r.key: r.value['result'],
+            },
+          },
           'mode': ev.mode,
-          'production_error_feedback_enabled': ev.productionErrorFeedbackEnabled,
+          'production_error_feedback_enabled':
+              ev.productionErrorFeedbackEnabled,
           'normalization': ev.normalization,
           'normalized_gap_open': ev.metrics['normalized_gap_open'],
           'normalized_gap_close': ev.metrics['normalized_gap_close'],

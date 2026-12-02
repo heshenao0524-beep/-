@@ -28,10 +28,15 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
-  }) => sent.add(Sent(text, respond, priority, maxOutputTokens, expiresAt));
+    void Function(String responseId)? onPlaybackStart,
+  }) {
+    sent.add(Sent(text, respond, priority, maxOutputTokens, expiresAt));
+    if (respond) onPlaybackStart?.call('fake-reply');
+  }
 
   @override
   Stream<BridgeEvent> get events => const Stream.empty();
@@ -145,11 +150,16 @@ void main() {
       expect(cues[6]!.text, contains('[需要回应]'));
     });
 
-    test('改过来了：上一次有错、这一次没有，带一句确认', () {
+    test('不靠沉默判断改正：同项正式 PASS 才给具体反馈', () {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
       o.onPerception(peak(1));
       o.onPerception(peak(2));
-      expect(bridge.sent.last.text, contains('「塌腕」这一次改过来了'));
+      expect(bridge.sent.last.text, isNot(contains('改过来了')));
+      final before = bridge.sent.length;
+      o.onPerception(const RulePassEvent(1, ruleLabel: '双手不同步', repIndex: 2));
+      expect(bridge.sent.length, before);
+      o.onPerception(const RulePassEvent(2, ruleLabel: '塌腕', repIndex: 2));
+      expect(bridge.sent.last.text, contains('第2次，刚才的「塌腕」这项通过了检查'));
     });
 
     test('他反驳「我没塌腕」：这一组不再提，已经排着的也撤掉', () {
@@ -246,6 +256,40 @@ void main() {
         async.elapse(const Duration(seconds: 5));
         expect(bridge.sent, hasLength(1));
         expect(bridge.sent.single.text, contains('结束'));
+      });
+    });
+
+    test('同次一项改善、另一项仍需纠正：合成一个回合，两条证据都在', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(const FormErrorEvent(0, errorType: '双手不同步', repIndex: 1));
+        oo.onPerception(peak(1));
+        oo.onPerception(peak(2));
+        oo.onPerception(const RulePassEvent(1, ruleLabel: '双手不同步', repIndex: 2));
+        oo.onPerception(const FormErrorEvent(1, errorType: '塌腕', repIndex: 2));
+        async.flushMicrotasks();
+        expect(bridge.sent, hasLength(2));
+        expect(bridge.sent.last.text, contains('双手不同步」这项通过了检查'));
+        expect(bridge.sent.last.text, contains('本次：塌腕'));
+        expect(bridge.sent.last.priority, ObservationPriority.coaching);
+      });
+    });
+
+    test('最后一次刚改善就收组：只交给本组收尾，不丢失也不带到下一组', () {
+      fakeAsync((async) {
+        final oo = held(bridge);
+        oo.onPerception(const FormErrorEvent(0, errorType: '双手不同步', repIndex: 11));
+        oo.onPerception(peak(11));
+        oo.onPerception(peak(12));
+        oo.onPerception(const RulePassEvent(1, ruleLabel: '双手不同步', repIndex: 12));
+        oo.endSet(reps: 12);
+        async.elapse(const Duration(seconds: 3));
+        expect(bridge.sent, hasLength(2));
+        expect(bridge.sent.last.text, contains('第12次，刚才的「双手不同步」这项通过了检查'));
+        oo.startSet(targetReps: 12);
+        oo.onPerception(peak(1));
+        async.elapse(const Duration(seconds: 3));
+        expect(bridge.sent.last.text, isNot(contains('通过了检查')));
       });
     });
   });

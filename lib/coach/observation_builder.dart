@@ -23,6 +23,7 @@ class ObservationBuilder {
     String? pendingError,
     List<String> moreErrors = const [],
     String? sdkCue,
+    String? improvement,
     bool urgent = false,
     String? coachingCue,
     String? coverageNote,
@@ -47,6 +48,7 @@ class ObservationBuilder {
     if (moreErrors.isNotEmpty) b.writeln('同时还有：${moreErrors.join('、')}');
     // 规则自带的提示比一个笼统的标签具体，纠正时可以参考，不用照念。
     if (sdkCue != null) b.writeln('规则的提示：$sdkCue');
+    if (improvement != null) b.writeln('$improvement。只说明这一项的变化，不推断整个动作都标准。');
     if (coverageNote != null) b.writeln('说明：$coverageNote');
     final pace = stats.paceSeconds;
     if (pace != null) {
@@ -58,7 +60,7 @@ class ObservationBuilder {
     // 没有错误的这一下要明说：不然她看见自己上一句「手腕别塌」，会当成现在还在塌，
     // 一次一次复读（真机上 8 次里 7 次是这样）。
     final noError = currentError == null && pendingError == null;
-    if (noError && moreErrors.isEmpty) {
+    if (noError && moreErrors.isEmpty && improvement == null) {
       b.writeln('这一次没有收到任何纠错，不要再提前面说过的问题');
     }
     if (recentUtterances.isNotEmpty) {
@@ -78,15 +80,17 @@ class ObservationBuilder {
       b.writeln('这是最后一次');
     }
     if (urgent) {
-      // 有要现在说的问题：不再「说不说由你定」，这是教练该做的事。
+      // 让模型看见重要的观察，不把正式纠错等价成强制播报。
       b.write(
-        '[需要回应] 先把「本次」或「上一次」里最要紧的一个问题说出来，不超过25个字，'
-        '给他一个能马上改的做法；不要念标记和数字，别一口气说几个',
+        '[需要回应] 结合他现在的要求和状态，选最要紧的一个问题。适合当下提醒时，'
+        '给他一个能马上改的做法；他正在问你或想先自己试，就先接话或观察。不要念标记。',
       );
+    } else if (improvement != null) {
+      b.write('[需要回应] 如果现在适合，告诉他具体哪里改好了。');
     } else if (coachingCue != null) {
       b.writeln('带教提示：$coachingCue');
       b.write(
-        '[需要回应] 像真人私教那样带他一句，不超过20个字，换个说法，别照念提示',
+        '[需要回应] 这条提示供你参考，按他当下的需要带练，也可以给他安静练习的空间',
       );
     } else {
       // 没有要说的：这一下说不说由她定，不说就什么都不输出。
@@ -108,6 +112,7 @@ class ObservationBuilder {
     double? weightKg,
     String? growth,
     bool clean = false,
+    String? improvement,
   }) {
     final b = StringBuffer()
       ..writeln(
@@ -115,12 +120,16 @@ class ObservationBuilder {
         '${weightKg == null ? '' : '，重量${_kg(weightKg)}公斤'}',
       );
     if (targetReps != null) b.writeln('目标$targetReps次');
+    if (improvement != null) b.writeln('本组最后一次确认的改善：$improvement。');
     final errors = [
       for (final e in stats.errors.entries)
         if (e.value.count > 0)
           '${e.key}${e.value.count}次，第${_sorted(e.value.reps)}次'
               '${e.value.disputed ? '，他认为没有这个问题' : ''}',
     ];
+    if (stats.evaluatedReps.where((r) => r > 0 && r <= reps).length < reps) {
+      b.writeln('有些次数没有有效形态评估，不评价整组稳定度。');
+    }
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
     final timed = stats.timedReps;
     if (timed.isNotEmpty) {
@@ -175,39 +184,40 @@ class ObservationBuilder {
       if (lastTimeNote != null) b.writeln('这个动作上次的情况：$lastTimeNote');
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
-    b.writeln('他刚点了开始摆放机位，屏幕上是摄像头实时画面，他在放手机、走到器械前');
+    b.writeln('机位说明已结束，用户还没有确认开始本组。');
     // 组前带教：提一个这个动作最关键的要领，再点一下他自己常犯的毛病。
     if (keyPoint != null) b.writeln('这个动作的要领（挑一条提醒他就够，别全念）：$keyPoint');
     if (usualError != null) b.writeln('他这个动作以前常犯：$usualError');
     b.write(
-      '[需要回应] 像真人教练一样，一两句话：让器械和他整个人都进画面，'
-      '再问他“准备好了吗”，放好了、准备好了就跟你说一声；这页没有按钮，他只能开口告诉你。'
-      '他明确表示准备好了（比如“好了”“来吧”“站好了”）后系统会倒数3、2、1；'
-      '还在调整就陪他调，别催',
+      '[需要回应] 这一句只做一件事：直接问他这组准备好了吗，然后等他回答。'
+      '不用再教他摆手机，不要预告开始，也不要替他倒数。',
     );
     return b.toString();
   }
 
-  /// 示范页（prepareDemo）：他正在看动作示范。只给事实，不规定措辞。
-  /// 当天第一个动作带一句开场，之后的动作只衔接。
+  /// 示范阶段只提供此刻可用的资料，不把动作索引当作训练史或姿态观察。
   String demoIntro({
     required String exerciseName,
-    required int exerciseIndex,
-    required int exerciseCount,
-    required int totalSets,
-    required int targetReps,
-    required bool firstExerciseOfDay,
+    required bool switchingExercise,
+    bool firstSession = false,
+    List<String> keyPoints = const [],
+    String? exerciseHistory,
   }) {
-    final b = StringBuffer('[观察] 他打开了训练，正在看「$exerciseName」的示范视频');
-    b.writeln('（今天第${exerciseIndex + 1}个动作，共$exerciseCount个）');
-    b.writeln(
-      firstExerciseOfDay ? '这是今天的第一个动作，还没开始热身' : '前面的动作已经做完了，他在接着练',
-    );
-    b.writeln('这个动作$totalSets组，每组$targetReps次');
-    b.write(
-      '[需要回应] 像真人教练一样主动招呼他一句，再用一句话说这个动作练哪里、'
-      '看完示范就可以摆放手机；不要把动作步骤一条条念出来，说完就停',
-    );
+    final b = StringBuffer('用户进入「$exerciseName」的示范视频页。还未开始检测动作。');
+    if (switchingExercise) {
+      b.writeln('这是本场换动作，直接承接，不代表上一项已经完成。');
+    } else if (firstSession) {
+      b.writeln('没有以往的训练记录，可以简短介绍自己。');
+    } else {
+      b.writeln('这是本场的开场，不推断是否初次见面。');
+    }
+    if (exerciseHistory != null && exerciseHistory.trim().isNotEmpty) {
+      b.writeln('此动作的既往记录，仅作参考，不代表现在做错：$exerciseHistory');
+    }
+    final points = keyPoints.where((p) => p.trim().isNotEmpty).take(3);
+    if (points.isNotEmpty) b.writeln('动作资料：${points.join('；')}');
+    b.write('现在请用声音主动开始带教，不用等他先说话。礼貌地说清动作名，让他知道先看什么。'
+        '有合适的资料就挑一个能从示范里看到的要点，没有就只引导看示范。不要编要领、肌群或观察结论。');
     return b.toString();
   }
 
@@ -220,8 +230,9 @@ class ObservationBuilder {
 
   /// 进入 3-2-1 倒计时（prepareCountdown）。
   String countdown() =>
-      '[观察] 他确认准备好了，这一组马上开始，屏幕上的数字会跟着你说的走\n'
-      '[需要回应] 只说一遍“3、2、1，开始”，数字短促有力、间隔均匀，不要加别的字，说完就停';
+      '[观察] 他刚亲口确认，现在愿意开始这一组\n'
+      '[需要回应] 先用自己的话简短回应他的确认，让他知道你听到了；同一句话里紧接着带他数“3、2、1，开始”。'
+      '语气亲切干脆，数字清楚、节奏均匀，接话和倒数之间不特意停顿。不再提问，不另作讲解。';
 
   /// 连续错误达到预警阈值（默认 4 次，可配置）。同一连续段只发一次。
   String errorWarning({required int consecutive, String? main}) =>

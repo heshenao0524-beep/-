@@ -19,6 +19,7 @@ import 'app_version_page.dart';
 import 'memory_page.dart';
 import 'reminder_settings_page.dart';
 import 'password_page.dart';
+import '../../coach/coach_identity.dart';
 
 /// 应用设置：账号安全 / 通用 / 退出登录。
 ///
@@ -77,7 +78,7 @@ class SettingPage extends StatelessWidget {
                       _NavRow(
                         icon: Icons.phone_in_talk_outlined,
                         title: '提醒来电',
-                        subtitle: '训练前让 Lina 打电话提醒你',
+                        subtitle: '训练前让 $coachDisplayName 打电话提醒你',
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => ReminderSettingsPage(
@@ -94,7 +95,7 @@ class SettingPage extends StatelessWidget {
                       _NavRow(
                         icon: Icons.psychology_outlined,
                         title: '记忆',
-                        subtitle: '管理 Lina 记住的偏好和身体状况',
+                        subtitle: '管理 $coachDisplayName 记住的偏好和身体状况',
                         onTap: () => Navigator.of(context).push(
                           MaterialPageRoute<void>(
                             builder: (_) => const MemoryPage(),
@@ -491,7 +492,7 @@ class _VideoConsentRowState extends State<_VideoConsentRow> {
     if (_saving) return;
     if (value) {
       final confirmed = await Modal.of(context).confirm(
-        '开启后，训练时会录制视频并上传到服务器，仅用于动作复盘与训练分析，'
+        '开启后，会将做动作的画面按本次计划保存在本机，并上传用于复盘。上传后本机录像仍保留，'
         '可随时在「训练视频」中删除。关闭时不录制、不上传。',
         title: '上传训练视频',
         confirmText: '同意并开启',

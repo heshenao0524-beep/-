@@ -31,7 +31,7 @@ class LocalReportStore {
       final next = [report, ...rest].take(maxReports).toList();
       await _kv().write(
         _key(userId),
-        jsonEncode([for (final r in next) r.toJson()]),
+        jsonEncode([for (final r in next) {...r.toJson(), 'local_video_archive': ?r.localVideoArchiveId}]),
       );
     } catch (_) {
       // 本机都存不下就算了，不影响训练收尾。
@@ -49,7 +49,7 @@ class LocalReportStore {
       return [
         for (final item in decoded)
           if (item is Map)
-            TrainingReport.fromJson(Map<String, Object?>.from(item)),
+            TrainingReport.fromJson(Map<String, Object?>.from(item), localVideoArchiveId: item['local_video_archive'] as String?),
       ];
     } catch (_) {
       return const [];

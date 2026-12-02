@@ -28,12 +28,10 @@ const trainingTools = <ToolDef>[
   ),
   ToolDef(
     name: 'pause',
-    description: '他在做组时要暂停（暂停、等一下、器械有人）时调用。计数停下，进入暂停页，等他说继续。',
+    description:
+        '倒计时中他表示先等等或还没准备好时调用，取消倒计时；他在做组时要暂停（暂停、等一下、器械有人）时调用。计数停下，进入暂停页，等他说继续。',
   ),
-  ToolDef(
-    name: 'resume',
-    description: '暂停着，他说继续、恢复、再来时调用，回到实时指导接着做。',
-  ),
+  ToolDef(name: 'resume', description: '暂停着，他说继续、恢复、再来时调用，回到实时指导接着做。'),
   ToolDef(
     name: 'extend_rest',
     description:
@@ -52,12 +50,13 @@ const trainingTools = <ToolDef>[
   ),
   ToolDef(
     name: 'confirm_ready',
-    description: '在“准备好了吗”阶段，用户说准备好了、可以了、开始吧时调用。系统进入 3-2-1 倒计时。',
+    description:
+        '在“准备好了吗”阶段，只在听清用户肯定回答本次询问时调用。按意思判断，不限措辞。否定、疑问、沉默和背景人声都不是确认。系统进入 3-2-1 倒计时。',
   ),
   ToolDef(
     name: 'start_set',
     description:
-        '组间休息时他说开始下一组、继续、来吧时调用：系统倒数 3、2、1 后开始下一组。不调用，这一组不会开始。'
+        '组间休息时他说开始下一组、继续、来吧时调用：进入下一组的准备确认阶段；等他确认后才倒数。'
         '暂停页里他说再试，也可以调用，会接着做。',
   ),
   ToolDef(
@@ -76,7 +75,7 @@ const trainingTools = <ToolDef>[
   ToolDef(
     name: 'save_preference',
     description:
-        '他明确说出对你带练方式的要求时调用，比如“少说点”“多鼓励我”“别叫我名字”。'
+        '只在用户明确要你以后也记住某种带练偏好时调用。只对今天或这组的要求直接在本次会话遵循，不保存为长期偏好。'
         '只记他亲口说的，不要把你的猜测当成他的偏好。用他的原话，简短。',
     parameters: {
       'type': 'object',

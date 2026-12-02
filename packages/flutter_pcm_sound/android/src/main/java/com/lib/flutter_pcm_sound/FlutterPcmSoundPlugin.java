@@ -7,7 +7,8 @@ import android.media.AudioTrack;
 import android.media.AudioAttributes;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.util.Log;
+import java.util.zip.CRC32;
 
 import androidx.annotation.NonNull;
 
@@ -46,6 +47,11 @@ public class FlutterPcmSoundPlugin implements
     private int mNumChannels;
     private int mMinBufferSize;
     private boolean mDidSetup = false;
+    private volatile boolean writeFailed;
+    // Enabled only by the manual, microphone-free output probe. No samples are retained.
+    private volatile boolean probe;
+    private final CRC32 writtenCrc = new CRC32();
+    private long writtenBytes;
 
     private long mFeedThreshold = 8000;
     private long mTotalFeeds = 0;
@@ -53,7 +59,14 @@ public class FlutterPcmSoundPlugin implements
     private long mLastZeroFeed = 0;
 
     // Thread-safe queue for storing audio samples
-    private final LinkedBlockingQueue<ByteBuffer> mSamples = new LinkedBlockingQueue<>();
+    private static final class Block {
+        final ByteBuffer pcm;
+        final long generation;
+        Block(ByteBuffer pcm, long generation) { this.pcm = pcm; this.generation = generation; }
+    }
+    private long generation;
+    private final Object trackLock = new Object();
+    private final LinkedBlockingQueue<Block> mSamples = new LinkedBlockingQueue<>();
 
     // Log level enum (kept for potential future use)
     private enum LogLevel {
@@ -97,7 +110,7 @@ public class FlutterPcmSoundPlugin implements
                     boolean voiceCommunication = voice != null && voice;
 
                     // Cleanup existing resources if any
-                    if (mAudioTrack != null) {
+                    if (playbackThread != null) {
                         cleanup();
                     }
 
@@ -150,6 +163,8 @@ public class FlutterPcmSoundPlugin implements
 
                     // reset
                     mSamples.clear();
+                    writeFailed = false;
+                    synchronized (writtenCrc) { writtenCrc.reset(); writtenBytes = 0; }
                     mShouldCleanup = false;
 
                     // start playback thread
@@ -165,7 +180,7 @@ public class FlutterPcmSoundPlugin implements
                 case "feed": {
 
                     // check setup (to match iOS behavior)
-                    if (mDidSetup == false) {
+                    if (!mDidSetup || writeFailed) {
                         result.error("Setup", "must call setup first", null);
                         return;
                     }
@@ -178,12 +193,29 @@ public class FlutterPcmSoundPlugin implements
                     // Push samples
                     synchronized (mSamples) {
                         for (ByteBuffer chunk : chunks) {
-                            mSamples.add(chunk);
+                            mSamples.add(new Block(chunk, generation));
                         }
                         mTotalFeeds += 1;
                     }
 
                     result.success(true);
+                    break;
+                }
+                case "enablePlaybackProbe": {
+                    probe = true;
+                    result.success(true);
+                    break;
+                }
+                case "playbackProbe": {
+                    Map<String, Object> stats = new HashMap<>();
+                    synchronized (writtenCrc) {
+                        stats.put("writtenBytes", writtenBytes);
+                        stats.put("crc32", writtenCrc.getValue());
+                    }
+                    AudioTrack track = mAudioTrack;
+                    stats.put("playedFrames", track == null ? 0L : track.getPlaybackHeadPosition() & 0xffffffffL);
+                    stats.put("writeFailed", writeFailed);
+                    result.success(stats);
                     break;
                 }
                 case "setFeedThreshold": {
@@ -197,10 +229,17 @@ public class FlutterPcmSoundPlugin implements
                     break;
                 }
                 case "clear": {
-                    // 正在写的这一小片（最多 200 帧）会照常写完，所以最多漏出约 4ms 旧音频。
+                    // Serialize with the writer: a block it already took must not
+                    // re-enter the hardware buffer after this clear is acknowledged.
                     if (mDidSetup) {
-                        synchronized (mSamples) {
-                            mSamples.clear();
+                        mSamples.clear(); // stop dequeuing before waiting on the one in-flight write
+                        synchronized (trackLock) {
+                            generation++;
+                            if (mAudioTrack != null) {
+                                mAudioTrack.pause(); // flush is a no-op while playing
+                                mAudioTrack.flush();
+                                mAudioTrack.play();
+                            }
                         }
                     }
                     result.success(true);
@@ -260,10 +299,18 @@ public class FlutterPcmSoundPlugin implements
     private void playbackThreadLoop() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
 
-        mAudioTrack.play();
+        synchronized (trackLock) { mAudioTrack.play(); }
+        PcmBlockWriter.Output output = (bytes, offset, length) -> {
+            int n = mAudioTrack.write(bytes, offset, length);
+            if (probe && n > 0) synchronized (writtenCrc) {
+                writtenCrc.update(bytes, offset, n);
+                writtenBytes += n;
+            }
+            return n;
+        };
 
         while (!mShouldCleanup) {
-            ByteBuffer data = null;
+            Block data;
             try {
                 // blocks indefinitely until new data
                 data = mSamples.take();
@@ -273,7 +320,16 @@ public class FlutterPcmSoundPlugin implements
             }
 
             // write
-            mAudioTrack.write(data, data.remaining(), AudioTrack.WRITE_BLOCKING);
+            try {
+                synchronized (trackLock) {
+                    if (data.generation != generation || mShouldCleanup) continue;
+                    PcmBlockWriter.writeFully(data.pcm, output);
+                }
+            } catch (RuntimeException e) {
+                writeFailed = true;
+                Log.e("LinaPCM", "Output stopped before all samples were written", e);
+                break;
+            }
 
             long remainingFrames;
             long totalFeeds;
@@ -282,8 +338,8 @@ public class FlutterPcmSoundPlugin implements
             // grab shared data
             synchronized (mSamples) {
                 long totalBytes = 0;
-                for (ByteBuffer sampleBuffer : mSamples) {
-                    totalBytes += sampleBuffer.remaining();
+                for (Block sampleBuffer : mSamples) {
+                    totalBytes += sampleBuffer.pcm.remaining();
                 }
                 remainingFrames = totalBytes / (2 * mNumChannels);
                 totalFeeds = mTotalFeeds;
@@ -302,10 +358,12 @@ public class FlutterPcmSoundPlugin implements
             }
         }
 
-        mAudioTrack.stop();
-        mAudioTrack.flush();
-        mAudioTrack.release();
-        mAudioTrack = null;
+        synchronized (trackLock) {
+            mAudioTrack.stop();
+            mAudioTrack.flush();
+            mAudioTrack.release();
+            mAudioTrack = null;
+        }
     }
 
 

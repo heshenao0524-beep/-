@@ -505,7 +505,7 @@ void main() {
             return const Scaffold(body: Text('通话页'));
           },
         );
-        await t.tap(find.byTooltip('打电话给 Lina'));
+        await t.tap(find.byTooltip('打电话给 Lumi'));
         await t.pumpAndSettle();
         expect(find.text('通话页'), findsOneWidget);
         expect(seen, CallMode.userInitiated);
@@ -612,7 +612,7 @@ void main() {
         ),
       );
       expect(find.text('今天的训练：19:00 → 20:30'), findsNothing);
-      await t.tap(find.byTooltip('打电话给 Lina'));
+      await t.tap(find.byTooltip('打电话给 Lumi'));
       await t.pumpAndSettle();
       await t.tap(find.text('挂断'));
       await t.pumpAndSettle();

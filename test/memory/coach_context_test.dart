@@ -47,6 +47,24 @@ void main() {
     expect(c.facts.partOfDay, '晚上');
   });
 
+  test(
+    'opposite counting preferences produce different training context; disabled memory contributes none',
+    () {
+      String prompt(String preference, {bool enabled = true}) =>
+          buildTrainingPrompt(
+            build(
+              memory: MemorySnapshot(
+                enabled: enabled,
+                preferences: [preference],
+              ),
+            ).prompt,
+          );
+      expect(prompt('每次都报数'), contains('每次都报数'));
+      expect(prompt('让我安静练'), isNot(contains('每次都报数')));
+      expect(prompt('让我安静练', enabled: false), isNot(contains('让我安静练')));
+    },
+  );
+
   test('the opening carries last time and body status', () {
     final c = build(
       memory: const MemorySnapshot(

@@ -55,9 +55,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String t, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) => observations.add(Obs(t, respond, maxOutputTokens));
   @override
   void cancelCurrentResponse() {}

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
@@ -17,6 +18,9 @@ class VideoReviewPage extends StatefulWidget {
   const VideoReviewPage({
     super.key,
     required this.videoUrl,
+    this.localPath,
+    this.playlistControls,
+    this.onComplete,
     this.track,
     this.errors = const {},
     this.title = '训练复盘',
@@ -24,6 +28,9 @@ class VideoReviewPage extends StatefulWidget {
 
   /// 播放地址（相对路径会拼上 API 基地址）。
   final String videoUrl;
+  final String? localPath;
+  final Widget? playlistControls;
+  final VoidCallback? onComplete;
 
   /// 本地关键点轨迹；没有时降级为纯视频回放。
   final PoseTrack? track;
@@ -41,6 +48,7 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
   VideoPlayerController? _player;
   bool _ready = false;
   bool _failed = false;
+  bool _completed = false;
 
   /// 单独查看某条错误的关节高亮；null 表示高亮全部错误关节的并集。
   String? _selectedError;
@@ -52,19 +60,16 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
   }
 
   Future<void> _open() async {
-    final url = resolveMediaUrl(widget.videoUrl);
-    if (url.isEmpty) {
-      setState(() => _failed = true);
-      return;
-    }
-    final player = VideoPlayerController.networkUrl(Uri.parse(url));
-    _player = player;
     try {
+      final path = widget.localPath;
+      final url = path == null ? resolveMediaUrl(widget.videoUrl) : '';
+      if (path == null && url.isEmpty) throw StateError('missing video');
+      final player = path != null
+          ? VideoPlayerController.file(File(path))
+          : VideoPlayerController.networkUrl(Uri.parse(url));
+      _player = player;
       await player.initialize();
-      if (!mounted) {
-        await player.dispose();
-        return;
-      }
+      if (!mounted || !identical(player, _player)) return;
       player.addListener(_onTick);
       setState(() => _ready = true);
       await player.play();
@@ -75,7 +80,14 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
   }
 
   void _onTick() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    final value = _player?.value;
+    if (value?.hasError == true) _failed = true;
+    if (value?.isCompleted == true && !_completed && !_failed) {
+      _completed = true;
+      widget.onComplete?.call();
+    }
+    setState(() {});
   }
 
   @override
@@ -152,6 +164,8 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
                 child: ListView(
                   padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                   children: [
+                    if (widget.playlistControls != null)
+                      widget.playlistControls!,
                     _videoArea(),
                     const SizedBox(height: 16),
                     _errorList(),
@@ -268,8 +282,10 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
             color: SessionColors.inkSoft,
           ),
           const SizedBox(height: 10),
-          const Text(
-            '视频暂时打不开，可能是播放链接已过期',
+          Text(
+            widget.localPath != null || widget.videoUrl.isEmpty
+                ? '这段本机录像暂时无法播放'
+                : '视频暂时打不开，可能是播放链接已过期',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 13, color: SessionColors.inkSoft),
           ),
@@ -283,24 +299,27 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
                     _failed = false;
                     _ready = false;
                   });
+                  _player?.removeListener(_onTick);
                   _player?.dispose();
                   _player = null;
                   unawaited(_open());
                 },
                 child: const Text('重试'),
               ),
-              const SizedBox(width: 10),
-              OutlinedButton(
-                onPressed: () => Navigator.of(context).push(
-                  MaterialPageRoute<void>(
-                    builder: (_) => WebLinkPage(
-                      title: '训练视频',
-                      url: resolveMediaUrl(widget.videoUrl),
+              if (widget.localPath == null && widget.videoUrl.isNotEmpty) ...[
+                const SizedBox(width: 10),
+                OutlinedButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => WebLinkPage(
+                        title: '训练视频',
+                        url: resolveMediaUrl(widget.videoUrl),
+                      ),
                     ),
                   ),
+                  child: const Text('网页查看'),
                 ),
-                child: const Text('网页查看'),
-              ),
+              ],
             ],
           ),
         ],
@@ -311,8 +330,9 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
   // ── 错误对照 ─────────────────────────────────────────
 
   Widget _errorList() {
-    final errors = widget.errors.entries.where((e) => e.value.isNotEmpty).toList()
-      ..sort((a, b) => b.value.length.compareTo(a.value.length));
+    final errors =
+        widget.errors.entries.where((e) => e.value.isNotEmpty).toList()
+          ..sort((a, b) => b.value.length.compareTo(a.value.length));
     return SessionCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -327,9 +347,7 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            errors.isEmpty
-                ? '这一组没有记录到错误，动作很稳'
-                : '点一条错误，画面里只高亮它涉及的关节',
+            errors.isEmpty ? '这一组没有记录到错误，动作很稳' : '点一条错误，画面里只高亮它涉及的关节',
             style: const TextStyle(
               fontSize: 11.5,
               color: SessionColors.inkSoft,

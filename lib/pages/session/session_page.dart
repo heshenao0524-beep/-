@@ -9,10 +9,17 @@ import '../../coach/coach_context.dart';
 import '../../coach/coach_link.dart';
 import '../../fitness/fitness_action.dart';
 import '../../voice/realtime/realtime_bridge.dart'
-    show CoachAudioEnd, CoachAudioStart, CoachReplyComplete, CoachTranscript;
+    show
+        CoachAudioEnd,
+        CoachAudioStart,
+        CoachReplyComplete,
+        CoachTranscript,
+        UserTranscript,
+        UserSpeechStart;
 import '../../coach/coach_runtime.dart';
 import '../../coach/countdown_cues.dart';
 import '../../coach/session_flow.dart';
+import '../../coach/session_sync.dart';
 import '../../coach/speech_gate.dart';
 import '../../coach/session_plan.dart';
 import '../../coach/training_state.dart';
@@ -34,7 +41,9 @@ import 'live_overlay.dart';
 import 'review_summary.dart';
 import 'rest_in_place.dart';
 import 'rest_review_page.dart';
+import 'plan_video_review_page.dart';
 import 'session_theme.dart';
+import '../../coach/coach_identity.dart';
 
 /// 流程页交给做组页的回调。
 class SetHooks {
@@ -54,7 +63,7 @@ class SessionPage extends StatefulWidget {
     super.key,
     required this.exercises,
     required this.exerciseModels,
-    this.coachName = 'Lina',
+    this.coachName = coachDisplayName,
     this.startCoach = CoachRuntime.start,
     this.startWorker,
     this.nickname,
@@ -64,6 +73,8 @@ class SessionPage extends StatefulWidget {
     this.memory,
     this.profileLoader,
     this.videoRecorder,
+    this.videoPlanTitle,
+    this.videoArchiveId,
     this.connectRetryDelays = const [
       Duration(seconds: 2),
       Duration(seconds: 4),
@@ -101,6 +112,8 @@ class SessionPage extends StatefulWidget {
 
   /// 训练录像器。默认按 consent 闸门录真实视频；测试传入替身或关闭授权。
   final SessionRecorder? videoRecorder;
+  final String? videoPlanTitle;
+  final String? videoArchiveId;
 
   @override
   State<SessionPage> createState() => _SessionPageState();
@@ -146,17 +159,14 @@ class _SessionPageState extends State<SessionPage> {
   int? _countdown;
   Timer? _countdownTimer;
 
-  // 倒数的数字跟着教练的语音走：先亮 3，等她真的开口再按她说的位置跳 2、1，
+  // 确认后先接话，倒数的四个节拍只跟本轮教练语音走，
   // 说到「开始」时进训练。语音没来就退回每秒一格，保证不会卡在倒数上。
   _CdMode _cdMode = _CdMode.finished;
   int _cdRun = 0;
-  int _cdStep = 0;
+  int _cdStep = -1;
   Timer? _cdWait;
-  Timer? _cdCap;
   final List<Timer> _cdBeats = [];
   String? _cdRid;
-  Set<String> _cdStale = {};
-  final Set<String> _seenAudioRids = {};
   final Stopwatch _cdClock = Stopwatch();
 
   /// 等教练开口的最长时间（真机上首包约 1.1–1.4 秒）。
@@ -165,15 +175,33 @@ class _SessionPageState extends State<SessionPage> {
   /// 交给播放器到出声的缓冲，数字比声音略晚一点点跳。
   static const _cdSinkLatency = Duration(milliseconds: 100);
 
-  /// 整个倒数的硬上限，任何一条路径卡住都会在这里进训练。
-  static const _cdHardCap = Duration(seconds: 6);
-
-  /// 已经在哪个动作问过“准备好了吗”，每个动作只问一次。
+  /// 本次准备询问的发起与实际播放分开记录。
   int _readyAskedFor = -1;
+  String? _returningSet;
+  bool _readyAudible = false;
+  bool _heardUserAfterQuestion = false;
+  int _readyAttempt = 0;
+  Timer? _readyWatch;
+  bool _readyNeedsRetry = false;
+  bool _checkingReady = false;
+
+  void _resetReady() {
+    _coach?.session.invalidateReadyTurn();
+    _readyWatch?.cancel();
+    _readyWatch = null;
+    _readyAttempt++;
+    _readyAskedFor = -1;
+    _readyAudible = false;
+    _heardUserAfterQuestion = false;
+    _readyNeedsRetry = false;
+    _checkingReady = false;
+  }
 
   /// 示范页、摆放手机页的开场：每个动作各说一次。
   int _demoSpokenFor = -1;
+  int? _loadingDemoFor;
   int _cameraSpokenFor = -1;
+  Timer? _stageWatch;
 
   StreamSubscription<dynamic>? _coachSub;
 
@@ -182,8 +210,7 @@ class _SessionPageState extends State<SessionPage> {
   late final TrainingVideoUploader _uploader;
 
   /// 本次训练的录像目录名（文件按 session/动作/组组织）。
-  final String _videoSessionId =
-      's${DateTime.now().millisecondsSinceEpoch}';
+  late final String _videoSessionId = widget.videoArchiveId ?? 's${DateTime.now().microsecondsSinceEpoch}';
 
   /// 上一次流程状态：进出 guiding 的边沿触发录像开始/收尾。
   TrainingState? _lastFlowState;
@@ -193,11 +220,12 @@ class _SessionPageState extends State<SessionPage> {
     super.initState();
     assert(widget.exercises.length == widget.exerciseModels.length);
     _machine = TrainingStateMachine();
-    _flow = SessionFlow(machine: _machine, exercises: widget.exercises, clock: widget.clock)
+    _flow = SessionFlow(machine: _machine, exercises: widget.exercises, clock: widget.clock, sync: SessionSync(videoArchiveId: _videoSessionId))
       ..addListener(_onFlow);
     _recorder = widget.videoRecorder ??
         SessionRecorder(store: TrainingVideoStore());
     _uploader = TrainingVideoUploader(store: _recorder.store);
+    if (widget.videoRecorder == null) unawaited(MemoryProvider.loadSettings());
     _link.addListener(_onLinkChanged);
     // 教练在进入页面时就连，不等点「看完了」：示范页、摆放手机页她才能开口。
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -227,6 +255,8 @@ class _SessionPageState extends State<SessionPage> {
     if (_doneSets.isNotEmpty && !_summarySaved) {
       unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
     }
+    _stageWatch?.cancel();
+    _resetReady();
     _flow.removeListener(_onFlow);
     _flow.dispose();
     _pauseGate.cancel();
@@ -238,8 +268,13 @@ class _SessionPageState extends State<SessionPage> {
     _coachSub?.cancel();
     unawaited(_recorder.dispose());
     _link.removeListener(_onLinkChanged);
-    unawaited(_coach?.dispose() ?? Future<void>.value());
-    _link.dispose();
+    // A pending startup can still publish its last connection state before closing.
+    unawaited(
+      Future.wait<void>([
+        ?_coach?.dispose(),
+        ?_ensuring,
+      ]).whenComplete(_link.dispose),
+    );
     super.dispose();
   }
 
@@ -249,10 +284,12 @@ class _SessionPageState extends State<SessionPage> {
     final s = _flow.state;
     final prev = _lastFlowState;
     _lastFlowState = s;
+    if (prev != s) _stageWatch?.cancel();
     // 进入 guiding：登记本组录像目标（consent 未开启时录像器内部直接忽略）。
     if (s == TrainingState.guiding && prev != TrainingState.guiding) {
       _recorder.arm(
         sessionId: _videoSessionId,
+        planTitle: widget.videoPlanTitle,
         exerciseCode: _model.code,
         exerciseName: _flow.exercise.name,
         setIndex: _flow.setIndex,
@@ -268,15 +305,27 @@ class _SessionPageState extends State<SessionPage> {
       TrainingActivity.inProgress.value = false;
       unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
       // 上传本次录像（内部再次确认 consent）；失败不阻塞报告，本地保留待下次。
-      unawaited(_uploader.uploadPending());
+      if (prev != s) unawaited(_recorder.stop().then((_) => _uploader.uploadPending()));
       _startFarewell();
     }
-    if (s == TrainingState.prepareDemo) {
-      _readyAskedFor = -1; // 换动作：重新问一次准备好了吗。
+    if (prev == TrainingState.prepareReadyCheck && s != prev) _resetReady();
+    if (s == TrainingState.prepareDemo) _returningSet = null;
+    if (s == TrainingState.prepareDemo && prev != s && _coach != null) {
+      final i = _flow.exerciseIndex;
+      _loadingDemoFor = i;
+      _applyContext(_basicContext()); // 不能串用上一个动作的历史。
+      // 给已授权的本动作记忆一个有界窗口，慢档案不阻塞带教，回来也不重播。
+      unawaited(_refreshCoachPrompt().timeout(const Duration(milliseconds: 350),
+          onTimeout: () {}).then((_) {
+        if (!mounted || _loadingDemoFor != i) return;
+        _loadingDemoFor = null;
+        if (_flow.exerciseIndex == i && _flow.state == TrainingState.prepareDemo) {
+          _maybeSpeakStage();
+        }
+      }));
     }
     if (s == TrainingState.prepareReadyCheck) {
       unawaited(_maybeAskReady());
-      _maybeAutoReady();
     }
     if (s == TrainingState.prepareDemo ||
         s == TrainingState.prepareCameraGuide) {
@@ -293,25 +342,7 @@ class _SessionPageState extends State<SessionPage> {
       unawaited(_maybeAskReady());
       _maybeSpeakStage();
     }
-    _maybeAutoReady();
-  }
-
-  /// 训练界面里没有「准备好了」按钮，确认靠跟教练说一声。教练连不上或这个动作
-  /// 没有教练（unavailable）时没人能听他说，别把他困在准备阶段：稍等一下自动倒数。
-  void _maybeAutoReady() {
-    if (_flow.state != TrainingState.prepareReadyCheck ||
-        _link.value != CoachLink.unavailable) {
-      return;
-    }
-    unawaited(
-      Future<void>.delayed(const Duration(seconds: 2), () {
-        if (mounted &&
-            _flow.state == TrainingState.prepareReadyCheck &&
-            _link.value == CoachLink.unavailable) {
-          _confirmReady();
-        }
-      }),
-    );
+    if (_link.value != CoachLink.ready) _resetReady();
   }
 
   /// 动作要领写成一条一句，带教时提一条用。后端没给要领就是空，不编。
@@ -325,27 +356,57 @@ class _SessionPageState extends State<SessionPage> {
 
   /// 示范页、摆放手机页：教练连上了就主动开口，每个动作各一次。
   /// 教练可能晚于页面连上，所以进入阶段和连上两个时机都会调用。
-  void _maybeSpeakStage() {
+  void _maybeSpeakStage({bool retry = false}) {
     final c = _coach;
     if (c == null || _link.value != CoachLink.ready) return;
     final i = _flow.exerciseIndex;
     final name = _flow.exercise.name;
+    final stage = _flow.state;
+    void watch() {
+      _stageWatch?.cancel();
+      _stageWatch = Timer(const Duration(seconds: 8), () {
+        if (!mounted ||
+            _flow.state != stage ||
+            _flow.exerciseIndex != i ||
+            _link.value != CoachLink.ready ||
+            _coachMuted) {
+          return;
+        }
+        if (!retry) {
+          _maybeSpeakStage(retry: true);
+        } else {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            const SnackBar(content: Text('暂时听不到 $coachDisplayName，可继续查看屏幕上的指导。')),
+          );
+        }
+      });
+    }
+
+    void played() {
+      if (mounted && _flow.state == stage && _flow.exerciseIndex == i) {
+        _stageWatch?.cancel();
+      }
+    }
+
     switch (_flow.state) {
       case TrainingState.prepareDemo:
-        if (_demoSpokenFor == i) return;
+        if (_loadingDemoFor == i) return;
+        if (!retry && _demoSpokenFor == i) return;
+        watch();
         _demoSpokenFor = i;
         c.session.introduceDemo(
+          onPlaybackStart: played,
           exerciseName: name,
-          exerciseIndex: i,
-          exerciseCount: widget.exercises.length,
-          totalSets: _flow.exercise.sets,
-          targetReps: _flow.exercise.reps,
-          firstExerciseOfDay: i == 0,
+          switchingExercise: i != 0,
+          firstSession: _currentContext?.facts.firstTimeUser ?? false,
+          keyPoints: _keyPointLines(_flow.exercise),
+          exerciseHistory: _currentContext?.exerciseGrowth,
         );
       case TrainingState.prepareCameraGuide:
-        if (_cameraSpokenFor == i) return;
+        if (!retry && _cameraSpokenFor == i) return;
+        watch();
         _cameraSpokenFor = i;
-        c.session.guideCamera(exerciseName: name);
+        c.session.guideCamera(exerciseName: name, onPlaybackStart: played);
       default:
         break;
     }
@@ -514,6 +575,11 @@ class _SessionPageState extends State<SessionPage> {
       reps: reps,
       targetReps: model.reps,
       weightKg: _coach?.session.orchestrator.weightKg,
+      evaluatedReps:
+          _coach?.session.orchestrator.stats.evaluatedReps
+              .where((r) => r > 0 && r <= reps)
+              .length ??
+          0,
       errors: {for (final e in _setErrors.entries) e.key: List.of(e.value)},
       stoppedEarly: stoppedEarly && reps < model.reps,
       forcedPause: _forcedThisSet,
@@ -669,19 +735,33 @@ class _SessionPageState extends State<SessionPage> {
 
   // ── prepareReadyCheck ─────────────────────────────────
 
-  /// 教练连上且停在准备好了吗时，问一次“准备好了吗”。每个动作只问一次。
-  Future<void> _maybeAskReady() async {
+  /// 每次进入准备阶段都要询问；只有本轮已交给播放器的询问能开启倒计时。
+  Future<void> _maybeAskReady({bool retry = false}) async {
     final c = _coach;
-    if (c == null || _link.value != CoachLink.ready) return;
+    if (c == null || _link.value != CoachLink.ready || _coachMuted) return;
     if (_flow.state != TrainingState.prepareReadyCheck) return;
-    if (_readyAskedFor == _flow.exerciseIndex) return;
+    if (!retry && _readyAskedFor == _flow.exerciseIndex) return;
     _readyAskedFor = _flow.exerciseIndex;
-    final ctx = await _buildContext();
-    if (!mounted || _flow.state != TrainingState.prepareReadyCheck) return;
-    c.session.orchestrator.growth = ctx.exerciseGrowth;
-    c.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
-    c.prompt = ctx.prompt;
+    _readyNeedsRetry = false;
+    final attempt = ++_readyAttempt;
+    _readyWatch?.cancel();
+    _readyWatch = Timer(const Duration(seconds: 8), () {
+      if (!mounted || attempt != _readyAttempt || _readyAudible) return;
+      if (retry) {
+        setState(() => _readyNeedsRetry = true);
+      } else {
+        unawaited(_maybeAskReady(retry: true));
+      }
+    });
+    final ctx = _currentContext ?? _basicContext();
     c.session.askReady(
+      returningSet: _returningSet,
+      onPlaybackStart: () {
+        if (!mounted || attempt != _readyAttempt) return;
+        _readyAudible = true;
+        _readyWatch?.cancel();
+        if (_readyNeedsRetry) setState(() => _readyNeedsRetry = false);
+      },
       exerciseName: ctx.facts.exerciseName,
       firstExerciseOfDay: ctx.facts.firstExerciseOfDay,
       targetReps: ctx.facts.targetReps,
@@ -699,56 +779,56 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  /// 他确认准备好（按钮或 confirm_ready 工具）→ 3-2-1 倒计时。
+  /// 他语音确认准备好（confirm_ready 工具）→ 3-2-1 倒计时。
   void _confirmReady() {
-    if (_flow.state != TrainingState.prepareReadyCheck) return;
+    if (_flow.state != TrainingState.prepareReadyCheck ||
+        !_readyAudible ||
+        !_heardUserAfterQuestion ||
+        _link.value != CoachLink.ready) {
+      return;
+    }
     _flow.confirmReady();
-    _startCountdown(keepCamera: true);
+    _startCountdown();
   }
 
   // ── prepareCountdown ──────────────────────────────────
 
   /// 倒数 3、2、1：教练语音带倒数，页面显示大数字，到 0 进入实时指导。
-  /// [redo] 为 true 时（这一组没做成重来）教练说“重新来”，不再重复开场倒数话术。
-  void _startCountdown({
-    bool redo = false,
-    int reps = 0,
-    bool keepCamera = false,
-  }) {
+  void _startCountdown() {
     _cancelCountdown();
     // 从准备画面进倒数：摄像头已经开着，不换 key，不重建。
-    if (!keepCamera) _setEpoch++;
+
     _resumeFrom = 0;
-    _cdStep = 0;
-    setState(() => _countdown = 3);
+    _cdStep = -1;
+    _cdRid = null;
     final coach = _coach;
-    // 重来那次教练说「重新来」，不是数数；没连上、静音、断网降级时也没有语音可跟。
+    // 已获确认；语音未到时用屏幕数字完成倒计时。
     final voiceLed =
-        !redo &&
         coach != null &&
         _link.value == CoachLink.ready &&
         !_coachMuted &&
         !coach.voiceDegraded;
-    if (redo) {
-      coach?.session.redoSet(reps: reps);
-    } else {
-      // 还在播的旧回复不能当成这次倒数的开口。
-      _cdStale = {..._seenAudioRids};
-      coach?.session.beginCountdown();
-    }
     if (!voiceLed) {
       _cdMode = _CdMode.legacy;
       _startLegacyTicker();
       return;
     }
+    setState(() => _countdown = null);
     _cdMode = _CdMode.waiting;
+    final requestedAt = coach.nowMs;
     final run = _cdRun;
     _cdWait = Timer(_cdAudioWait, () {
       if (mounted && run == _cdRun) _cdToLegacy();
     });
-    _cdCap = Timer(_cdHardCap, () {
-      if (mounted && run == _cdRun) _cdFinish();
-    });
+    coach.session.beginCountdown(
+      expiresAt: DateTime.now().add(_cdAudioWait),
+      onPlaybackStart: (rid) {
+        if (mounted && run == _cdRun && _cdMode == _CdMode.waiting) {
+          linaLog('coach', '准备应答首包已送播 rid=$rid，确认后${coach.nowMs - requestedAt}ms');
+          _onCountdownAudio(rid);
+        }
+      },
+    );
   }
 
   void _cancelCountdown() {
@@ -756,8 +836,6 @@ class _SessionPageState extends State<SessionPage> {
     _countdownTimer = null;
     _cdWait?.cancel();
     _cdWait = null;
-    _cdCap?.cancel();
-    _cdCap = null;
     for (final t in _cdBeats) {
       t.cancel();
     }
@@ -767,6 +845,7 @@ class _SessionPageState extends State<SessionPage> {
 
   /// 每秒一格：没有语音可跟时的老办法。
   void _startLegacyTicker() {
+    setState(() => _countdown = 3);
     final run = _cdRun;
     _countdownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted || run != _cdRun) {
@@ -800,17 +879,8 @@ class _SessionPageState extends State<SessionPage> {
     _flow.countdownFinished();
   }
 
-  void _noteAudioStart(String rid) {
-    if (rid.isNotEmpty) {
-      _seenAudioRids.add(rid);
-      if (_seenAudioRids.length > 32) {
-        _seenAudioRids.remove(_seenAudioRids.first);
-      }
-    }
-    if (_cdMode != _CdMode.waiting || rid.isEmpty || _cdStale.contains(rid)) {
-      return;
-    }
-    // 教练真的开口了：从这一刻起数字跟着她走。
+  void _onCountdownAudio(String rid) {
+    // 只认倒数观察自己的第一包；准备问句、打断回复都不驱动数字。
     _cdWait?.cancel();
     _cdWait = null;
     _cdMode = _CdMode.anchored;
@@ -820,9 +890,10 @@ class _SessionPageState extends State<SessionPage> {
       ..start();
     // 整句话的文字和时长还没到，先按一个常见的语速排，到了再校准。
     _cdSchedule(const [
-      Duration(milliseconds: 750),
-      Duration(milliseconds: 1500),
-      Duration(milliseconds: 2250),
+      Duration(milliseconds: 550),
+      Duration(milliseconds: 1300),
+      Duration(milliseconds: 2050),
+      Duration(milliseconds: 2800),
     ]);
   }
 
@@ -831,10 +902,10 @@ class _SessionPageState extends State<SessionPage> {
     if (_cdMode != _CdMode.anchored || e.responseId != _cdRid) return;
     final cues = countdownCues(e.text, e.audioMs);
     if (cues == null) return; // 不像一句倒数：保留先前的节奏
-    _cdSchedule([cues[1], cues[2], cues[3]]);
+    _cdSchedule(cues);
   }
 
-  /// [at]：数字 2、1 和进训练，相对教练开口那一刻的时间。已经过去的立刻按顺序执行。
+  /// [at]：数字 3、2、1 和进训练，相对教练开口那一刻的时间。已经过去的立刻按顺序执行。
   void _cdSchedule(List<Duration> at) {
     for (final t in _cdBeats) {
       t.cancel();
@@ -842,7 +913,7 @@ class _SessionPageState extends State<SessionPage> {
     _cdBeats.clear();
     final run = _cdRun;
     for (var k = 0; k < at.length; k++) {
-      final step = k + 1;
+      final step = k;
       final delay = at[k] + _cdSinkLatency - _cdClock.elapsed;
       _cdBeats.add(
         Timer(delay.isNegative ? Duration.zero : delay, () {
@@ -852,7 +923,7 @@ class _SessionPageState extends State<SessionPage> {
     }
   }
 
-  /// 1 → 数字 2，2 → 数字 1，3 → 进训练。只往前走，不回头。
+  /// 0 → 数字 3，1 → 数字 2，2 → 数字 1，3 → 进训练。只往前走，不回头。
   void _cdApply(int step) {
     if (step <= _cdStep) return;
     _cdStep = step;
@@ -878,7 +949,10 @@ class _SessionPageState extends State<SessionPage> {
             key: ValueKey(
               'set-${_flow.exerciseIndex}-${_flow.setIndex}-$_setEpoch',
             ),
-            child: _setView(ex, autoStart: _flow.state == TrainingState.guiding),
+            child: _setView(
+              ex,
+              autoStart: _flow.state == TrainingState.guiding && !_finishing,
+            ),
           ),
           LiveOverlay(
             exerciseName: ex.name,
@@ -890,9 +964,7 @@ class _SessionPageState extends State<SessionPage> {
             exerciseUnsupported: _exerciseUnsupported,
             bubble: _bubble,
             // 断网降级：屏幕短提示告知计数照常（§8），语音走本地短提示。
-            status: _coach?.voiceDegraded == true
-                ? _coach!.degradedHint
-                : _readyStatus ?? _liveStatus,
+            status: _readyStatus ?? _coach?.degradedHint ?? _liveStatus,
             statusOk: _coach?.voiceDegraded != true && _liveOk,
             paused: _setController.isPaused,
             muted: _coachMuted,
@@ -906,7 +978,27 @@ class _SessionPageState extends State<SessionPage> {
             // 准备、倒数阶段暂停和结束本组都还没有对象，只留静音。
             preparing: _flow.state != TrainingState.guiding || _finishing,
           ),
-          if (_flow.state == TrainingState.prepareCountdown)
+          if (_flow.state == TrainingState.prepareReadyCheck &&
+              _exerciseUnsupported &&
+              !_flow.isLastExercise)
+            Center(
+              child: FilledButton(
+                onPressed: _skipAction,
+                child: const Text('跳过这个动作'),
+              ),
+            ),
+          if (_flow.state == TrainingState.prepareReadyCheck &&
+              _readyNeedsRetry)
+            Center(
+              child: FilledButton(
+                onPressed: () {
+                  setState(_resetReady);
+                  unawaited(_maybeAskReady());
+                },
+                child: const Text('重听准备提示'),
+              ),
+            ),
+          if (_flow.state == TrainingState.prepareCountdown && _countdown != null)
             _countdownNumber(),
         ],
       ),
@@ -915,9 +1007,27 @@ class _SessionPageState extends State<SessionPage> {
 
   /// 摆好手机后训练界面一直开着，准备阶段只在状态条上提示一句，没有按钮。
   String? get _readyStatus {
-    if (_finishing) return '这一组结束了，Lina 在帮你总结…';
+    if (_finishing) return '这一组结束了，$coachDisplayName 在帮你总结…';
+    if (_flow.state == TrainingState.prepareCountdown && _countdown == null) {
+      return '已确认，跟 $coachDisplayName 倒数';
+    }
     if (_flow.state == TrainingState.prepareReadyCheck) {
-      return '准备好了，就跟 Lina 说一声';
+      if (_coachMuted) return '打开 $coachDisplayName 的声音，听她确认准备';
+      if (_link.value == CoachLink.reconnecting ||
+          _link.value == CoachLink.connecting ||
+          _link.value == CoachLink.idle) {
+        return '正在连接 $coachDisplayName，连好后再确认准备';
+      }
+      if (_link.value == CoachLink.microphoneUnavailable) {
+        return '请允许麦克风权限后点恢复收音，或退出训练';
+      }
+      if (_link.value == CoachLink.unavailable) {
+        return _exerciseUnsupported ? '当前动作暂不支持语音带练，可退出训练' : '请重新连接 $coachDisplayName，或退出训练';
+      }
+      if (_checkingReady) return '听到了，$coachDisplayName 正在确认';
+      return _readyNeedsRetry
+          ? '还没有开始倒数。可以再说一次，或让 $coachDisplayName 重新询问'
+          : '这组准备好了吗？可以直接告诉 $coachDisplayName';
     }
     return null;
   }
@@ -926,7 +1036,7 @@ class _SessionPageState extends State<SessionPage> {
   Widget _countdownNumber() => IgnorePointer(
     child: Center(
       child: Text(
-        '${_countdown ?? 3}',
+        '$_countdown',
         key: const ValueKey('countdown-number'),
         style: const TextStyle(
           color: Colors.white,
@@ -940,15 +1050,29 @@ class _SessionPageState extends State<SessionPage> {
   );
 
   Widget _setView(PlannedExercise ex, {bool autoStart = true}) {
+    final epoch = _setEpoch;
+    final index = _flow.exerciseIndex;
+    final set = _flow.setIndex;
+    bool current() =>
+        mounted &&
+        epoch == _setEpoch &&
+        index == _flow.exerciseIndex &&
+        set == _flow.setIndex;
     final embedded = EmbeddedSet(
       autoStart: autoStart,
-      runtime: () => _coach,
+      runtime: () => current() ? _coach : null,
       targetReps: ex.reps,
       startFromRep: _resumeFrom,
       controller: _setController,
       recorder: _recorder,
-      onCount: _onCount,
-      onSetStopped: _onSetStopped,
+      onCount: (n) {
+        if (current() && _flow.state == TrainingState.guiding && !_finishing) {
+          _onCount(n);
+        }
+      },
+      onSetStopped: (reason, n) {
+        if (current()) _onSetStopped(reason, n);
+      },
       onStatus: _onStatus,
       onStarted: _onCounterStarted,
       onAway: _onAway,
@@ -1009,6 +1133,10 @@ class _SessionPageState extends State<SessionPage> {
   void _toggleMute() {
     setState(() => _coachMuted = !_coachMuted);
     _coach?.setCoachMuted(_coachMuted);
+    if (_flow.state == TrainingState.prepareReadyCheck) {
+      _resetReady();
+      if (!_coachMuted) unawaited(_maybeAskReady());
+    }
   }
 
   void _endSetByUser() => _onSetStopped('user_stop', _reps);
@@ -1056,8 +1184,9 @@ class _SessionPageState extends State<SessionPage> {
     unawaited(_recorder.stop());
     _resetSetState();
     _flow.forcePause(atRep: reps); // guiding → forcedPause（中转，不渲染）
-    _flow.restartSet(); // forcedPause → prepareCountdown
-    _startCountdown(redo: true, reps: reps);
+    _setEpoch++;
+    _returningSet = '刚才做了$reps次，这次不算一组，准备从第一下重新来';
+    _flow.restartSet();
   }
 
   /// 跳过当前动作：下一个动作回演示页；没有下一个就结束。
@@ -1066,6 +1195,7 @@ class _SessionPageState extends State<SessionPage> {
     final s = _flow.state;
     if (s != TrainingState.guiding &&
         s != TrainingState.resting &&
+        !(s == TrainingState.prepareReadyCheck && _exerciseUnsupported) &&
         s != TrainingState.forcedPause) {
       return;
     }
@@ -1141,20 +1271,22 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  /// 休息页“开始下一组 / 下一个动作”。下一组走倒计时，换动作回演示页。
+  /// 休息页“开始下一组 / 下一个动作”。下一组重新确认，换动作回演示页。
   void _goNext() {
     if (_flow.state != TrainingState.resting) return;
     _resetSetState();
+    _setEpoch++;
+    _returningSet = '接下来是${_flow.exercise.name}第${_flow.setIndex + 1}组';
     _flow.next();
-    final s = _flow.state;
-    if (s == TrainingState.prepareCountdown) {
-      _startCountdown();
-    } else if (s == TrainingState.prepareDemo) {
-      _setEpoch++;
-    }
   }
 
   // ── completed ─────────────────────────────────────────
+
+  Future<TrainingVideoPlan?>? _completedVideo;
+  Future<TrainingVideoPlan?> _findCompletedVideo() async {
+    await _recorder.stop();
+    return _recorder.store.planForExecution(_videoSessionId);
+  }
 
   Widget _done() {
     // 用页面权威的已完成组记录（含暂停页结束时保留的半组），与道别、摘要一致。
@@ -1190,6 +1322,23 @@ class _SessionPageState extends State<SessionPage> {
                 ),
               ),
               const Spacer(),
+              FutureBuilder<TrainingVideoPlan?>(
+                future: _completedVideo ??= _findCompletedVideo(),
+                builder: (context, snapshot) {
+                  final plan = snapshot.data;
+                  if (plan == null) {
+                    if (snapshot.connectionState != ConnectionState.done) return const SizedBox.shrink();
+                    return Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(
+                      snapshot.hasError ? '本机录像清单暂时无法读取' : MemoryProvider.settings.videoConsent ? '本次没有可回放的录像' : '训练视频未开启，本次没有新录像',
+                      style: const TextStyle(color: SessionColors.inkSoft),
+                    ));
+                  }
+                  return TextButton.icon(
+                    icon: const Icon(Icons.play_circle_outline), label: const Text('回放本次计划录像'),
+                    onPressed: () => Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => PlanVideoReviewPage(plan: plan))),
+                  );
+                },
+              ),
               LimeButton(title: '完成', onPressed: _confirmExit),
             ],
           ),
@@ -1217,7 +1366,7 @@ class _SessionPageState extends State<SessionPage> {
       if (action != null && existing.switchAction(action)) {
         if (_exerciseUnsupported) {
           _exerciseUnsupported = false;
-          _link.value = CoachLink.ready;
+          _link.value = existing.effectiveLink;
           if (mounted) setState(() {});
         }
         return;
@@ -1241,8 +1390,13 @@ class _SessionPageState extends State<SessionPage> {
       return;
     }
     _exerciseUnsupported = false;
-    final ctx = await _buildContext();
-    if (!mounted) return;
+    final exerciseIndex = _flow.exerciseIndex;
+    final loading = _buildContext();
+    final ctx = await loading.timeout(
+      const Duration(milliseconds: 350),
+      onTimeout: _basicContext,
+    );
+    if (!mounted || exerciseIndex != _flow.exerciseIndex) return;
     CoachRuntime? runtime;
     for (var attempt = 0; ; attempt++) {
       runtime = await widget.startCoach(
@@ -1262,8 +1416,18 @@ class _SessionPageState extends State<SessionPage> {
       if (!mounted) return;
     }
     _coach = runtime;
-    runtime?.session.orchestrator.growth = ctx.exerciseGrowth;
-    runtime?.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
+    _applyContext(ctx);
+    unawaited(
+      loading.then((loaded) {
+        if (!mounted ||
+            exerciseIndex != _flow.exerciseIndex ||
+            _currentContext != ctx ||
+            identical(ctx, loaded)) {
+          return;
+        }
+        _applyContext(loaded, notifySession: true);
+      }),
+    );
     _attachCoach(runtime);
     setState(() {});
     // 教练可能在机位确认之后才连上：连上就补问准备好了吗。
@@ -1311,12 +1475,41 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
+  CoachContext? _currentContext;
+
+  CoachContext _basicContext() => CoachContext.build(
+    profile: UserProfile(nickname: widget.nickname),
+    memory: const MemorySnapshot(firstTimeUser: false),
+    exerciseName: _flow.exercise.name,
+    firstExerciseOfDay: _flow.exerciseIndex == 0,
+    targetReps: _flow.exercise.reps,
+    totalSets: _flow.exercise.sets,
+    partOfDay: partOfDayOf(DateTime.now()),
+  );
+
+  void _applyContext(CoachContext ctx, {bool notifySession = false}) {
+    _currentContext = ctx;
+    final c = _coach;
+    if (c == null) return;
+    c.session.orchestrator.setIndex = _flow.setIndex;
+    c.prompt = ctx.prompt;
+    c.session.orchestrator.growth = ctx.exerciseGrowth;
+    c.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
+    if (notifySession) {
+      c.bridge.sendObservation(
+        '当前动作：${ctx.facts.exerciseName}。带教偏好：${ctx.prompt.coachingPreferences}。训练目标：${ctx.prompt.goal}；注意事项：${ctx.prompt.injuryNotes}。以他今天的要求为先，不用念出档案。',
+        respond: false,
+      );
+    }
+  }
+
   /// 用最新的档案和记忆重建重连提示词输入。失败就保留旧的。
   Future<void> _refreshCoachPrompt() async {
     try {
+      final index = _flow.exerciseIndex;
       final ctx = await _buildContext();
-      if (!mounted) return;
-      _coach?.prompt = ctx.prompt;
+      if (!mounted || index != _flow.exerciseIndex) return;
+      _applyContext(ctx, notifySession: true);
     } catch (_) {}
   }
 
@@ -1331,6 +1524,25 @@ class _SessionPageState extends State<SessionPage> {
     };
     // 他说准备好了：prepareReadyCheck → 倒计时。
     session.onReadyConfirmed = _confirmReady;
+    session.onReadyChecking = (checking) {
+      if (mounted && _checkingReady != checking && _flow.state == TrainingState.prepareReadyCheck) {
+        setState(() => _checkingReady = checking);
+      }
+    };
+    session.onReadyUnclear = () {
+      if (mounted && _flow.state == TrainingState.prepareReadyCheck) {
+        setState(() => _readyNeedsRetry = true);
+      }
+    };
+    session.onCountdownCancelled = () {
+      if (_flow.state != TrainingState.prepareCountdown) return;
+      _cancelCountdown();
+      _cdMode = _CdMode.finished;
+      _countdown = null;
+      _returningSet = '他刚让你等等，这组还没开始，给他时间';
+      c.bridge.cancelCurrentResponse();
+      _machine.tryGo(TrainingState.prepareReadyCheck);
+    };
     // 他说跳过这个动作。
     session.onSkipActionRequested = _skipAction;
     // 连续错误达硬阈值：等教练把“停下”说完再切到强制暂停页（代码触发，非模型决定）。
@@ -1350,6 +1562,7 @@ class _SessionPageState extends State<SessionPage> {
     session.onMemoryRequested = (kind, text) async {
       if (_mem.userId.isEmpty) return false;
       try {
+        if (!(await _mem.snapshot()).enabled) return false;
         if (kind == 'preference') {
           await _mem.addPreference(text, source: MemorySource.training);
         } else {
@@ -1388,11 +1601,19 @@ class _SessionPageState extends State<SessionPage> {
       if (mounted) setState(() {});
     };
     _coachSub = c.bridge.events.listen((e) {
-      if (e is CoachTranscript && mounted) {
+      if (e is UserTranscript && e.text.trim().isNotEmpty &&
+          (_flow.state == TrainingState.prepareDemo ||
+              _flow.state == TrainingState.prepareCameraGuide)) {
+        _stageWatch?.cancel(); // 他已经开口交流，别用开场重试打断问答。
+      }
+      if (e is UserSpeechStart &&
+          _flow.state == TrainingState.prepareReadyCheck &&
+          _readyAudible) {
+        _heardUserAfterQuestion = true; // 有了真实用户回合，但仍由模型判断是不是肯定答复。
+      } else if (e is CoachTranscript && mounted) {
         setState(() => _bubble = CoachBubble(line: e.text));
       } else if (e is CoachAudioStart) {
         _pauseGate.onSpeechStart();
-        _noteAudioStart(e.responseId);
       } else if (e is CoachReplyComplete) {
         _onCdReplyComplete(e);
       } else if (e is CoachAudioEnd) {

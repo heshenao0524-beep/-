@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'live_endpoint.dart';
+
 /// 观察优先级：safety 不会被报数打断。
 ///
 /// - safety：疼痛等安全提醒，立刻切断一切。
@@ -12,14 +14,33 @@ import 'dart:typed_data';
 enum ObservationPriority { safety, high, coaching, normal }
 
 /// 收音模式：full 正常对话；intentOnly 只取转写不自动回复；muted 不收音。
-enum ListenMode { full, intentOnly, muted }
+enum ListenMode {
+  full,
+  // Demo/camera/rest/pause: native Live answers directly; legacy bridges
+  // retain the transcript-and-request fallback.
+  intentOnly, readyTurn, muted,
+  /// Same listening policy as intentOnly; the requested countdown can contain
+  /// a beat of silence without becoming a new unsolicited reply.
+  countdown;
+
+  bool get intentOnlyInput => this == intentOnly || this == countdown;
+}
 
 /// 实时双工模型。
-const defaultRealtimeModel = 'qwen-audio-3.1-realtime-flash';
+const defaultRealtimeModel = liveVoiceModel;
 
-/// Lina 的音色（服务端音色名）。为空时用服务端默认音色。
-/// 构建时可用 `--dart-define=LINA_COACH_VOICE=<音色名>` 指定。
+/// Lumi 的音色覆盖值。留空时 Live 用青柚，旧 Realtime 用服务端默认。
+/// 构建时可覆盖，`default` 表示明确使用服务端默认音色。
 const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
+
+const linaLiveVoice = 'qingyou';
+
+String? resolveCoachVoice(String? configured, {required bool isLive}) {
+  final voice = configured?.trim();
+  if (voice == null || voice == 'default') return null;
+  if (voice.isNotEmpty) return voice;
+  return isLive ? linaLiveVoice : null;
+}
 
 /// 教练工具定义（JSON Schema 参数）。
 class ToolDef {
@@ -72,13 +93,26 @@ class CoachReplyComplete extends BridgeEvent {
   final int audioMs;
 }
 
+/// Terminal generation failure, deliberately separate from coach speech.
+class CoachReplyFailed extends BridgeEvent {
+  const CoachReplyFailed(this.responseId);
+  final String responseId;
+}
+
 class UserTranscript extends BridgeEvent {
-  const UserTranscript(this.text);
+  const UserTranscript(this.text, {this.itemId});
   final String text;
+  final String? itemId;
+}
+
+/// No reliable end of the user's ready turn; never confirms a start.
+class ReadyInputUnclear extends BridgeEvent {
+  const ReadyInputUnclear();
 }
 
 class UserSpeechStart extends BridgeEvent {
-  const UserSpeechStart();
+  const UserSpeechStart({this.itemId});
+  final String? itemId;
 }
 
 /// 教练说话内容（转写增量合并后的整句）。
@@ -98,6 +132,11 @@ class Disconnected extends BridgeEvent {
   final String reason;
 }
 
+/// Bridge is attempting its built-in reconnect; a supervisor must not race it.
+class ReconnectStarted extends BridgeEvent {
+  const ReconnectStarted();
+}
+
 class Reconnected extends BridgeEvent {
   const Reconnected();
 }
@@ -109,7 +148,19 @@ class LeakDetected extends BridgeEvent {
   final String responseId;
 }
 
-/// 语音会话桥：训练页与通话页共用，封装具体的双工模型。
+/// 用在训练阶段边界，清掉上一组的话，不打断用户发起的问答。
+abstract interface class TransientCueControl {
+  /// A set has ended or paused: retire only its cues, not a user reply or safety alert.
+  void discardTrainingCues();
+}
+
+/// Capability of the negotiated transport in the current training phase. A
+/// foreground voice reply must not be requested again from its ASR transcript.
+abstract interface class ForegroundTurnControl {
+  bool get ownsSpokenTurns;
+}
+
+/// 语音会话桥：训练页与通话页共用。
 abstract interface class RealtimeBridge {
   Stream<BridgeEvent> get events;
 
@@ -119,13 +170,17 @@ abstract interface class RealtimeBridge {
   });
 
   /// 发送一条观察。[respond] 为 true 时显式触发教练开口。
+  /// [fromPage] 指应用阶段变化，而非用户讲话；离开或重连不重播这条带教指令。
   /// [expiresAt] 之前仍没开口则作废（本地时间）。
+  /// [onPlaybackStart] 只回传这条观察的播放回执和回复 ID，不代表扬声器实测。
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   });
 
   /// 本地打断：清空播放、丢弃当前回复；服务端确认还在生成中才发一次 response.cancel。

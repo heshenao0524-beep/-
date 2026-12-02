@@ -3,6 +3,7 @@ import 'package:video_player/video_player.dart';
 
 import '../../coach/session_plan.dart';
 import 'session_theme.dart';
+import '../../coach/coach_identity.dart';
 
 /// 动作演示页（设计稿 1）。教练在这一页静音，不收音。
 ///
@@ -18,7 +19,7 @@ class DemoPage extends StatefulWidget {
     required this.onClose,
     this.videoUrl,
     this.sideVideoUrl,
-    this.coachName = 'Lina',
+    this.coachName = coachDisplayName,
     this.videoBuilder,
   });
 
@@ -105,7 +106,7 @@ class _DemoPageState extends State<DemoPage> {
                   ),
                   const Expanded(
                     child: Text(
-                      'Lina 实时指导',
+                      '$coachDisplayName 实时指导',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 18,

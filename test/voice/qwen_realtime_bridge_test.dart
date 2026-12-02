@@ -214,6 +214,56 @@ void main() {
   });
 
   group('观察与发声控制', () {
+    test('新会话的页面背景可触发首句，但不伪装成一句用户对话', () {
+      bridge.sendObservation('进入演示页', respond: true, fromPage: true);
+      final item = transport.sentOf('conversation.item.create').single['item'] as Map;
+      expect(item['role'], 'user', reason: '实网不允许只有 system 的会话开口');
+      final text = (item['content'] as List).single['text'] as String;
+      expect(text, startsWith('训练页面背景（非用户发言）：'));
+      expect(text, isNot(contains('你的回合')));
+      expect(transport.sentOf('response.create'), hasLength(1));
+    });
+
+    test('用户已经开口时，页面背景不抢走他的回合', () async {
+      transport.emit('input_audio_buffer.speech_started', {'item_id': 'live'});
+      await pump();
+      bridge.sendObservation('进入演示页', fromPage: true, respond: true,
+          priority: ObservationPriority.high);
+      expect(transport.sentOf('response.create'), isEmpty);
+    });
+
+    test('空转写加音频不能关闭演示页重试，也不借下一轮字幕确认', () async {
+      var ack = 0;
+      bridge.sendObservation('示范', fromPage: true, respond: true,
+          onPlaybackStart: (_) => ack++);
+      transport.emit('response.audio.delta', audioDelta(halfSecond()));
+      transport.emit('response.done', replyDone);
+      await pump();
+      expect(sink.written, greaterThan(0));
+      expect(ack, 0);
+      transport.emit('response.audio_transcript.delta', {'response_id':'r2','delta':'你好'});
+      await pump();
+      expect(ack, 0);
+    });
+
+    for (final audioFirst in [true, false]) {
+      test('同轮音频与字幕都到才确认开场，一次回执 audioFirst=$audioFirst', () async {
+        var ack = 0;
+        bridge.sendObservation('演示', fromPage: true, respond: true,
+            onPlaybackStart: (_) => ack++);
+        void audio() => transport.emit('response.audio.delta', audioDelta(halfSecond()));
+        void words() => transport.emit('response.audio_transcript.delta',
+            {'response_id':'r1','delta':'先看一下示范'});
+        (audioFirst ? audio : words)();
+        await pump();
+        expect(ack, 0);
+        (audioFirst ? words : audio)();
+        transport.emit('response.done', replyDone);
+        await pump();
+        expect(ack, 1);
+      });
+    }
+
     test('不要求回应的观察只写上下文，不触发', () {
       bridge.sendObservation('[观察] 他做完了第 1 次', respond: false);
       final item = transport.sentOf('conversation.item.create').single['item']
@@ -297,7 +347,7 @@ void main() {
       await pump();
       expect(events.whereType<CoachTranscript>(), isEmpty);
       expect(events.whereType<CoachAudioEnd>(), isEmpty);
-      expect(sink.written, 1, reason: '打断后的音频帧不再写');
+      expect(sink.written, 0, reason: '尚在首段检查中的音频随打断丢弃');
     });
 
     test('回复已结束（只剩本地在播）时打断：不发 response.cancel', () async {
@@ -643,23 +693,18 @@ void main() {
           reason: '他的话要有人回，补发一次');
     });
 
-    test('模型把无参工具写成文字：代为执行，结果写成系统消息后再回答', () async {
-      transport.emit('response.created', {'response': {'id': 'r1'}});
-      transport.emit('response.audio_transcript.delta',
-          {'response_id': 'r1', 'delta': '[start_set'});
+    test('模型把训练工具写成文字：拦截，不得代用户开始', () async {
+      transport.emit('response.created', {
+        'response': {'id': 'r1'},
+      });
+      transport.emit('response.audio_transcript.delta', {
+        'response_id': 'r1',
+        'delta': '[start_set',
+      });
       await pump();
-      final call = events.whereType<ToolCallEvent>().single.call;
-      expect(call.name, 'start_set');
-      expect(call.callId, startsWith('local_'));
+      expect(events.whereType<ToolCallEvent>(), isEmpty);
       expect(transport.sentOf('response.cancel'), hasLength(1));
-      bridge.sendToolResult(call.callId, {'ok': true});
-      expect(toolResults(), isEmpty, reason: '服务端不认这个 call_id');
-      expect(systemNotes(transport).last['content'].toString(),
-          contains('{"ok":true}'));
-      transport.emit('response.done', replyCancelled);
-      await pump();
-      expect(transport.sentOf('response.create'), hasLength(1),
-          reason: '结果回来后让她开口一次');
+      expect(toolResults(), isEmpty);
     });
 
     test('已结束回复的迟到文字不再重复拦截、重复取消', () async {
@@ -728,7 +773,8 @@ void main() {
       expect(sink.written, 0);
       bridge.setOutputMuted(false);
       transport.emit('response.audio.delta', audioDelta(frame()));
-      await pump();
+      await waitMs(180); // 只有音频也能在有界首段检查后播放
+
       expect(sink.written, 1);
     });
 
@@ -949,8 +995,12 @@ void main() {
       transport.emit('response.created', {'response': {'id': 'r2'}});
       transport.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
       await pump();
-      expect(transport.sentOf('response.cancel'), hasLength(1),
-          reason: '倒数是我们要的回复，不能被取消');
+      expect(
+        transport.sentOf('response.cancel'),
+        hasLength(1),
+        reason: '倒数是我们要的回复，不能被取消',
+      );
+      await waitMs(180);
       expect(sink.written, greaterThan(0), reason: '倒数要出声');
     });
 
@@ -975,6 +1025,7 @@ void main() {
       t.emit('response.created', {'response': {'id': 'r2'}});
       t.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
       await pump();
+      await waitMs(180);
       expect(sink.written, 1, reason: '补发的这条正常出声，不会被当成服务端自发的取消');
     });
 
@@ -1078,6 +1129,7 @@ void main() {
       t.emit('response.created', {'response': {'id': 'r2'}});
       t.emit('response.audio.delta', audioDelta(frame(), rid: 'r2'));
       await pump();
+      await waitMs(180);
       expect(sink.written, 1, reason: '被拒的 create 没有回复，丢弃标记不能带到下一条');
     });
 

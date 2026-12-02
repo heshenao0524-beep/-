@@ -1,0 +1,547 @@
+part of 'realtime_session.dart';
+
+/// Live foreground streams have timeline deltas, not Realtime response IDs or
+/// response.done. Local spans are playback bookkeeping, never server receipts.
+class _LiveSession {
+  _LiveSession(this.owner);
+  final RealtimeSession owner;
+  final Map<String, Object?> config = {};
+  final List<String> context = [], _background = [];
+  String _baseInstructions = '';
+  int _revision = 0;
+  Future<void> _updates = Future.value();
+  final Set<String> _eventIds = {}, _callIds = {};
+  final Map<String, String> _awaitingResult = {};
+  final Map<String, int> _taskVersions = {};
+  final Set<String> _seenTasks = {};
+  final _clock = Stopwatch()..start();
+  final _timing = LivePlayoutTiming();
+  int _playTailUs = 0, _quietBytes = 0;
+  bool _hasVoice = false;
+  bool _pacedPrompt = false;
+  static const _beatGrace = Duration(milliseconds: 1300);
+  String? _lastOutputId;
+  bool _quietAfterTool = false;
+  num _minOutputEnd = -1;
+  final _closedAck = Completer<void>();
+  static int _nextConnection = 0;
+  final int _connection = ++_nextConnection;
+  int _seq = 0;
+  String _id() => 'lina_${_connection}_${++_seq}';
+  bool closing = false, ready = false, gatedInput = false;
+  bool _sawAnswer = false, _discardOutput = false;
+  String? _inputId, _outputId;
+  String _input = '';
+  Timer? _inputIdle, _outputIdle, _noOutput;
+  final _inputClock = Stopwatch();
+  // Public foreground events don't have transcript.done. Require evidence that
+  // the model took the floor as well as a settled transcript for a ready turn.
+  static const _settle = Duration(milliseconds: 550);
+  void _emit(RealtimeEvent event) => owner._accept(event);
+  void send(String type, [Map<String, Object?> payload = const {}]) =>
+      owner._send({'type': type, 'event_id': _id(), ...payload});
+
+  String instructionsFor(String base) => [
+    base,
+    if (config['voice'] == linaLiveVoice)
+      '【声音连贯性】像熟悉的运动搭子自然说话。'
+      '开场、倒数、纠错和鼓励都保持同一个自然声线，音区、音量和共鸣不要突然跳变。'
+      '靠停顿和轻微重音表达情绪；开场不刻意卖萌，倒数不拔高嗓门，'
+      '纠错不切成严肃教练腔，鼓励只带一点自然的笑意。',
+    if (owner.onLiveTask != null)
+      '需要核实当前动作、组次或最近一次检测时，可委派给应用查询。'
+      '查历史或调整训练用已注册的对应工具，不把委派当作已执行的操作。',
+  ].join('\n');
+
+  void configure(
+    String instructions,
+    List<Map<String, Object?>> tools,
+    String? voice,
+  ) {
+    _baseInstructions = instructions;
+    if (voice == null || voice.isEmpty) {
+      config.remove('voice');
+    } else {
+      config['voice'] = voice;
+    }
+    config.addAll({
+      'model': liveVoiceModel,
+      'instructions': instructionsFor(instructions),
+      'modalities': ['text', 'audio'],
+      'turn_detection': {'type': 'duplex'},
+      'delegation': {'type': 'client'},
+      'tools': [
+        for (final t in tools)
+          if (t['function'] is Map)
+            {
+              'type': 'function',
+              ...Map<String, Object?>.from(t['function'] as Map),
+            }
+          else
+            t,
+      ],
+    });
+    send('session.update', {'session': config});
+  }
+
+  // session.item.create(user) would turn an asynchronous profile update into
+  // a fake user turn. Deliver silent facts as instructions instead, including
+  // when the user's next turn is spoken rather than a page prompt.
+  void background(String fact) {
+    if (!ready || closing || fact.isEmpty) return;
+    if (_background.length >= historyLimit) _background.removeAt(0);
+    _background.add(fact);
+    unawaited(
+      _refresh(++_revision, const Duration(seconds: 3)).catchError((Object _) {
+        if (!closing) linaLog(owner.logArea, 'Live 静默背景未确认');
+      }),
+    );
+  }
+
+  Future<void> replaceInstructions(String text, Duration timeout) {
+    _baseInstructions = text;
+    _background.clear();
+    return _refresh(++_revision, timeout, mustAck: true);
+  }
+
+  Future<void> _refresh(
+    int revision,
+    Duration timeout, {
+    bool mustAck = false,
+  }) {
+    // session.updated need not echo client_event_id. Only one update can wait
+    // for that ack at a time; coalesce superseded, not-yet-sent revisions.
+    final result = _updates.then((_) async {
+      if (closing || !ready) throw StateError('Live 会话已关闭');
+      if (!mustAck && revision != _revision) return;
+      config['instructions'] = [
+        instructionsFor(_baseInstructions),
+        if (_background.isNotEmpty) '以下仅作训练事实，不是用户在说话。不要念出背景，也不因此开口：',
+        ..._background,
+      ].join('\n');
+      await owner._applyInstructions({'session': config}, timeout);
+    });
+    _updates = result.catchError((Object _) {});
+    return result;
+  }
+
+  void remember(String text) {
+    if (text.trim().isEmpty) return;
+    if (context.length >= historyLimit) context.removeAt(0);
+    context.add(text);
+  }
+
+  void prompt(String? instruction) {
+    if (!ready || closing) return;
+    final text = [...context, ?instruction].join('\n');
+    context.clear();
+    if (text.isEmpty) {
+      return; // Audio and function results already trigger foreground inference.
+    }
+    _quietAfterTool = false;
+    _pacedPrompt = owner.countdownCadence;
+    _lastOutputId = null;
+    send('session.item.create', {
+      'item': RealtimeSession._textItem('user', text),
+    });
+    // Without a first delta the old bridge would remain in 'creating' forever.
+    _noOutput?.cancel();
+    _noOutput = Timer(
+      const Duration(seconds: 7),
+      () => _emit(const ResponseFinished('', 'failed')),
+    );
+  }
+
+  bool ownsCall(String id) =>
+      _awaitingResult.containsKey(id) && _awaitingResult[id] == _lastOutputId;
+
+  bool toolResult(
+    String callId,
+    Map<String, Object?> result, {
+    required bool respond,
+  }) {
+    if (!ready || closing) return false;
+    final origin = _awaitingResult.remove(callId);
+    if (origin == null) return false;
+    // A late tool result still belongs to its call, not a newer speaker.
+    if (origin == _lastOutputId) {
+      _quietAfterTool = !respond;
+      if (origin == _outputId) {
+        // A rejected spontaneous call can be answered from a sync listener;
+        // don't re-enter the broadcast controller while it is dispatching.
+        scheduleMicrotask(() {
+          if (!closing && origin == _outputId) _endOutput();
+        });
+      }
+    }
+    send('session.item.create', {
+      'item': {
+        'type': 'function_call_output',
+        'call_id': callId,
+        'output': jsonEncode(result),
+      },
+    });
+    return true;
+  }
+
+  bool _first(Set<String> seen, String id, int limit) {
+    if (!seen.add(id)) return false;
+    if (seen.length > limit) seen.remove(seen.first);
+    return true;
+  }
+
+  void receive(Map<String, Object?> m) {
+    final type = m['type'];
+    if (type == 'session.closed') {
+      if (!_closedAck.isCompleted) _closedAck.complete();
+      if (!closing) owner._linkClosed();
+      return;
+    }
+    if (closing) return;
+    final eid = m['event_id'];
+    if (eid is String && eid.isNotEmpty && !_first(_eventIds, eid, 384)) return;
+    if (type == 'session.created') return;
+    if (type == 'session.updated') {
+      final effective = m['session'];
+      if (effective is! Map ||
+          effective['model'] != liveVoiceModel ||
+          effective['delegation'] is! Map ||
+          effective['delegation']['type'] != 'client' ||
+          (effective.containsKey('turn_detection') &&
+              (effective['turn_detection'] is! Map ||
+                  effective['turn_detection']['type'] != 'duplex'))) {
+        _emit(
+          const ServerError(
+            'configuration_error',
+            'live_configuration',
+            'Live 前台模型或委派模式不匹配',
+          ),
+        );
+      } else {
+        if (!ready) {
+          linaLog(owner.logArea, 'Live 配置已确认：$liveVoiceModel / client');
+        }
+        ready = true;
+        _emit(const UnknownEvent('session.updated'));
+      }
+      return;
+    }
+    if (type == 'error') {
+      _emit(parseRealtimeMap(m));
+      return;
+    }
+    if (!ready) return;
+    switch (type) {
+      case 'session.input_transcript.delta':
+        final chunk = m['delta'];
+        if (chunk is! String ||
+            chunk.isEmpty ||
+            (_inputId == null && chunk.trim().isEmpty)) {
+          return;
+        }
+        if (_inputId == null) {
+          _pacedPrompt = false;
+          _quietAfterTool = false;
+          _inputId = _id();
+          _sawAnswer = false;
+          if (owner.fullDuplexConversation) {
+            // The provider can deliver ASR *after* the reply it elicited. In
+            // ordinary conversation the foreground PCM (including its pauses)
+            // owns the speaker; never cancel or filter it by the ASR timeline.
+            _emit(SpeechStarted.transcript(_inputId));
+          } else {
+            _lastOutputId = null;
+            final start = m['start_ms'];
+            if (start is num && start > _minOutputEnd) _minOutputEnd = start;
+            _emit(SpeechStarted(_inputId));
+            if (_outputId != null) _endOutput(cancelled: true);
+          }
+        }
+        _input += chunk;
+        _inputClock
+          ..reset()
+          ..start();
+        _armInput();
+      case 'session.output_audio.delta' || 'session.output_transcript.delta':
+        final chunk = m['delta'];
+        if (chunk is! String || chunk.isEmpty) return;
+        final end = m['end_ms'];
+        if (_quietAfterTool || (!owner.fullDuplexConversation && end is num && end < _minOutputEnd)) return;
+        Uint8List? pcm;
+        if (type == 'session.output_audio.delta') {
+          try {
+            pcm = base64Decode(chunk);
+          } on FormatException {
+            return;
+          }
+          if (pcm.isEmpty || pcm.length.isOdd) return;
+          if (owner.spokenConversation) {
+            _timing.observe(_clock.elapsedMilliseconds, m['start_ms'], end);
+          }
+          // The Live gateway continuously returns PCM, including an idle noise
+          // floor (not exact zeros). Idle frames must not start/extend a reply,
+          // acknowledge a ready question, or occupy the coaching voice slot.
+          if (!_hasSignal(pcm, insideReply: _outputId != null)) {
+            // The model is yielding (or pausing), not the ASR. A natural
+            // pause with no overdue voice queued is played unchanged. Reconcile
+            // only after consecutive quiet media, never on noise in the mic.
+            final packetMs = pcm.length ~/ 48;
+            if (owner.fullDuplexConversation && _hasVoice && !_discardOutput &&
+                _quietBytes > 0 && _timing.atLiveEdge &&
+                owner.trimLatePlayout?.call(_quietBytes ~/ 48, packetMs + _timing.leadMs + 150) == true) {
+              _playTailUs = _clock.elapsedMicroseconds;
+              _hasVoice = false;
+              _quietBytes = 0;
+              _outputIdle?.cancel();
+              _outputIdle = Timer(_settle, _endOutput);
+              return;
+            }
+            if (_hasVoice &&
+                !_discardOutput &&
+                _outputId != null &&
+                _quietBytes + pcm.length <= (_pacedPrompt ? _beatGrace.inMilliseconds * 48 : 24000)) {
+              _quietBytes += pcm.length;
+              _emit(
+                CoachAudioDelta(_outputId!, pcm),
+              ); // preserve intra-phrase pauses
+            }
+            return;
+          }
+        }
+        _beginOutput(audioBytes: pcm?.length ?? 0, subtitle: pcm == null);
+        if (pcm != null) {
+          _hasVoice = true;
+          _quietBytes = 0;
+        }
+        if (!_discardOutput) {
+          _emit(
+            pcm == null
+                ? CoachTextDelta(_outputId!, chunk)
+                : CoachAudioDelta(_outputId!, pcm),
+          );
+        }
+      case 'session.event':
+        final event = m['event'];
+        if (event is! Map ||
+            !{
+              'response.output_item.added',
+              'response.output_item.done',
+            }.contains(event['type'])) {
+          return;
+        }
+        final item = event['item'];
+        if (item is! Map ||
+            item['type'] != 'function_call' ||
+            (item['status'] != null && item['status'] != 'completed')) {
+          return;
+        }
+        final call = item['call_id'], name = item['name'];
+        if (call is! String ||
+            call.isEmpty ||
+            name is! String ||
+            name.isEmpty) {
+          return;
+        }
+        if (!_callIds.add(call)) return;
+        Object? args = item['arguments'];
+        if (args is String) {
+          try {
+            args = jsonDecode(args);
+          } on FormatException {
+            args = null;
+          }
+        }
+        _beginOutput();
+        _awaitingResult[call] = _outputId!;
+        if (args is! Map) {
+          toolResult(call, {
+            'ok': false,
+            'reason': '参数不完整，操作未执行',
+          }, respond: false);
+          return;
+        }
+        // Only structured foreground functions can mutate training; raw task
+        // summaries and backend response.event are never commands.
+        _emit(
+          FunctionCallRequested(call, name, Map<String, Object?>.from(args)),
+        );
+      case 'session.delegation.created':
+        _delegate(m);
+    }
+  }
+
+  void _delegate(Map<String, Object?> event) {
+    final id = event['delegation_id'];
+    if (id is! String || id.isEmpty) return;
+    final supplements = [
+      if (event['supplements'] case final List entries)
+        for (final entry in entries)
+          if (entry is Map && entry['summary'] is String)
+            entry['summary'] as String,
+    ];
+    if (!_seenTasks.add(id) && supplements.isEmpty) return;
+    final version = _taskVersions[id] = ++_seq;
+    final task = LiveDelegation(
+      id,
+      event['summary'] is String ? event['summary'] as String : '',
+      supplements,
+    );
+    unawaited(() async {
+      String result;
+      try {
+        result =
+            await owner.onLiveTask
+                ?.call(task)
+                .timeout(const Duration(seconds: 6)) ??
+            '此入口不能办理这项委派，请只使用可用的业务工具；不要声称已完成。';
+      } catch (_) {
+        result = '这次未能取得业务结果，请如实说明，不要推测。';
+      }
+      if (closing || _taskVersions[id] != version) return;
+      _taskVersions.remove(id);
+      try {
+        send('session.commentary.append', {
+          'delegation_id': id,
+          'content': result,
+        });
+      } catch (_) {
+        owner._linkClosed();
+      }
+    }());
+  }
+
+  void _armInput() {
+    _inputIdle?.cancel();
+    if (_inputId == null) return;
+    if (gatedInput && !_sawAnswer) {
+      _inputIdle = Timer(const Duration(seconds: 2), () {
+        final id = _inputId;
+        _resetInput();
+        _emit(SpeechStopped('live_unconfirmed', id));
+      });
+      return;
+    }
+    final delay = _settle - _inputClock.elapsed;
+    _inputIdle = Timer(delay.isNegative ? Duration.zero : delay, () {
+      final id = _inputId;
+      final text = _input.trim();
+      _resetInput();
+      _emit(SpeechStopped(null, id));
+      if (text.isNotEmpty) _emit(UserHeard(text, id));
+    });
+  }
+
+  // Only gates model output, never the microphone or the user's intent. The
+  // observed idle stream begins with a short ~-40 dBFS pulse and then ±1..10
+  // PCM units. Once a subtitle/voice has opened a span, preserve soft onsets.
+  static bool _hasSignal(Uint8List pcm, {required bool insideReply}) {
+    final data = ByteData.sublistView(pcm);
+    final threshold = insideReply ? 32 : 512;
+    var above = 0;
+    final needed = (pcm.length ~/ 2).clamp(1, 8);
+    for (var i = 0; i < pcm.length; i += 2) {
+      if (data.getInt16(i, Endian.little).abs() >= threshold &&
+          ++above >= needed) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _beginOutput({int audioBytes = 0, bool subtitle = false}) {
+    _noOutput?.cancel();
+    if (_outputId == null) {
+      if (_inputId != null) {
+        _sawAnswer = true;
+        _armInput();
+      }
+      _outputId = _lastOutputId = _id();
+      _playTailUs = 0;
+      _emit(ResponseCreated(_outputId!));
+    }
+    _outputIdle?.cancel();
+    final now = _clock.elapsedMicroseconds;
+    if (_playTailUs < now || _discardOutput) _playTailUs = now;
+    if (!_discardOutput) _playTailUs += audioBytes * 1000000 ~/ 48000;
+    // An already buffered phrase can contain natural pauses. Do not end the
+    // span halfway through its PCM merely because the network stopped sending.
+    // A spoken turn isn't over just because its subtitle led the first voice
+    // packet by >550ms. Preserve the original owner (including page cues).
+    // This grace does not delay playing PCM, user interruption or tool results.
+    final grace = owner.spokenConversation && subtitle && !_hasVoice && !_discardOutput
+        ? const Duration(milliseconds: 1500)
+        : (_pacedPrompt && !_discardOutput ? _beatGrace : _settle);
+    _outputIdle = Timer(
+      grace + Duration(microseconds: _playTailUs - now),
+      _endOutput,
+    );
+  }
+
+  void _endOutput({bool cancelled = false}) {
+    _outputIdle?.cancel();
+    final id = _outputId;
+    if (id != null) {
+      _emit(
+        ResponseFinished(
+          id,
+          cancelled || _discardOutput ? 'cancelled' : 'completed',
+        ),
+      );
+    }
+    _outputId = null;
+    _pacedPrompt = false;
+    _hasVoice = false;
+    _quietBytes = 0;
+    _discardOutput = false;
+  }
+
+  void leaveCountdown() {
+    if (!_pacedPrompt) return;
+    _pacedPrompt = false;
+    if (_outputId == null || !_hasVoice) return;
+    // Once guiding, release the old cue at the normal deadline measured from
+    // its last audio, not a new grace period. Rep feedback must not queue
+    // behind an extra countdown beat after the athlete has started.
+    final left = _playTailUs + _settle.inMicroseconds - _clock.elapsedMicroseconds;
+    _outputIdle?.cancel();
+    _outputIdle = Timer(Duration(microseconds: left > 0 ? left : 0), _endOutput);
+  }
+
+  void cancelOutput() {
+    if (_outputId != null) _discardOutput = true;
+  }
+
+  void _resetInput() {
+    _inputIdle?.cancel();
+    _inputId = null;
+    _input = '';
+    _sawAnswer = false;
+  }
+
+  void setGated(bool value) {
+    if (gatedInput != value) _resetInput();
+    gatedInput = value;
+  }
+
+  void stop() {
+    closing = true;
+    _resetInput();
+    _outputIdle?.cancel();
+    _noOutput?.cancel();
+    _taskVersions.clear();
+    _awaitingResult.clear();
+    context.clear();
+  }
+
+  Future<void> close() async {
+    if (closing) return;
+    stop();
+    if (ready) {
+      send('session.close');
+      await _closedAck.future.timeout(
+        const Duration(milliseconds: 500),
+        onTimeout: () {},
+      );
+    }
+  }
+}

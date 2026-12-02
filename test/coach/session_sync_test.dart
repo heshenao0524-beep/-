@@ -401,7 +401,8 @@ void main() {
       expect(sync.snapshot.status, 'resting');
       expect(sync.snapshot.currentSet, 1);
 
-      flow.next(); // 第 2 组倒计时：次数归零。
+      flow.next(); // 第 2 组确认后倒计时：次数归零。
+      flow.confirmReady();
       flow.countdownFinished();
       flow.finishSet(const SetResult(setIndex: 2, reps: 12, targetReps: 12));
       flow.next(); // 换动作 → 演示页。

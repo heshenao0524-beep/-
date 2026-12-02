@@ -131,9 +131,12 @@ Future<void> promptSessionRecovery(BuildContext context) async {
       ? 0
       : snapshot.currentActionIndex;
   final resumed = entries.sublist(index);
+  final videoArchiveId = fromLocal ? await SessionSnapshotStore.instance.videoArchiveFor(userId, snapshot.sessionId) : null;
+  if (!context.mounted) return;
   await Navigator.of(context).push(
     MaterialPageRoute<void>(
       builder: (_) => SessionPage(
+        videoArchiveId: videoArchiveId,
         exercises: [for (final e in resumed) e.planned],
         exerciseModels: [for (final e in resumed) e.exercise],
         nickname: session.name,

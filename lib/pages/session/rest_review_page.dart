@@ -346,7 +346,7 @@ class _RestReviewPageState extends State<RestReviewPage> {
       title = '这一组中途暂停过一次';
       detail = '';
     } else {
-      title = '这一组我没看到动作错误';
+      title = result.hasFullAssessment ? '这一组我没看到动作错误' : '这一组的动作数据不足，暂不评价稳定度';
       detail = '';
     }
     return Container(

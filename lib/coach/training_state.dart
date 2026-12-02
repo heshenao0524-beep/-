@@ -62,11 +62,13 @@ const Map<TrainingState, Set<TrainingState>> allowedTransitions = {
   },
   // 识别到确认意图 → 3-2-1 倒计时。
   TrainingState.prepareReadyCheck: {
+    TrainingState.prepareDemo, // 用户跳过不支持带教的动作
     TrainingState.prepareCountdown,
     TrainingState.completed,
   },
   // 倒计时结束 → 实时指导。
   TrainingState.prepareCountdown: {
+    TrainingState.prepareReadyCheck,
     TrainingState.guiding,
     TrainingState.completed,
   },
@@ -78,14 +80,14 @@ const Map<TrainingState, Set<TrainingState>> allowedTransitions = {
   },
   // 下一组走倒计时；换动作回演示；结束。
   TrainingState.resting: {
-    TrainingState.prepareCountdown,
+    TrainingState.prepareReadyCheck,
     TrainingState.prepareDemo,
     TrainingState.completed,
   },
   // 再试→回指导或倒计时；跳过→下一动作演示或结束；结束。
   TrainingState.forcedPause: {
     TrainingState.guiding,
-    TrainingState.prepareCountdown,
+    TrainingState.prepareReadyCheck,
     TrainingState.prepareDemo,
     TrainingState.completed,
   },

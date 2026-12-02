@@ -19,10 +19,10 @@ import 'chat_inbox.dart';
 import 'plan_editor.dart';
 import 'reminder_brief.dart';
 
-/// 提醒来电接通后触发 Lina 开口的那条观察。
+/// 提醒来电接通后触发 Lumi 开口的那条观察。
 ///
 /// 事实要直接写在这里，不能只放在系统提示词里：真机实测只写“按第 1、2 步说”时，
-/// 她只说了“幕清，是我，Lina。”就停了，部位、时长、几点开始都没说。
+/// 她只说了“幕清，是我，Lumi。”就停了，部位、时长、几点开始都没说。
 String reminderOpening(ReminderBrief? brief) {
   final facts = brief == null ? '' : '\n${brief.facts()}';
   return '[观察] 电话接通了，这是训练前的提醒来电，他刚接起来还没开口$facts\n'
@@ -149,7 +149,7 @@ class CallSession {
     controller.markConnected();
     await session._startMic();
 
-    // 让 Lina 先开口：提醒来电先提醒，主动打的简短问好。
+    // 让 Lumi 先开口：提醒来电先提醒，主动打的简短问好。
     bridge.sendObservation(
       mode == CallMode.reminder
           ? reminderOpening(reminderBrief)
@@ -179,7 +179,7 @@ class CallSession {
   bool _muted = false;
   bool get muted => _muted;
 
-  /// 通话中静音自己（不让 Lina 听到）。
+  /// 通话中静音自己（不让 Lumi 听到）。
   void setMuted(bool value) => _muted = value;
 
   /// 外放/听筒切换。系统回声消除的全双工下两种路由都随时可以打断她，

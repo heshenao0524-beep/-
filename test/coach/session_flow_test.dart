@@ -75,7 +75,8 @@ void main() {
     expect(flow.isLastSetOfExercise, isFalse);
 
     flow.next();
-    expect(flow.state, TrainingState.prepareCountdown, reason: '下一组走倒计时');
+    expect(flow.state, TrainingState.prepareReadyCheck, reason: '下一组也先确认');
+    flow.confirmReady();
     expect(flow.setIndex, 2);
     flow.countdownFinished();
     expect(flow.state, TrainingState.guiding);
@@ -94,6 +95,7 @@ void main() {
     toGuiding(flow);
     flow.finishSet(result(1));
     flow.next();
+    flow.confirmReady();
     flow.countdownFinished();
     flow.finishSet(result(2));
     flow.next();
@@ -135,7 +137,8 @@ void main() {
       toGuiding(flow);
       flow.forcePause(atRep: 9);
       flow.restartSet();
-      expect(flow.state, TrainingState.prepareCountdown);
+      expect(flow.state, TrainingState.prepareReadyCheck);
+      flow.confirmReady();
       expect(flow.resumeFromRep, 0);
       expect(flow.results, isEmpty, reason: '重新训练不记入结果');
       flow.countdownFinished();
@@ -262,6 +265,7 @@ void main() {
     test('the rest clock restarts for every set', () {
       now = const Duration(seconds: 40);
       flow.next();
+      flow.confirmReady();
       flow.countdownFinished();
       flow.finishSet(result(2));
       expect(flow.restRemaining, const Duration(seconds: 45));

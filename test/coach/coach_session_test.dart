@@ -33,9 +33,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) => observations.add(Obs(text, respond, priority));
   @override
   void cancelCurrentResponse() => cancels++;
@@ -373,17 +375,13 @@ void main() {
       await rebuild(initial: TrainingState.prepareDemo);
       session.introduceDemo(
         exerciseName: '蝴蝶机夹胸',
-        exerciseIndex: 0,
-        exerciseCount: 3,
-        totalSets: 3,
-        targetReps: 12,
-        firstExerciseOfDay: true,
+        switchingExercise: false,
       );
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
       expect(obs.priority, ObservationPriority.high);
       expect(obs.text, contains('蝴蝶机夹胸'));
-      expect(obs.text, contains('需要回应'));
+      expect(obs.text, contains('主动开始带教'));
     });
 
     test('guideCamera makes the coach speak on the camera page', () async {
@@ -399,11 +397,7 @@ void main() {
       await rebuild(initial: TrainingState.prepareReadyCheck);
       session.introduceDemo(
         exerciseName: 'x',
-        exerciseIndex: 0,
-        exerciseCount: 1,
-        totalSets: 3,
-        targetReps: 12,
-        firstExerciseOfDay: true,
+        switchingExercise: false,
       );
       session.guideCamera(exerciseName: 'x');
       expect(bridge.observations, isEmpty);
@@ -482,6 +476,8 @@ void main() {
       session.beginCountdown();
       final obs = bridge.observations.single;
       expect(obs.respond, isTrue);
+      expect(obs.text, contains('简短回应他的确认'));
+      expect(obs.text, contains('同一句话'));
       expect(obs.text, contains('3、2、1，开始'));
       await rebuild();
       final n = bridge.observations.length;
@@ -598,34 +594,39 @@ void main() {
   });
 
   group('listen mode follows the state', () {
-    test('only done is muted, demo, camera guide, countdown, rest and pause intent-only', () async {
-      bridge.modes.clear(); // 先清掉旧会话的记录，只数新会话按状态设的收音
-      await rebuild(initial: TrainingState.prepareDemo);
-      machine
-        ..go(TrainingState.prepareCameraGuide)
-        ..go(TrainingState.prepareReadyCheck)
-        ..go(TrainingState.prepareCountdown)
-        ..go(TrainingState.guiding)
-        ..go(TrainingState.resting)
-        ..go(TrainingState.prepareCountdown) // 休息里不能直接进暂停，先回倒计时
-        ..go(TrainingState.guiding)
-        ..go(TrainingState.forcedPause)
-        ..go(TrainingState.guiding)
-        ..go(TrainingState.completed);
-      expect(bridge.modes, [
-        ListenMode.intentOnly, // 建会话时：prepareDemo
-        ListenMode.intentOnly, // prepareCameraGuide
-        ListenMode.full, // prepareReadyCheck
-        ListenMode.intentOnly, // prepareCountdown
-        ListenMode.full, // guiding
-        ListenMode.intentOnly, // resting
-        ListenMode.intentOnly, // prepareCountdown
-        ListenMode.full, // guiding
-        ListenMode.intentOnly, // forcedPause
-        ListenMode.full, // guiding
-        ListenMode.muted, // completed
-      ]);
-    });
+    test(
+      'only done is muted, demo, camera guide, countdown, rest and pause intent-only',
+      () async {
+        bridge.modes.clear(); // 先清掉旧会话的记录，只数新会话按状态设的收音
+        await rebuild(initial: TrainingState.prepareDemo);
+        machine
+          ..go(TrainingState.prepareCameraGuide)
+          ..go(TrainingState.prepareReadyCheck)
+          ..go(TrainingState.prepareCountdown)
+          ..go(TrainingState.guiding)
+          ..go(TrainingState.resting)
+          ..go(TrainingState.prepareReadyCheck)
+          ..go(TrainingState.prepareCountdown) // 休息里不能直接进暂停，先回倒计时
+          ..go(TrainingState.guiding)
+          ..go(TrainingState.forcedPause)
+          ..go(TrainingState.guiding)
+          ..go(TrainingState.completed);
+        expect(bridge.modes, [
+          ListenMode.intentOnly, // 建会话时：prepareDemo
+          ListenMode.intentOnly, // prepareCameraGuide
+          ListenMode.full, // prepareReadyCheck
+          ListenMode.countdown, // prepareCountdown
+          ListenMode.full, // guiding
+          ListenMode.intentOnly, // resting
+          ListenMode.full, // prepareReadyCheck
+          ListenMode.countdown, // prepareCountdown
+          ListenMode.full, // guiding
+          ListenMode.intentOnly, // forcedPause
+          ListenMode.full, // guiding
+          ListenMode.muted, // completed
+        ]);
+      },
+    );
   });
 
   group('tools', () {

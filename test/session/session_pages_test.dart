@@ -165,6 +165,7 @@ void main() {
     }) => SetResult(
       setIndex: 1,
       reps: reps,
+      evaluatedReps: reps,
       targetReps: 12,
       errors: errors,
       stoppedEarly: stoppedEarly,
@@ -520,7 +521,7 @@ void main() {
       expect(find.text('06'), findsOneWidget);
       expect(find.text('/ 12'), findsOneWidget);
       expect(find.text('第 1 / 3 组'), findsOneWidget);
-      expect(find.text('Lina 在线'), findsOneWidget);
+      expect(find.text('Lumi 在线'), findsOneWidget);
     });
 
     testWidgets('the training screen shows no coach captions', (t) async {
@@ -545,7 +546,7 @@ void main() {
       await t.pumpWidget(
         wrap(Scaffold(body: overlay(link: CoachLink.unavailable))),
       );
-      expect(find.text('Lina 不在线'), findsOneWidget);
+      expect(find.text('Lumi 不在线'), findsOneWidget);
     });
 
     testWidgets('consecutive errors are shown as a fact, not a countdown', (
@@ -586,8 +587,8 @@ void main() {
     testWidgets('the chip says online only while the coach is there', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay())));
-      expect(find.text('Lina 在线'), findsOneWidget);
-      expect(find.text('Lina · 正在指导'), findsNothing);
+      expect(find.text('Lumi 在线'), findsOneWidget);
+      expect(find.text('Lumi · 正在指导'), findsNothing);
       expect(find.byKey(const ValueKey('live-coach-subtitle')), findsNothing);
       for (final link in [
         CoachLink.connecting,
@@ -595,14 +596,14 @@ void main() {
         CoachLink.unavailable,
       ]) {
         await t.pumpWidget(wrap(Scaffold(body: overlay(link: link))));
-        expect(find.text('Lina 在线'), findsNothing, reason: '$link');
+        expect(find.text('Lumi 在线'), findsNothing, reason: '$link');
       }
     });
 
     testWidgets('muted coach says so', (t) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay(muted: true))));
-      expect(find.text('Lina 已静音'), findsOneWidget);
+      expect(find.text('Lumi 已静音'), findsOneWidget);
     });
 
     testWidgets('pause and end are locked, not hidden, before the set starts', (
@@ -659,6 +660,7 @@ void main() {
       const r = SetResult(
         setIndex: 1,
         reps: 12,
+        evaluatedReps: 12,
         targetReps: 12,
         errors: {
           '右膝内扣': [9, 10, 11],
@@ -674,6 +676,7 @@ void main() {
       const r = SetResult(
         setIndex: 1,
         reps: 10,
+        evaluatedReps: 10,
         targetReps: 10,
         errors: {
           'a': [1, 2],
@@ -695,6 +698,7 @@ void main() {
       const r = SetResult(
         setIndex: 1,
         reps: 12,
+        evaluatedReps: 12,
         targetReps: 12,
         errors: {
           'a': [1],

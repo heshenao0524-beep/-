@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../coach/coach_link.dart';
 import 'session_theme.dart';
+import '../../coach/coach_identity.dart';
 
 /// 教练气泡里显示的内容。来自教练转写和真实状态，不是写死的文案。
 class CoachBubble {
@@ -238,11 +239,12 @@ class LiveOverlay extends StatelessWidget {
 
   Widget _linkChip() {
     final label = switch (link) {
-      CoachLink.ready => muted ? 'Lina 已静音' : 'Lina 在线',
-      CoachLink.connecting => 'Lina 连接中…',
+      CoachLink.microphoneUnavailable => '麦克风不可用',
+      CoachLink.ready => muted ? '$coachDisplayName 已静音' : '$coachDisplayName 在线',
+      CoachLink.connecting => '$coachDisplayName 连接中…',
       CoachLink.reconnecting => '网络较差，重连中',
       CoachLink.unavailable =>
-        exerciseUnsupported ? kExerciseUnsupportedLabel : 'Lina 不在线',
+        exerciseUnsupported ? kExerciseUnsupportedLabel : '$coachDisplayName 不在线',
       CoachLink.idle => '',
     };
     if (label.isEmpty) return const SizedBox.shrink();
@@ -261,7 +263,9 @@ class LiveOverlay extends StatelessWidget {
           key: const ValueKey('live-link'),
           style: TextStyle(color: color, fontSize: 12),
         ),
-        if (link == CoachLink.unavailable && onReconnect != null) ...[
+        if ((link == CoachLink.unavailable ||
+                link == CoachLink.microphoneUnavailable) &&
+            onReconnect != null) ...[
           const SizedBox(width: 10),
           GestureDetector(
             key: const ValueKey('live-reconnect'),
@@ -273,8 +277,8 @@ class LiveOverlay extends StatelessWidget {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: SessionColors.lime),
               ),
-              child: const Text(
-                '重新连接',
+              child: Text(
+                link == CoachLink.microphoneUnavailable ? '恢复收音' : '重新连接',
                 style: TextStyle(color: SessionColors.lime, fontSize: 12),
               ),
             ),
@@ -336,7 +340,7 @@ class LiveOverlay extends StatelessWidget {
       children: [
         _round(
           muted ? Icons.volume_off : Icons.volume_up,
-          muted ? '取消静音' : '静音 Lina',
+          muted ? '取消静音' : '静音 $coachDisplayName',
           onToggleMute,
           key: const ValueKey('live-mute'),
         ),

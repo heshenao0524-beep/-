@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter_lina/voice/realtime/pcm_player_sink.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class FakeEngine implements PcmEngine {
@@ -41,6 +42,20 @@ Uint8List bytes(int n) => Uint8List(n);
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 10));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test('native feed sends only the requested PCM slice, in little-endian order', () async {
+    const channel = MethodChannel('flutter_pcm_sound/methods');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    Object? fed;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'feed') fed = call.arguments['buffer'];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final buffer = Uint8List.fromList([77, 0x34, 0x12, 0x76, 0xff, 88]);
+    await FlutterPcmEngine().feed(Uint8List.sublistView(buffer, 1, 5));
+    expect(fed, [0x34, 0x12, 0x76, 0xff]);
+  });
   test('first write sets up 24k mono, then feeds in order', () async {
     final engine = FakeEngine();
     final sink = PcmPlayerSink(engine: engine);
@@ -86,17 +101,14 @@ void main() {
     expect(engine.log, ['setup:24000:1', 'feed:4', 'clear', 'feed:6']);
   });
 
-  test('flush fades the last sample to silence over 20 ms', () async {
+  test('hard clear never replays the last submitted (not necessarily heard) sample', () async {
     final engine = FakeEngine();
     final sink = PcmPlayerSink(engine: engine);
     final loud = ByteData(4)..setInt16(2, -8000, Endian.little);
     sink.write(loud.buffer.asUint8List());
     await settle();
     await sink.flush();
-    final fade = engine.log.indexOf('feed:960'); // 20ms × 24kHz × 2 字节
-    expect(fade, greaterThan(engine.log.indexOf('clear')));
-    expect(engine.fadeBytes.last[0], -8000);
-    expect(engine.fadeBytes.last[479], 0);
+    expect(engine.log, ['setup:24000:1', 'feed:4', 'clear']);
   });
 
   test('engine failure does not throw and next write retries setup', () async {

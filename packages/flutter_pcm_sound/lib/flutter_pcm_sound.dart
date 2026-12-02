@@ -55,7 +55,7 @@ class FlutterPcmSound {
   /// queue 16-bit samples (little endian)
   static Future<void> feed(PcmArrayInt16 buffer) async {
     if (_needsStart && buffer.count != 0) _needsStart = false;
-    return await _invokeMethod('feed', {'buffer': buffer.bytes.buffer.asUint8List()});
+    return await _invokeMethod('feed', {'buffer': Uint8List.sublistView(buffer.bytes)});
   }
 
   /// set the threshold at which we call the

@@ -4,17 +4,20 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 
 import '../api/v1/video_v1_api.dart';
+import '../app/app_session.dart';
 import '../memory/memory_provider.dart';
 
 /// 一段已收尾的训练录像（本地登记）。
 ///
 /// 文件组织：`<应用私有目录>/training_videos/<sessionId>/<exerciseCode>/`
 /// 下的 `set<组号>_a<第几次尝试>_s<片段号>.mp4` + 同名 `.json`（关键点轨迹）。
-/// 上传成功后 mp4 清理，轨迹 JSON 与登记保留，供复盘页按错误高亮关节。
+/// 视频、轨迹与计划归属一并保留在本机，上传不是回放的前置条件。
 class TrainingClip {
   const TrainingClip({
     required this.id,
     required this.sessionId,
+    this.planTitle,
+    this.ownerId,
     required this.exerciseCode,
     required this.exerciseName,
     required this.setIndex,
@@ -29,6 +32,8 @@ class TrainingClip {
 
   final String id;
   final String sessionId;
+  final String? planTitle;
+  final String? ownerId; // null 表示旧版未记录归属，不能自动上传给当前账户。
   final String exerciseCode;
   final String exerciseName;
   final int setIndex;
@@ -45,25 +50,32 @@ class TrainingClip {
   final String? remoteId;
   final String? remoteUrl;
 
-  TrainingClip copyWith({bool? uploaded, String? remoteId, String? remoteUrl}) =>
-      TrainingClip(
-        id: id,
-        sessionId: sessionId,
-        exerciseCode: exerciseCode,
-        exerciseName: exerciseName,
-        setIndex: setIndex,
-        videoPath: videoPath,
-        trackPath: trackPath,
-        createdAt: createdAt,
-        errors: errors,
-        uploaded: uploaded ?? this.uploaded,
-        remoteId: remoteId ?? this.remoteId,
-        remoteUrl: remoteUrl ?? this.remoteUrl,
-      );
+  TrainingClip copyWith({
+    bool? uploaded,
+    String? remoteId,
+    String? remoteUrl,
+  }) => TrainingClip(
+    id: id,
+    sessionId: sessionId,
+    planTitle: planTitle,
+    ownerId: ownerId,
+    exerciseCode: exerciseCode,
+    exerciseName: exerciseName,
+    setIndex: setIndex,
+    videoPath: videoPath,
+    trackPath: trackPath,
+    createdAt: createdAt,
+    errors: errors,
+    uploaded: uploaded ?? this.uploaded,
+    remoteId: remoteId ?? this.remoteId,
+    remoteUrl: remoteUrl ?? this.remoteUrl,
+  );
 
   Map<String, dynamic> toJson() => {
     'id': id,
     'session_id': sessionId,
+    if (planTitle != null) 'plan_title': planTitle,
+    if (ownerId != null) 'owner_id': ownerId,
     'exercise_code': exerciseCode,
     'exercise_name': exerciseName,
     'set_index': setIndex,
@@ -76,10 +88,25 @@ class TrainingClip {
     if (remoteUrl != null) 'remote_url': remoteUrl,
   };
 
-  static TrainingClip? fromJson(Object? json) {
+  static TrainingClip? fromJson(Object? json, {String? basePath}) {
     if (json is! Map) return null;
-    final id = json['id'], video = json['video_path'], track = json['track_path'];
+    final id = json['id'],
+        video = json['video_path'],
+        track = json['track_path'];
     if (id is! String || video is! String || track is! String) return null;
+    // iOS 升级/恢复后应用沙盒的绝对前缀可能变化；旧版保存的是完整路径。
+    String inCurrentContainer(String path) {
+      if (basePath == null) return path;
+      const marker = '/training_videos/';
+      final i = path.lastIndexOf(marker);
+      if (i < 0) return path;
+      final relative = path.substring(i + marker.length);
+      if (relative.split('/').any((p) => p.isEmpty || p == '.' || p == '..')) {
+        throw const FormatException('无效录像路径');
+      }
+      return '$basePath/$relative';
+    }
+
     final errors = <String, List<int>>{};
     final rawErrors = json['errors'];
     if (rawErrors is Map) {
@@ -96,11 +123,13 @@ class TrainingClip {
     return TrainingClip(
       id: id,
       sessionId: '${json['session_id'] ?? ''}',
+      planTitle: json['plan_title'] as String?,
+      ownerId: json['owner_id'] as String?,
       exerciseCode: '${json['exercise_code'] ?? ''}',
       exerciseName: '${json['exercise_name'] ?? ''}',
       setIndex: (json['set_index'] as num?)?.toInt() ?? 0,
-      videoPath: video,
-      trackPath: track,
+      videoPath: inCurrentContainer(video),
+      trackPath: inCurrentContainer(track),
       createdAt:
           DateTime.tryParse('${json['created_at']}') ??
           DateTime.fromMillisecondsSinceEpoch(0),
@@ -109,6 +138,49 @@ class TrainingClip {
       remoteId: json['remote_id'] as String?,
       remoteUrl: json['remote_url'] as String?,
     );
+  }
+}
+
+/// 一次执行是一份录像。旧版没有计划名时，用此次实际录到的动作命名。
+class TrainingVideoPlan {
+  TrainingVideoPlan._(this.clips);
+  final List<TrainingClip> clips;
+
+  /// 旧版本机录像没有账号归属；可直接回放，但不参与账号的云端操作。
+  bool get isDeviceArchive => clips.first.ownerId == null;
+  String get title =>
+      clips
+          .map((c) => c.planTitle?.trim())
+          .nonNulls
+          .where((s) => s.isNotEmpty)
+          .firstOrNull ??
+      (actions.isEmpty ? '训练计划' : actions.join('、'));
+  List<String> get actions => clips
+      .map((c) => c.exerciseName.isNotEmpty ? c.exerciseName : c.exerciseCode)
+      .where((s) => s.isNotEmpty)
+      .toSet()
+      .toList();
+  DateTime get date => clips.first.createdAt.toLocal();
+  static List<TrainingVideoPlan> group(Iterable<TrainingClip> clips) {
+    final groups = <(String?, bool, String), List<TrainingClip>>{};
+    for (final c in clips) {
+      (groups[(
+                c.ownerId,
+                c.sessionId.isEmpty,
+                c.sessionId.isEmpty ? c.id : c.sessionId,
+              )] ??=
+              [])
+          .add(c);
+    }
+    return [
+      for (final list in groups.values)
+        TrainingVideoPlan._(
+          list..sort((a, b) {
+            final order = a.createdAt.compareTo(b.createdAt);
+            return order == 0 ? a.id.compareTo(b.id) : order;
+          }),
+        ),
+    ]..sort((a, b) => b.date.compareTo(a.date));
   }
 }
 
@@ -139,7 +211,8 @@ class TrainingVideoStore {
     final base = await _base();
     final dir = Directory('${base.path}/$sessionId/$exerciseCode');
     await dir.create(recursive: true);
-    final name = 'set${setIndex}_a${attempt}_s$segment';
+    final name =
+        'set${setIndex}_a${attempt}_s${segment}_${DateTime.now().microsecondsSinceEpoch}';
     return (
       videoPath: '${dir.path}/$name.mp4',
       trackPath: '${dir.path}/$name.json',
@@ -148,56 +221,70 @@ class TrainingVideoStore {
 
   Future<File> _manifest() async => File('${(await _base()).path}/clips.json');
 
-  /// 读登记清单。文件缺失或损坏时返回空列表，不抛异常。
   Future<List<TrainingClip>> loadClips() async {
-    try {
-      final file = await _manifest();
-      if (!await file.exists()) return [];
-      final json = jsonDecode(await file.readAsString());
-      if (json is! List) return [];
-      return [
-        for (final item in json) ?TrainingClip.fromJson(item),
-      ];
-    } catch (_) {
-      return [];
-    }
-  }
-
-  Future<void> _saveClips(List<TrainingClip> clips) async {
     final file = await _manifest();
-    await file.writeAsString(
-      jsonEncode([for (final c in clips) c.toJson()]),
-      flush: true,
-    );
+    if (!await file.exists()) return [];
+    final rows = jsonDecode(await file.readAsString()) as List;
+    return [
+      for (final row in rows)
+        TrainingClip.fromJson(row, basePath: file.parent.path) ??
+            (throw const FormatException('录像清单不完整')),
+    ];
   }
 
-  Future<void> addClip(TrainingClip clip) async {
-    final clips = await loadClips();
-    clips.add(clip);
-    await _saveClips(clips);
+  // 录像器、视频库和上传器可能是不同实例。同一 isolate 内串行读改写；
+  // 损坏的旧清单抛错而不是覆写成空，读者只会看到完整的旧版或新版。
+  static Future<void> _writeTail = Future.value();
+  Future<void> _edit(void Function(List<TrainingClip>) change) {
+    final work = _writeTail.then((_) async {
+      final file = await _manifest();
+      final clips = await loadClips();
+      change(clips);
+      final temp = File('${file.path}.tmp');
+      await temp.writeAsString(
+        jsonEncode([for (final c in clips) c.toJson()]),
+        flush: true,
+      );
+      await temp.rename(file.path);
+    });
+    _writeTail = work.catchError((Object _) {});
+    return work;
   }
 
-  Future<void> updateClip(TrainingClip clip) async {
-    final clips = await loadClips();
-    final index = clips.indexWhere((c) => c.id == clip.id);
-    if (index < 0) return;
-    clips[index] = clip;
-    await _saveClips(clips);
+  Future<void> addClip(TrainingClip clip) => _edit((clips) => clips.add(clip));
+  Future<void> updateClip(TrainingClip clip) => _edit((clips) {
+    final i = clips.indexWhere((c) => c.id == clip.id);
+    if (i >= 0) clips[i] = clip;
+  });
+
+  // 同一文件的上传和用户删除互斥。进入临界区后重新读取登记。
+  static final _operations = <String, Future<void>>{};
+  Future<void> withClip(String path, Future<void> Function() operation) {
+    final work = (_operations[path] ?? Future.value()).then((_) => operation());
+    final tail = work.catchError((Object _) {});
+    _operations[path] = tail;
+    return work.whenComplete(() {
+      if (identical(_operations[path], tail)) _operations.remove(path);
+    });
   }
 
-  /// 删除登记并清理本地文件（视频 + 轨迹）。文件删除失败不影响登记移除。
   Future<void> removeClip(String id) async {
-    final clips = await loadClips();
-    final clip = clips.where((c) => c.id == id).firstOrNull;
-    clips.removeWhere((c) => c.id == id);
-    await _saveClips(clips);
+    final clip = (await loadClips()).where((c) => c.id == id).firstOrNull;
     if (clip == null) return;
     for (final path in [clip.videoPath, clip.trackPath]) {
-      try {
-        final file = File(path);
-        if (await file.exists()) await file.delete();
-      } catch (_) {}
+      final file = File(path);
+      if (await file.exists()) await file.delete();
     }
+    await _edit((clips) => clips.removeWhere((c) => c.id == id));
+  }
+
+  Future<TrainingVideoPlan?> planForExecution(String id) async {
+    final owner = AppSession.current?.id ?? '';
+    final clips = await loadClips();
+    if (owner != (AppSession.current?.id ?? '')) return null;
+    return TrainingVideoPlan.group(
+      clips.where((c) => c.sessionId == id && c.ownerId == owner),
+    ).firstOrNull;
   }
 
   /// 按服务端视频 id 找本地登记（复盘页据此取轨迹与错误记录）。
@@ -211,7 +298,7 @@ class TrainingVideoStore {
 ///
 /// 隐私红线：上传前重新向服务端确认 video_consent；确认失败（网络异常等）
 /// 一律按未同意处理，本地保留待下次。失败不阻塞报告流程。
-/// 保留策略：上传成功即删除本地 mp4，轨迹 JSON 与登记保留供复盘高亮。
+/// 保留策略：上传只是备份，不删除本机的计划回放。
 class TrainingVideoUploader {
   TrainingVideoUploader({
     required this.store,
@@ -227,7 +314,8 @@ class TrainingVideoUploader {
   /// 用本机优先的设置确认授权；后端接口没上线时也能读到用户在本机同意的结果。
   static Future<bool> _defaultConfirmConsent() async {
     try {
-      return (await MemoryProvider.loadSettings()).videoConsent;
+      return (AppSession.current?.id.isNotEmpty ?? false) &&
+          (await MemoryProvider.loadSettings()).videoConsent;
     } catch (_) {
       return false;
     }
@@ -244,40 +332,46 @@ class TrainingVideoUploader {
     _running = true;
     try {
       final pending = (await store.loadClips())
-          .where((c) => !c.uploaded)
+          .where(
+            (c) => !c.uploaded && c.ownerId == (AppSession.current?.id ?? ''),
+          )
           .toList();
       if (pending.isEmpty) return;
-      // 再次确认 consent：未同意或确认失败都不发上传请求。
-      if (!await _confirmConsent()) return;
-      for (final clip in pending) {
+      for (final item in pending) {
         try {
-          if (!await File(clip.videoPath).exists()) {
-            // 视频文件已丢失：清掉登记，避免永远卡在待上传。
-            await store.removeClip(clip.id);
-            continue;
-          }
-          final data = await _upload(clip.videoPath);
-          await store.updateClip(
-            clip.copyWith(
-              uploaded: true,
-              remoteId: _pickString(data, const ['id', 'videoId', 'video_id']),
-              remoteUrl: _pickString(data, const [
-                'url',
-                'videoUrl',
-                'video_url',
-                'playUrl',
-                'play_url',
-                'fileUrl',
-                'file_url',
-              ]),
-            ),
-          );
-          // 上传成功：本地 mp4 可清理；轨迹 JSON 保留（复盘高亮要用）。
-          try {
-            await File(clip.videoPath).delete();
-          } catch (_) {}
+          await store.withClip(item.videoPath, () async {
+            final clip = (await store.loadClips())
+                .where((c) => c.id == item.id)
+                .firstOrNull;
+            if (clip == null ||
+                clip.uploaded ||
+                clip.ownerId == null ||
+                clip.ownerId != (AppSession.current?.id ?? '') ||
+                !await File(clip.videoPath).exists()) {
+              return;
+            }
+            if (!await _confirmConsent() ||
+                clip.ownerId != (AppSession.current?.id ?? '')) {
+              return;
+            }
+            final data = await _upload(clip.videoPath);
+            final id = _pickString(data, const ['id', 'videoId', 'video_id']);
+            final url = _pickString(data, const [
+              'url',
+              'videoUrl',
+              'video_url',
+              'playUrl',
+              'play_url',
+              'fileUrl',
+              'file_url',
+            ]);
+            if (id == null && url == null) return;
+            await store.updateClip(
+              clip.copyWith(uploaded: true, remoteId: id, remoteUrl: url),
+            );
+          });
         } catch (_) {
-          // 单个片段失败：保留待下次训练结束再试，不影响其余片段。
+          /* 下次重试，本地视频不动。 */
         }
       }
     } catch (_) {

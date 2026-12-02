@@ -57,9 +57,15 @@ class ConnectionSupervisor {
   void markUnavailable() => _set(CoachLink.unavailable);
 
   void _onEvent(BridgeEvent e) {
-    if (e is Disconnected && !_disposed && !_retrying) {
+    if (_disposed || _retrying) return;
+    if (e is ReconnectStarted && _link == CoachLink.ready) {
+      _set(CoachLink.reconnecting);
+    } else if (e is Reconnected && _link == CoachLink.reconnecting) {
+      _set(CoachLink.ready);
+      onRecovered?.call();
+    } else if (e is Disconnected) {
       // 已经不可用或还没连上时，不重复提示。
-      if (_link != CoachLink.ready) return;
+      if (_link != CoachLink.ready && _link != CoachLink.reconnecting) return;
       unawaited(_recover());
     }
   }

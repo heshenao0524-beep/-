@@ -27,6 +27,7 @@ class SetResult {
     required this.targetReps,
     this.weightKg,
     this.errors = const {},
+    this.evaluatedReps = 0,
     this.stoppedEarly = false,
     this.forcedPause = false,
   });
@@ -38,6 +39,8 @@ class SetResult {
 
   /// 错误名称 -> 出现的第几次。
   final Map<String, List<int>> errors;
+  final int evaluatedReps;
+  bool get hasFullAssessment => reps > 0 && evaluatedReps == reps;
 
   /// 用户做不动、提前结束。
   final bool stoppedEarly;

@@ -1,10 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../../coach/coach_identity.dart';
 
 /// 来电界面：全屏，像手机来电一样。接听和挂断都回调，调用方据此进入通话页或记未接。
 ///
-/// 动画：进场从下往上浮起；Lina 头像外一圈圈波纹向外扩散；接听按钮轻轻呼吸，
+/// 动画：进场从下往上浮起；Lumi 头像外一圈圈波纹向外扩散；接听按钮轻轻呼吸，
 /// 图标左右摇晃像电话在响。都是循环动画，弹窗关掉就停。
 class IncomingCallDialog extends StatefulWidget {
   const IncomingCallDialog({
@@ -80,7 +81,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       _ripplingAvatar(),
       const SizedBox(height: 28),
       const Text(
-        'Lina',
+        coachDisplayName,
         style: TextStyle(
           color: Colors.white,
           fontSize: 32,

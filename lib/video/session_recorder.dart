@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
+import '../app/app_session.dart';
 import '../fitness/pose_frame.dart';
 import '../memory/memory_provider.dart';
 import '../utils/lina_log.dart';
@@ -14,6 +15,7 @@ import 'training_video_store.dart';
 class _RecordTarget {
   const _RecordTarget({
     required this.sessionId,
+    required this.planTitle,
     required this.exerciseCode,
     required this.exerciseName,
     required this.setIndex,
@@ -22,6 +24,7 @@ class _RecordTarget {
   });
 
   final String sessionId;
+  final String? planTitle;
   final String exerciseCode;
   final String exerciseName;
   final int setIndex;
@@ -38,10 +41,8 @@ class _RecordTarget {
 /// [attachCamera] 进来，并逐帧喂 [onPoseFrame]。录像在首个姿态帧到达
 /// （相机通道已挂载）时真正开始，时间戳用相机采集时钟对齐视频。
 class SessionRecorder {
-  SessionRecorder({
-    required this.store,
-    bool Function()? videoConsent,
-  }) : _consent = videoConsent ?? (() => MemoryProvider.settings.videoConsent);
+  SessionRecorder({required this.store, bool Function()? videoConsent})
+    : _consent = videoConsent ?? (() => MemoryProvider.settings.videoConsent);
 
   final TrainingVideoStore store;
   final bool Function() _consent;
@@ -52,7 +53,10 @@ class SessionRecorder {
   bool _disposed = false;
 
   bool _recording = false;
-  bool _starting = false;
+  final _ownerId = AppSession.current?.id ?? '';
+  Future<void>? _starting;
+  Future<void>? _finishing;
+  bool get _allowed => _consent() && _ownerId == (AppSession.current?.id ?? '');
   int _segment = 0;
   String? _videoPath;
   String? _trackPath;
@@ -65,31 +69,33 @@ class SessionRecorder {
   /// 是否正在录制（测试与状态提示用）。
   bool get isRecording => _recording;
 
-  /// 进入 guiding：登记本组录像目标。consent 未开启时直接忽略。
+  /// 进入 guiding：先记目标；授权读取可能在途，首帧与启动前再次检查才允许录像。
   void arm({
     required String sessionId,
+    String? planTitle,
     required String exerciseCode,
     required String exerciseName,
     required int setIndex,
     required int attempt,
     required Map<String, List<int>> Function() errors,
   }) {
-    if (_disposed || !_consent()) return;
+    if (_disposed) return;
     _target = _RecordTarget(
       sessionId: sessionId,
+      planTitle: planTitle,
       exerciseCode: exerciseCode,
       exerciseName: exerciseName,
       setIndex: setIndex,
       attempt: attempt,
       errors: errors,
     );
-    _segment = 0;
   }
 
   /// 训练页挂载相机控制器（每组重建训练页时换新的）。
   void attachCamera(YOLOViewController camera) {
     if (_disposed || identical(_camera, camera)) return;
-    _cameraSub?.cancel();
+    final prior = _camera;
+    if (prior != null) detachCamera(prior);
     _camera = camera;
     _cameraSub = camera.recordingStoppedEvents.listen(_onNativeStopped);
   }
@@ -102,7 +108,7 @@ class SessionRecorder {
     _camera = null;
     if (_recording) {
       _recording = false;
-      unawaited(_finalize(camera, stopNative: true));
+      _finish(camera, stopNative: true);
     }
   }
 
@@ -110,14 +116,18 @@ class SessionRecorder {
   /// 录制中把选中训练者的关键点写入轨迹。
   void onPoseFrame(PoseFrame frame, PosePerson? person) {
     if (_disposed) return;
+    if (!_allowed) {
+      if (_recording) unawaited(stop());
+      return;
+    }
     if (!_recording) {
       final camera = _camera;
       if (_target != null &&
-          !_starting &&
+          _starting == null &&
+          _finishing == null &&
           camera != null &&
-          camera.isInitialized &&
-          _consent()) {
-        unawaited(_begin(camera));
+          camera.isInitialized) {
+        _starting = _begin(camera).whenComplete(() => _starting = null);
       }
       return;
     }
@@ -125,8 +135,7 @@ class SessionRecorder {
     _originNs ??= frame.captureNs;
     final tSec = (frame.captureNs - _originNs!) / 1e9;
     if (tSec < 0) return;
-    if (_frames.isNotEmpty &&
-        tSec - _frames.last.tSec < _minFrameIntervalSec) {
+    if (_frames.isNotEmpty && tSec - _frames.last.tSec < _minFrameIntervalSec) {
       return;
     }
     _frames.add(
@@ -142,7 +151,6 @@ class SessionRecorder {
   Future<void> _begin(YOLOViewController camera) async {
     final target = _target;
     if (target == null || _disposed) return;
-    _starting = true;
     final segment = _segment++;
     try {
       final paths = await store.prepareClipPaths(
@@ -156,24 +164,21 @@ class SessionRecorder {
       if (_disposed ||
           !identical(_target, target) ||
           !identical(_camera, camera) ||
-          !_consent()) {
+          !_allowed) {
         return;
       }
       final started = await camera.startRecording(paths.videoPath);
       if (!started) return;
-      if (_disposed ||
-          !identical(_target, target) ||
-          !identical(_camera, camera)) {
-        // startRecording 在途时已收尾：把刚开的这段停掉并清理。
-        try {
-          await camera.stopRecording();
-          final file = File(paths.videoPath);
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
-        return;
-      }
       _videoPath = paths.videoPath;
       _trackPath = paths.trackPath;
+      if (_disposed ||
+          !identical(_target, target) ||
+          !identical(_camera, camera) ||
+          !_allowed) {
+        // 启动和离开 guiding 交错，也要等原生确认写完；保留已获授权的内容。
+        await _finalize(camera, stopNative: true, target: target);
+        return;
+      }
       _originNs = null;
       _frames.clear();
       _recording = true;
@@ -181,8 +186,6 @@ class SessionRecorder {
     } catch (e) {
       // 设备不支持 / 相机未就绪等：不录像，训练照常。
       linaLog('video', '录像启动失败（不影响训练）：$e');
-    } finally {
-      _starting = false;
     }
   }
 
@@ -190,25 +193,37 @@ class SessionRecorder {
   /// 仍在 guiding 时下一帧姿态会自动开新片段。
   void _onNativeStopped(Map<String, dynamic> event) {
     if (!_recording) return;
+    final path = event['path'];
+    if (path is String && path.isNotEmpty && path != _videoPath) return;
     _recording = false;
     final camera = _camera;
-    final path = event['path'];
-    if (path is String && path.isNotEmpty) _videoPath = path;
-    linaLog('video', '录像被原生停止：${event['reason']}');
-    if (camera != null) unawaited(_finalize(camera, stopNative: false));
+    if (camera != null && path == _videoPath && path != null) {
+      _finish(camera, stopNative: false);
+    }
   }
 
-  /// 离开 guiding（休息 / 暂停 / 结束 / 退出）：停录并收尾登记。
-  /// 没在录像时为空操作；任何失败都不向外抛。
+  void _finish(
+    YOLOViewController camera, {
+    required bool stopNative,
+    _RecordTarget? target,
+  }) {
+    _finishing = _finalize(
+      camera,
+      stopNative: stopNative,
+      target: target,
+    ).whenComplete(() => _finishing = null);
+  }
+
+  /// 幂等且可以等待：即使相机解绑或上一个 stop 已先触发，仍等最后一段登记。
   Future<void> stop() async {
     final target = _target;
     _target = null;
-    if (!_recording) return;
-    _recording = false;
-    final camera = _camera;
-    if (camera != null) {
-      await _finalize(camera, stopNative: true, target: target);
+    if (_recording) {
+      _recording = false;
+      final camera = _camera;
+      if (camera != null) _finish(camera, stopNative: true, target: target);
     }
+    await Future.wait<void>([?_starting, ?_finishing]);
   }
 
   /// 写轨迹 JSON + 登记片段。视频文件不存在或为空时不登记（没录上就不留痕）。
@@ -239,9 +254,10 @@ class SessionRecorder {
         try {
           actualPath = await camera.stopRecording();
         } catch (_) {
-          // 通道可能已随训练页销毁：按登记路径兜底检查文件。
+          // 没有收到原生落盘确认，勿将可能不完整的文件登记/上传。
         }
       }
+      if (stopNative && (actualPath == null || actualPath.isEmpty)) return;
       final file = File(actualPath ?? videoPath);
       if (!await file.exists() || await file.length() == 0) return;
       final track = PoseTrack(
@@ -250,12 +266,20 @@ class SessionRecorder {
         setIndex: target?.setIndex ?? 0,
         frames: frames,
       );
-      await File(trackPath).writeAsString(jsonEncode(track.toJson()), flush: true);
+      try {
+        await File(
+          trackPath,
+        ).writeAsString(jsonEncode(track.toJson()), flush: true);
+      } catch (_) {
+        linaLog('video', '轨迹未保存，仅保留训练画面');
+      }
       final now = DateTime.now();
       await store.addClip(
         TrainingClip(
           id: '${now.microsecondsSinceEpoch}_${target?.setIndex ?? 0}_$_segment',
           sessionId: target?.sessionId ?? '',
+          planTitle: target?.planTitle,
+          ownerId: _ownerId,
           exerciseCode: target?.exerciseCode ?? '',
           exerciseName: target?.exerciseName ?? '',
           setIndex: target?.setIndex ?? 0,

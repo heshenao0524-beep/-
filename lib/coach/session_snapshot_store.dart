@@ -23,9 +23,19 @@ class SessionSnapshotStore {
       'lina_session_snapshot_saved_at_v1_$userId';
 
   /// 保存快照。未登录（userId 为空）时不落盘。
-  Future<void> save(String userId, SessionSnapshot snapshot) async {
+  Future<void> save(
+    String userId,
+    SessionSnapshot snapshot, {
+    String? videoArchiveId,
+  }) async {
     if (userId.isEmpty) return;
-    await _kv.write(_key(userId), jsonEncode(snapshot.toJson()));
+    await _kv.write(
+      _key(userId),
+      jsonEncode({
+        ...snapshot.toJson(),
+        'local_video_archive': ?videoArchiveId,
+      }),
+    );
     await _kv.write(
       _savedKey(userId),
       DateTime.now().millisecondsSinceEpoch.toString(),
@@ -41,6 +51,18 @@ class SessionSnapshotStore {
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
       return SessionSnapshot.fromJson(Map<String, Object?>.from(decoded));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 只留在本机；必须与刚确认恢复的快照匹配，旧版/换机不猜录像归属。
+  Future<String?> videoArchiveFor(String userId, String sessionId) async {
+    try {
+      final raw = jsonDecode(await _kv.read(_key(userId)) ?? 'null');
+      if (raw is! Map || raw['session_id'] != sessionId) return null;
+      final id = raw['local_video_archive'];
+      return id is String && RegExp(r'^s[0-9]+$').hasMatch(id) ? id : null;
     } catch (_) {
       return null;
     }

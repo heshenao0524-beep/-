@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'reminder_planner.dart';
+import '../coach/coach_identity.dart';
 
 /// 提醒来电变成系统通知时的内容与标识。纯逻辑，不依赖通知插件，所以能完整测试。
 class ReminderNotification {
@@ -13,7 +14,7 @@ class ReminderNotification {
   static const channelId = 'lina_reminder_call_v2';
   static const oldChannelIds = ['lina_reminder_call'];
   static const channelName = '训练提醒来电';
-  static const channelDescription = '训练前 Lina 打来的提醒电话';
+  static const channelDescription = '训练前 $coachDisplayName 打来的提醒电话';
 
   /// 点击通知时带回来的负载类型。
   static const payloadType = 'reminder_call';
@@ -31,11 +32,11 @@ class ReminderNotification {
     return h & 0x7FFFFFFF;
   }
 
-  static String title() => 'Lina 来电';
+  static String title() => '$coachDisplayName 来电';
 
   /// 通知正文：只写事实（几点的训练），不写成教练的话。
   static String body(PlannedReminder r) =>
-      '${_hm(r.trainingAt)} 的训练快开始了，接听让 Lina 提醒你';
+      '${_hm(r.trainingAt)} 的训练快开始了，接听让 $coachDisplayName 提醒你';
 
   /// 点击通知带回来的数据。
   static String payload(PlannedReminder r) => jsonEncode({

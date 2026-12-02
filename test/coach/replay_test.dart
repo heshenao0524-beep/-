@@ -86,6 +86,7 @@ void main() {
   {"t": 30, "peak": 1},
   {"t": 40, "endSet": true},
   {"t": 50, "state": "resting"},
+  {"t": 55, "state": "prepareReadyCheck"},
   {"t": 60, "state": "prepareCountdown"},
   {"t": 70, "state": "guiding"},
   {"t": 80, "peak": 1}

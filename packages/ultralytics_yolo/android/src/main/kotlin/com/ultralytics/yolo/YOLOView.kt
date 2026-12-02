@@ -312,6 +312,7 @@ class YOLOView @JvmOverloads constructor(
     private var videoCaptureUseCase: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var recordingFilePath: String? = null
+    private var autoStopReason: String? = null
     private var pendingStopRecordingCallback: ((String?) -> Unit)? = null
 
     /** 是否正在录制训练视频（Dart `isRecording` 的 native 来源）。 */
@@ -2593,7 +2594,7 @@ class YOLOView @JvmOverloads constructor(
      */
     fun startRecording(filePath: String, callback: (errorCode: String?) -> Unit) {
         post {
-            if (isRecording) {
+            if (recordingFilePath != null || isRecording) {
                 callback("already_recording")
                 return@post
             }
@@ -2652,7 +2653,11 @@ class YOLOView @JvmOverloads constructor(
                 videoCaptureUseCase = video
                 activeRecording = pending.start(ContextCompat.getMainExecutor(context)) { event ->
                     if (event is VideoRecordEvent.Finalize) {
-                        onRecordingFinalized(event.hasError())
+                        // CameraX can finalize a valid partial recording when the source
+                        // becomes inactive during lifecycle/camera transitions.
+                        val playableInterruption = event.error == VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE &&
+                            event.recordingStats.numBytesRecorded > 0 && event.recordingStats.recordedDurationNanos > 0
+                        onRecordingFinalized(file.absolutePath, event.hasError() && !playableInterruption)
                     }
                 }
                 isRecording = true
@@ -2672,55 +2677,44 @@ class YOLOView @JvmOverloads constructor(
      * 路径在 CameraX 的 Finalize 事件后返回，保证文件已完整写入。
      */
     fun stopRecording(callback: (String?) -> Unit) {
-        post {
+        // A detached View may never run View.post. Use the main executor so a route
+        // transition can still wait for CameraX to finish the last file.
+        ContextCompat.getMainExecutor(context).execute {
             val recording = activeRecording
-            if (!isRecording || recording == null) {
+            if (recording == null || pendingStopRecordingCallback != null) {
                 callback(null)
-                return@post
+                return@execute
             }
             pendingStopRecordingCallback = callback
-            try {
-                recording.stop()
-            } catch (e: Exception) {
-                Log.e(TAG, "stopRecording failed", e)
-                pendingStopRecordingCallback = null
-                isRecording = false
-                activeRecording = null
-                callback(null)
+            if (autoStopReason == null) {
+                try {
+                    recording.stop()
+                } catch (e: Exception) {
+                    pendingStopRecordingCallback = null
+                    callback(null)
+                }
             }
         }
     }
 
-    /**
-     * 相机即将重绑/暂停/停止时安全收尾录像：停止写入、保留已录内容，并通过事件通道回报
-     * `{type:"recordingStopped", path, reason}`，让 Dart 层能提示用户并拿到已录文件。
-     */
     private fun safeStopRecording(reason: String) {
-        if (!isRecording) return
-        val recording = activeRecording
-        val path = recordingFilePath
-        isRecording = false
-        activeRecording = null
-        // 置空后 Finalize 回调不会再把两路绑定重绑一遍（重绑由调用方负责）。
-        videoCaptureUseCase = null
-        try {
-            recording?.stop()
-        } catch (e: Exception) {
-            Log.w(TAG, "safeStopRecording: stop failed", e)
+        val recording = activeRecording ?: return
+        if (autoStopReason != null) return
+        autoStopReason = reason
+        videoCaptureUseCase = null  // caller owns camera rebinding
+        if (pendingStopRecordingCallback == null) {
+            try { recording.stop() } catch (e: Exception) {
+                Log.w(TAG, "safeStopRecording failed", e)
+            }
         }
-        Log.i(TAG, "Recording safely stopped ($reason): $path")
-        emitEvent(
-            mapOf(
-                "type" to "recordingStopped",
-                "path" to (path ?: ""),
-                "reason" to reason,
-            )
-        )
+        // Do not advertise a playable file, or allow a new recording, until Finalize.
     }
 
     /** CameraX Finalize 事件：文件已写完（或出错），回收状态并把路径交给等待中的 stopRecording。 */
-    private fun onRecordingFinalized(hasError: Boolean) {
-        val path = recordingFilePath
+    private fun onRecordingFinalized(path: String, hasError: Boolean) {
+        if (path != recordingFilePath) return
+        val reason = autoStopReason
+        autoStopReason = null
         val callback = pendingStopRecordingCallback
         val hadVideoUseCase = videoCaptureUseCase != null
         pendingStopRecordingCallback = null
@@ -2736,6 +2730,7 @@ class YOLOView @JvmOverloads constructor(
         } else {
             Log.i(TAG, "Recording finalized: $path")
             callback?.invoke(path)
+            if (callback == null) emitEvent(mapOf("type" to "recordingStopped", "path" to path, "reason" to (reason ?: "finalized")))
         }
 
         // 正常 stopRecording 后释放第三路 use case，恢复 Preview+Analysis 两路的性能档位。

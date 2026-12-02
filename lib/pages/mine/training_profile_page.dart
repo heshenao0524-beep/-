@@ -5,6 +5,7 @@ import '../../app/modal.dart';
 import '../../models/v1/training_profile.dart';
 import '../../utils/ui.dart';
 import 'training_profile_store.dart';
+import '../../coach/coach_identity.dart';
 
 /// 训练资料：维护训练档案（契约 `GET/PUT /api/v1/user/profile`，本机优先）。
 ///
@@ -380,7 +381,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
               ),
               const SizedBox(height: 10),
               const Text(
-                '没有伤病可以留空，Lina 安排训练时会避开这些部位',
+                '没有伤病可以留空，$coachDisplayName 安排训练时会避开这些部位',
                 style: TextStyle(color: _hint, fontSize: 11, height: 1.4),
               ),
             ],

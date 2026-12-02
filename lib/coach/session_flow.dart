@@ -115,6 +115,7 @@ class SessionFlow extends ChangeNotifier {
     }
     return TrainingReport(
       id: sync.snapshot.sessionId,
+      localVideoArchiveId: sync.videoArchiveId,
       date: DateTime.now().toIso8601String(),
       actions: [
         for (final code in order)
@@ -143,7 +144,7 @@ class SessionFlow extends ChangeNotifier {
   /// 机位确认或跳过 → 准备好了吗。
   void cameraConfirmed() => machine.tryGo(TrainingState.prepareReadyCheck);
 
-  /// 用户确认准备好（语音 confirm_ready 或页面按钮）→ 3-2-1 倒计时。
+  /// 用户确认准备好（语音 confirm_ready）→ 3-2-1 倒计时。
   void confirmReady() => machine.tryGo(TrainingState.prepareCountdown);
 
   /// 倒计时结束 → 实时指导。
@@ -184,7 +185,7 @@ class SessionFlow extends ChangeNotifier {
   void restartSet() {
     if (state != TrainingState.forcedPause) return;
     _resumeFromRep = 0;
-    machine.tryGo(TrainingState.prepareCountdown);
+    machine.tryGo(TrainingState.prepareReadyCheck);
   }
 
   /// 休息页“开始下一组 / 下一个动作”。已是最后一组时进入 completed。
@@ -198,7 +199,7 @@ class SessionFlow extends ChangeNotifier {
       machine.tryGo(TrainingState.prepareDemo); // 换动作：回到演示页
     } else {
       _setIndex++;
-      machine.tryGo(TrainingState.prepareCountdown);
+      machine.tryGo(TrainingState.prepareReadyCheck);
     }
   }
 
@@ -210,7 +211,9 @@ class SessionFlow extends ChangeNotifier {
     if (state == TrainingState.guiding) {
       machine.tryGo(TrainingState.forcedPause);
     }
-    if (state != TrainingState.resting && state != TrainingState.forcedPause) {
+    if (state != TrainingState.resting &&
+        state != TrainingState.forcedPause &&
+        state != TrainingState.prepareReadyCheck) {
       return;
     }
     if (isLastExercise) {

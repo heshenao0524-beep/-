@@ -5,6 +5,7 @@ import '../voice/realtime/realtime_bridge.dart';
 import 'coach_config.dart';
 import 'orchestrator.dart';
 import 'perception_event.dart';
+import 'ready_turn.dart';
 import 'persona_prompts.dart';
 import 'safety_keywords.dart';
 import 'screen_awake.dart';
@@ -26,30 +27,40 @@ class CoachSession {
     this.config = const CoachConfig(),
     this.onSafety,
     this.onStateChanged,
-  }) : _awake = screenAwake ?? ScreenAwake() {
+    DecideReady? decideReady,
+    this.readyVerifier,
+  }) : decideReady = decideReady ?? readyVerifier?.decide,
+       _awake = screenAwake ?? ScreenAwake() {
     _events = bridge.events.listen(_onBridgeEvent);
-    machine.addListener((from, to) {
-      // 状态变了，之前问过的“要不要结束”就不算数了。
-      _finishAskedAtTurn = null;
-      // 说疼之后的暂停只在他明确恢复（强制暂停 -> 继续）时才解除；
-      // 进休息或准备阶段时静默解除，避免他还在疼时计数悄悄重新开始。
-      if (from == TrainingState.forcedPause && to == TrainingState.guiding) {
-        _clearSafety(notifyCoach: true);
-      } else if (to == TrainingState.resting ||
-          to == TrainingState.prepareDemo ||
-          to == TrainingState.prepareCameraGuide ||
-          to == TrainingState.prepareReadyCheck ||
-          to == TrainingState.prepareCountdown) {
-        _clearSafety();
-      }
-      _applyListenMode(to);
-      unawaited(_awake.update(to));
-      onStateChanged?.call(to);
-    });
+    machine.addListener(_onTransition);
+
     // 创建时就按当前状态设好收音和常亮：独立计数页直接以 guiding 起步、
     // 流程页在 prepareCameraGuide 建教练，都要在第一次转移之前就生效。
     _applyListenMode(machine.state);
     unawaited(_awake.update(machine.state));
+  }
+
+  void _onTransition(TrainingState from, TrainingState to) {
+    if (from == TrainingState.prepareReadyCheck) invalidateReadyTurn();
+    if (from == TrainingState.guiding && bridge is TransientCueControl) {
+      (bridge as TransientCueControl).discardTrainingCues();
+    }
+    // 状态变了，之前问过的“要不要结束”就不算数了。
+    _finishAskedAtTurn = null;
+    // 说疼之后的暂停只在他明确恢复（强制暂停 -> 继续）时才解除；
+    // 进休息或准备阶段时静默解除，避免他还在疼时计数悄悄重新开始。
+    if (from == TrainingState.forcedPause && to == TrainingState.guiding) {
+      _clearSafety(notifyCoach: true);
+    } else if (to == TrainingState.resting ||
+        to == TrainingState.prepareDemo ||
+        to == TrainingState.prepareCameraGuide ||
+        to == TrainingState.prepareReadyCheck ||
+        to == TrainingState.prepareCountdown) {
+      _clearSafety();
+    }
+    _applyListenMode(to);
+    unawaited(_awake.update(to));
+    onStateChanged?.call(to);
   }
 
   final RealtimeBridge bridge;
@@ -61,6 +72,53 @@ class CoachSession {
   /// 用户说疼等安全词时回调，用于记入报告和统一记忆。
   final void Function(String userText)? onSafety;
   final void Function(TrainingState state)? onStateChanged;
+  final DecideReady? decideReady;
+  final ReadyTurnVerifier? readyVerifier;
+  void Function()? onReadyUnclear;
+  void Function(bool)? onReadyChecking;
+  int _readyEpoch = 0, _readyTurn = 0;
+  bool _readyPromptPlayed = false, _acceptReadyTranscript = false;
+  String _lastReadyCoach = '';
+
+  void invalidateReadyTurn() {
+    readyVerifier?.reset();
+    _readyEpoch++;
+    _readyTurn++;
+    _readyPromptPlayed = _acceptReadyTranscript = false;
+    _lastReadyCoach = '';
+  }
+
+  Future<void> _resolveReady(String text) async {
+    if (!_acceptReadyTranscript || !_readyPromptPlayed || _safetyActive) return;
+    _acceptReadyTranscript = false;
+    final turn = _readyTurn;
+    final latency = Stopwatch()..start();
+    onReadyChecking?.call(true);
+    ReadyDecision decision;
+    try {
+      decision = await decideReady!(text, _lastReadyCoach);
+    } catch (_) {
+      decision = ReadyDecision.unclear;
+    }
+    if (_readyTurn != turn || machine.state != TrainingState.prepareReadyCheck || _safetyActive) return;
+    onReadyChecking?.call(false);
+    linaLog('coach', '准备回合语义判定：${decision.name}，耗时${latency.elapsedMilliseconds}ms');
+    switch (decision) {
+      case ReadyDecision.confirm:
+        onReadyConfirmed?.call(); // 页面仍复核收音、播放与阶段；由页面启动倒计时。
+        if (machine.state != TrainingState.prepareCountdown) onReadyUnclear?.call();
+      case ReadyDecision.converse:
+        bridge.sendObservation(
+          '[观察] 仍在组前，尚未开始倒数。用户刚才说：“$text”。\n'
+          '[需要回应] 接住他的问题或让他安心调整。不要声称已经开始或替他倒数。',
+          respond: true, priority: ObservationPriority.high,
+        );
+      case ReadyDecision.unclear:
+        onReadyUnclear?.call();
+        bridge.sendObservation('[观察] 还没有确认开始。请自然地再问他这组准备好了吗；不倒数。',
+            respond: true, priority: ObservationPriority.high);
+    }
+  }
 
   late final StreamSubscription<BridgeEvent> _events;
   bool _safetyActive = false;
@@ -111,6 +169,7 @@ class CoachSession {
     }
     if (_safetyActive) return; // 说疼之后暂停计数
     // 关键点长期低置信：纠错暂停（错误不记录），计数与会话保留（§8）。
+    if (_correctionSuspended && e is RulePassEvent) return;
     if (_correctionSuspended && e is FormErrorEvent) {
       orchestrator.droppedFormErrors++;
       return;
@@ -240,75 +299,98 @@ class CoachSession {
     bool firstTimeUser = false,
     String? keyPoint,
     String? usualError,
+    String? returningSet,
+    void Function()? onPlaybackStart,
   }) {
     if (machine.state != TrainingState.prepareReadyCheck) return;
-    orchestrator.resetForNewExercise();
+    invalidateReadyTurn();
+    readyVerifier?.prime();
+    final epoch = _readyEpoch;
+    if (returningSet == null) orchestrator.resetForNewExercise();
     orchestrator.targetReps = targetReps;
     bridge.sendObservation(
-      orchestrator.builder.readyCheck(
-        exerciseName: exerciseName,
-        firstExerciseOfDay: firstExerciseOfDay,
-        targetReps: targetReps,
-        totalSets: totalSets,
-        nickname: nickname,
-        partOfDay: partOfDay,
-        todayBodyPart: todayBodyPart,
-        lastTimeNote: lastTimeNote,
-        bodyStatusNote: bodyStatusNote,
-        firstTimeUser: firstTimeUser,
-        keyPoint: keyPoint,
-        usualError: usualError,
-      ),
+      returningSet != null
+          ? '[观察] $returningSet。开始前先问他准备好了吗，听到本人明确答复才调用确认工具。'
+          : orchestrator.builder.readyCheck(
+              exerciseName: exerciseName,
+              firstExerciseOfDay: firstExerciseOfDay,
+              targetReps: targetReps,
+              totalSets: totalSets,
+              nickname: nickname,
+              partOfDay: partOfDay,
+              todayBodyPart: todayBodyPart,
+              lastTimeNote: lastTimeNote,
+              bodyStatusNote: bodyStatusNote,
+              firstTimeUser: firstTimeUser,
+              keyPoint: keyPoint,
+              usualError: usualError,
+            ),
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 90,
+      onPlaybackStart: (_) {
+        if (epoch != _readyEpoch || machine.state != TrainingState.prepareReadyCheck) return;
+        _readyPromptPlayed = true;
+        onPlaybackStart?.call();
+      },
     );
   }
 
   /// 示范页（prepareDemo）：教练主动开口，介绍这个动作。每个动作由页面调用一次。
   void introduceDemo({
     required String exerciseName,
-    required int exerciseIndex,
-    required int exerciseCount,
-    required int totalSets,
-    required int targetReps,
-    required bool firstExerciseOfDay,
+    required bool switchingExercise,
+    bool firstSession = false,
+    List<String> keyPoints = const [],
+    String? exerciseHistory,
+    void Function()? onPlaybackStart,
   }) {
     if (machine.state != TrainingState.prepareDemo) return;
     bridge.sendObservation(
       orchestrator.builder.demoIntro(
         exerciseName: exerciseName,
-        exerciseIndex: exerciseIndex,
-        exerciseCount: exerciseCount,
-        totalSets: totalSets,
-        targetReps: targetReps,
-        firstExerciseOfDay: firstExerciseOfDay,
+        switchingExercise: switchingExercise,
+        firstSession: firstSession,
+        keyPoints: keyPoints,
+        exerciseHistory: exerciseHistory,
       ),
+      fromPage: true,
       respond: true,
       priority: ObservationPriority.high,
-      maxOutputTokens: 80,
+      // 不用小额输出 token 上限截断动作名；自然句长由演示阶段目标决定。
+      onPlaybackStart: onPlaybackStart == null ? null : (_) => onPlaybackStart(),
     );
   }
 
   /// 机位引导页（prepareCameraGuide）：教练主动提醒摆放手机。每个动作由页面调用一次。
-  void guideCamera({required String exerciseName}) {
+  void guideCamera({
+    required String exerciseName,
+    void Function()? onPlaybackStart,
+  }) {
     if (machine.state != TrainingState.prepareCameraGuide) return;
     bridge.sendObservation(
       orchestrator.builder.cameraGuide(exerciseName: exerciseName),
+      fromPage: true,
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 60,
+      onPlaybackStart: onPlaybackStart == null ? null : (_) => onPlaybackStart(),
     );
   }
 
   /// 他确认准备好了，页面已进入 prepareCountdown：让教练带倒数。
-  void beginCountdown() {
+  void beginCountdown({
+    void Function(String responseId)? onPlaybackStart,
+    DateTime? expiresAt,
+  }) {
     if (machine.state != TrainingState.prepareCountdown) return;
     bridge.sendObservation(
       orchestrator.builder.countdown(),
       respond: true,
       priority: ObservationPriority.high,
-      maxOutputTokens: 30,
+      // 应答和倒数是同一次发声，不用小额 token 上限截断它。
+      onPlaybackStart: onPlaybackStart,
+      expiresAt: expiresAt,
     );
   }
 
@@ -504,6 +586,7 @@ class CoachSession {
     if (!machine.state.hasSession) return;
     _safetyActive = true;
     bridge.cancelCurrentResponse();
+    if (machine.state == TrainingState.guiding) onPauseRequested?.call();
     onSafety?.call(text);
     bridge.sendObservation(
       '[观察] 他刚才说：$text。这可能是疼痛或不适\n'
@@ -520,11 +603,8 @@ class CoachSession {
   /// 报数会让位，她先回应他。她自己判断怎么回，我们只告诉她现在在什么状态。
   ListenMode _listenMode = ListenMode.full;
 
-  /// 最近一次处理完工具调用的时间。
-  DateTime? _lastToolAt;
-
-  /// 工具调用之后，同一句话的转写才到（真机上晚 50 毫秒到几百毫秒）。
-  static const _toolTranscriptWindow = Duration(seconds: 3);
+  /// 同一个语音回合里，工具可能比转写先到。新的开口立即解除去重。
+  bool _toolHandledThisTurn = false;
 
   void _answerUser(String text) {
     final t = text.trim();
@@ -532,12 +612,15 @@ class CoachSession {
     // 全量收音时，服务端在他说完的那一刻就已经自动回他了，这里再要一条回复只会
     // 重复、或者把正在说的那句顶掉（真机上「累了就歇会儿」说了两遍、回复被吞）。
     // 只听意图时服务端自发的回复会被取消，才需要我们自己发观察让她回应、调工具。
-    if (_listenMode != ListenMode.intentOnly) return;
+    if (!_listenMode.intentOnlyInput ||
+        (bridge is ForegroundTurnControl &&
+            (bridge as ForegroundTurnControl).ownsSpokenTurns)) {
+      return;
+    }
     // 这句话刚由工具调用处理过（比如他说「准备好了」→ confirm_ready → 倒数），
     // 工具结果已经让教练开口了，转写晚到的那一条不能再顶掉它。
-    final lastTool = _lastToolAt;
-    if (lastTool != null &&
-        DateTime.now().difference(lastTool) < _toolTranscriptWindow) {
+    if (_toolHandledThisTurn) {
+      _toolHandledThisTurn = false;
       return;
     }
     final s = machine.state;
@@ -563,6 +646,22 @@ class CoachSession {
 
   void _onBridgeEvent(BridgeEvent e) {
     switch (e) {
+      case ReadyInputUnclear():
+        if (_acceptReadyTranscript && _readyPromptPlayed && !_safetyActive &&
+            machine.state == TrainingState.prepareReadyCheck) {
+          _acceptReadyTranscript = false;
+          onReadyUnclear?.call();
+          bridge.sendObservation('还没有听清他是否要开始。请自然地再问一次，不倒数。',
+              respond: true, priority: ObservationPriority.high);
+        }
+      case UserSpeechStart():
+        _toolHandledThisTurn = false;
+        _readyTurn++;
+        if (_listenMode == ListenMode.readyTurn) {
+          onReadyChecking?.call(false);
+          if (_readyPromptPlayed) readyVerifier?.prime();
+        }
+        _acceptReadyTranscript = _readyPromptPlayed;
       case UserTranscript():
         if (SafetyKeywords.triggered(e.text)) {
           // 他说疼不算回答“要不要结束”，之前问过的也作废。
@@ -576,7 +675,11 @@ class CoachSession {
           if (asked != null && _userTurns > asked + 1) {
             _finishAskedAtTurn = null;
           }
-          _answerUser(e.text);
+          if (_listenMode == ListenMode.readyTurn) {
+            unawaited(_resolveReady(e.text));
+          } else {
+            _answerUser(e.text);
+          }
         }
       case ToolCallEvent():
         _onToolCall(e.call);
@@ -590,8 +693,12 @@ class CoachSession {
           _finishFarewell();
         }
       case CoachTranscript():
+        if (_listenMode == ListenMode.readyTurn) _lastReadyCoach = e.text;
         orchestrator.noteCoachUtterance(e.text);
+      case ReconnectStarted():
+        invalidateReadyTurn();
       case Disconnected():
+        invalidateReadyTurn();
         _finishFarewell(); // 断线了不会再有音频，不让页面干等
       case LeakDetected():
         // 泄露：桥接层已取消回复，并会为他的话补发一次。不再往会话里塞一条提醒：
@@ -607,6 +714,7 @@ class CoachSession {
 
   /// 页面注册：他说准备好了，页面走 prepareReadyCheck → prepareCountdown。
   void Function()? onReadyConfirmed;
+  void Function()? onCountdownCancelled;
 
   /// 页面注册：他说跳过这个动作，页面走 forcedPause 中转到下一动作演示或结束。
   void Function()? onSkipActionRequested;
@@ -641,7 +749,12 @@ class CoachSession {
 
   /// 工具调用：先按 8 状态校验，不合法时把原因告诉教练，由它用自然的话转述。
   void _onToolCall(ToolCall call) {
-    _lastToolAt = DateTime.now();
+    if (_listenMode == ListenMode.readyTurn && call.name == 'confirm_ready') {
+      // The model's spontaneous reply cannot bypass a pending/negative decision.
+      bridge.sendToolResult(call.callId, {'ok': false, 'reason': '尚未确认'}, respond: false);
+      return;
+    }
+    _toolHandledThisTurn = true;
     final s = machine.state;
     Map<String, Object?> deny(String why) => {'ok': false, 'reason': why};
     Map<String, Object?> result;
@@ -672,7 +785,11 @@ class CoachSession {
       case 'pause':
         // 用户主动暂停：guiding → forcedPause（没有独立的 paused 状态，
         // 用户暂停和错误强制暂停共用 forcedPause，页面按来源区分文案）。
-        if (s == TrainingState.forcedPause) {
+        if (s == TrainingState.prepareCountdown &&
+            onCountdownCancelled != null) {
+          onCountdownCancelled!();
+          result = {'ok': machine.state == TrainingState.prepareReadyCheck};
+        } else if (s == TrainingState.forcedPause) {
           result = deny('已经是暂停的');
         } else if (s != TrainingState.guiding) {
           result = deny('现在没有在做的一组，没有可暂停的');
@@ -840,16 +957,17 @@ class CoachSession {
   /// 休息、强制暂停、结束后教练不主动说话。
   bool get _speechAllowed => machine.state.coachMaySpeakUnprompted;
 
-  /// 状态决定收音：结束静音；演示、机位引导、倒计时、休息、暂停只听意图；
-  /// 准备好了吗和组中全量收音。
+  /// 结束静音。Live 在演示、摆机位、组中、休息和暂停原生接话；
+  /// 准备确认与倒数保留流程闸门，旧协议按原有的意图模式处理。
   void _applyListenMode(TrainingState s) {
     final mode = switch (s) {
       _ when _farewellSent => ListenMode.muted,
       TrainingState.completed => ListenMode.muted,
+      TrainingState.prepareReadyCheck when decideReady != null => ListenMode.readyTurn,
       // 示范页教练要开场介绍动作：只听意图，她自己要说的话照常出声。
       TrainingState.prepareDemo => ListenMode.intentOnly,
+      TrainingState.prepareCountdown => ListenMode.countdown,
       TrainingState.prepareCameraGuide ||
-      TrainingState.prepareCountdown ||
       TrainingState.resting ||
       TrainingState.forcedPause => ListenMode.intentOnly,
       _ => ListenMode.full,
@@ -859,6 +977,8 @@ class CoachSession {
   }
 
   Future<void> dispose() async {
+    invalidateReadyTurn();
+    machine.removeListener(_onTransition);
     _awayTimer?.cancel();
     _finishFarewell();
     await _events.cancel();

@@ -31,9 +31,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String text, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) {}
   @override
   void cancelCurrentResponse() {}
@@ -51,9 +53,10 @@ class FakeBridge implements RealtimeBridge {
   Future<void> close() async {}
 }
 
-class NoMic implements MicInput {
+class FakeMic implements MicInput {
   @override
-  Future<Stream<Uint8List>?> start() async => null;
+  Future<Stream<Uint8List>?> start() async =>
+      StreamController<Uint8List>().stream;
   @override
   Future<void> dispose() async {}
 }
@@ -94,7 +97,7 @@ void main() {
       facts: _facts,
       link: link,
       bridgeOverride: bridge,
-      mic: NoMic(),
+      mic: FakeMic(),
       tone: () {},
       machine: TrainingStateMachine(initial: TrainingState.guiding),
       localSpeech: TrainingSpeech(engine: engine, cooldown: Duration.zero),
@@ -145,7 +148,7 @@ void main() {
       facts: _facts,
       link: link,
       bridgeOverride: bridge,
-      mic: NoMic(),
+      mic: FakeMic(),
       tone: () {},
       localSpeech: TrainingSpeech(engine: engine, cooldown: Duration.zero),
     );

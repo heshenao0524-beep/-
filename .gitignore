@@ -60,3 +60,6 @@ pec_fly_counter_simple.py
 # Offline voice models for the dev-only build (not bundled in the app; ~107 MB)
 /assets/models/asr/
 /assets/models/kws/
+
+# Flutter test/build outputs from workspace packages
+/packages/*/build/

@@ -14,6 +14,7 @@ import '../../call/ringer.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
 import '../../memory/prefs_key_value_store.dart';
+import '../../coach/coach_identity.dart';
 
 /// 电话页：用户主动打（对话页的电话按钮）和提醒来电共用同一个页面。
 ///
@@ -297,7 +298,7 @@ class _CallPageState extends State<CallPage> {
     return switch (_phase) {
       CallPhase.connecting =>
         widget.mode == CallMode.reminder ? '来电中…' : '正在拨号…',
-      CallPhase.active => _muted ? '你已静音，Lina 听不到你' : _clock(_elapsed),
+      CallPhase.active => _muted ? '你已静音，$coachDisplayName 听不到你' : _clock(_elapsed),
       CallPhase.ending => '马上挂电话了…',
       CallPhase.ended => '通话已结束',
     };
@@ -335,7 +336,7 @@ class _CallPageState extends State<CallPage> {
                   _avatar(),
                   const SizedBox(height: 22),
                   const Text(
-                    'Lina',
+                    coachDisplayName,
                     key: ValueKey('call-name'),
                     style: TextStyle(
                       color: Colors.white,
@@ -522,7 +523,7 @@ class _CallPageState extends State<CallPage> {
                   ),
                 const SizedBox(height: 4),
                 const Text(
-                  '详情我已经发到和 Lina 的对话里了',
+                  '详情我已经发到和 $coachDisplayName 的对话里了',
                   style: TextStyle(color: Colors.white38, fontSize: 12),
                 ),
               ],

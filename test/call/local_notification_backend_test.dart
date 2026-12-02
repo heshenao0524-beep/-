@@ -113,7 +113,7 @@ void main() {
     final c = calls.lastWhere((c) => c.method == 'zonedSchedule');
     final a = Map<Object?, Object?>.from(c.arguments as Map);
     expect(a['id'], ReminderNotification.notificationId('remind-7'));
-    expect(a['title'], 'Lina 来电');
+    expect(a['title'], 'Lumi 来电');
     expect(a['payload'], ReminderNotification.payload(r));
     final platform = Map<Object?, Object?>.from(a['platformSpecifics'] as Map);
     expect(platform['channelId'], ReminderNotification.channelId);

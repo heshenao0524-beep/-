@@ -225,7 +225,7 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(find.text('记忆'), findsOneWidget);
-    expect(find.text('管理 Lina 记住的偏好和身体状况'), findsOneWidget);
+    expect(find.text('管理 Lumi 记住的偏好和身体状况'), findsOneWidget);
     await t.tap(find.text('记忆'));
     await t.pumpAndSettle();
     // 进入了记忆页：有开关和说明。

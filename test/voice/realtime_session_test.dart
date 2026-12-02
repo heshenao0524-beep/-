@@ -243,6 +243,7 @@ void main() {
       await s.configure(instructions: 'p', turnDetection: null);
       t.emit('conversation.item.input_audio_transcription.completed', {'transcript': '练背'});
       s.recordAssistant('好，练背。');
+      s.createItem(role: 'user', text: '仅当前页面的带教', remember: false);
       s.createItem(role: 'user', text: '第 3 次');
       expect(s.history.map((i) => [i['role'], (i['content'] as List).first['text']]), [
         ['user', '练背'],

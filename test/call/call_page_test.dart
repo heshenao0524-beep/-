@@ -38,9 +38,11 @@ class FakeBridge implements RealtimeBridge {
   void sendObservation(
     String t, {
     required bool respond,
+    bool fromPage = false,
     ObservationPriority priority = ObservationPriority.normal,
     int? maxOutputTokens,
     DateTime? expiresAt,
+    void Function(String responseId)? onPlaybackStart,
   }) {}
   @override
   void cancelCurrentResponse() {}
@@ -241,7 +243,7 @@ void main() {
   testWidgets('shows Lina, and a running call timer once connected', (t) async {
     await open(t);
     expect(find.byKey(const ValueKey('call-name')), findsOneWidget);
-    expect(find.text('Lina'), findsOneWidget);
+    expect(find.text('Lumi'), findsOneWidget);
     expect(find.text('00:00'), findsOneWidget);
     expect(find.byKey(const ValueKey('call-hangup')), findsOneWidget);
     expect(find.byKey(const ValueKey('call-mute')), findsOneWidget);
@@ -252,12 +254,12 @@ void main() {
     await open(t);
     await t.tap(find.byKey(const ValueKey('call-mute')));
     await t.pump();
-    expect(find.text('你已静音，Lina 听不到你'), findsOneWidget);
+    expect(find.text('你已静音，Lumi 听不到你'), findsOneWidget);
     expect(session!.muted, isTrue);
     await t.tap(find.byKey(const ValueKey('call-mute')));
     await t.pump();
     expect(session!.muted, isFalse);
-    expect(find.text('你已静音，Lina 听不到你'), findsNothing);
+    expect(find.text('你已静音，Lumi 听不到你'), findsNothing);
     await t.pumpWidget(const SizedBox());
   });
 
