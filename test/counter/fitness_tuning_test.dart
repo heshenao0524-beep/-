@@ -125,6 +125,7 @@ void main() {
     WidgetTester tester, {
     String code = 'pec_fly_handle',
     bool asRoute = false,
+    EmbeddedSet? embedded,
     Future<FitnessWorker> Function(Map<String, dynamic>) startWorker =
         FitnessWorker.start,
   }) async {
@@ -132,6 +133,7 @@ void main() {
       exercise: Exercise(code: code, name: '后台动作'),
       startWorker: startWorker,
       startCoach: noCoach,
+      embedded: embedded,
     );
     if (asRoute) {
       final navigator = GlobalKey<NavigatorState>();
@@ -152,11 +154,15 @@ void main() {
     }
     await waitFor(
       tester,
-      () =>
-          tester
-              .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.tune))
-              .onPressed !=
-          null,
+      embedded != null
+          ? () => find.byType(YOLOView).evaluate().isNotEmpty
+          : () =>
+                tester
+                    .widget<IconButton>(
+                      find.widgetWithIcon(IconButton, Icons.tune),
+                    )
+                    .onPressed !=
+                null,
     );
   }
 
@@ -1162,6 +1168,121 @@ void main() {
         expect(people.single['box']['x1'], 380);
       });
       expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+
+  testWidgets(
+    'occlusion and unconfirmed return do not feed frames to the SDK',
+    (tester) async {
+      final counts = <int>[];
+      final away = <bool>[];
+      final controller = EmbeddedSetController();
+      var started = false;
+      int? stoppedAt;
+      await open(
+        tester,
+        embedded: EmbeddedSet(
+          runtime: () => null,
+          onCount: counts.add,
+          onSetStopped: (_, count) => stoppedAt = count,
+          onStatus: (_, _) {},
+          onStarted: () => started = true,
+          onAway: away.add,
+          controller: controller,
+          startFromRep: 4,
+        ),
+      );
+      Map<String, dynamic> detection(
+        double left,
+        double right,
+        double bottom,
+        double shoulderWidth,
+      ) {
+        const center = 240.0;
+        return {
+          'classIndex': 0,
+          'confidence': .99,
+          'boundingBox': {
+            'left': left,
+            'top': 40.0,
+            'right': right,
+            'bottom': bottom,
+          },
+          'keypoints': [
+            for (var i = 0; i < 17; i++)
+              ...switch (i) {
+                5 => [center - shoulderWidth / 2, 155.0, .99],
+                6 => [center + shoulderWidth / 2, 155.0, .99],
+                11 => [center - shoulderWidth * .4, 265.0, .99],
+                12 => [center + shoulderWidth * .4, 265.0, .99],
+                _ => [center, 180.0, .99],
+              },
+          ],
+        };
+      }
+
+      final trainee = detection(130, 350, 400, 60);
+      final passer = detection(105, 375, 444, 112);
+      selectPerson(tester, detections: [trainee]);
+      await waitFor(tester, () => started);
+
+      Future<void> send(Map<String, dynamic> person, int frames) async {
+        for (var i = 0; i < frames; i++) {
+          selectPerson(tester, detections: [person], frames: 1);
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 12)),
+          );
+          await tester.pump();
+        }
+      }
+
+      await send(trainee, 4);
+      final lastBeforeOcclusion = frameIndex;
+      await send(passer, 13);
+      expect(away, [true]);
+      expect(stoppedAt, isNull, reason: 'same set');
+      final firstReturnFrame = frameIndex + 1;
+      await send(trainee, 16);
+      expect(away, [true, false]);
+      expect(counts, isNotEmpty);
+      expect(counts, everyElement(4));
+      controller.stop('user_stop');
+      await waitFor(tester, () => stoppedAt != null);
+      expect(stoppedAt, 4);
+
+      final rows = await tester.runAsync(() async {
+        final log = directory.listSync().whereType<File>().singleWhere(
+          (f) => f.path.endsWith('.jsonl'),
+        );
+        return log.readAsLinesSync().map((l) => jsonDecode(l) as Map).toList();
+      });
+      final inputs = [
+        for (final row in rows!)
+          if (row['type'] == 'frame') row['input'] as Map,
+      ];
+      expect(
+        inputs.where((input) => input['frame_index'] <= lastBeforeOcclusion),
+        isNotEmpty,
+      );
+      final afterOcclusion = inputs
+          .where((input) => input['frame_index'] > lastBeforeOcclusion)
+          .toList();
+      expect(
+        afterOcclusion,
+        isNotEmpty,
+        reason: 'original trainee is reacquired',
+      );
+      expect(
+        afterOcclusion.first['frame_index'],
+        greaterThanOrEqualTo(firstReturnFrame + 10),
+      );
+      for (final input in inputs) {
+        final people = input['people'] as List;
+        expect(people, hasLength(1));
+        expect(people.single['box']['x1'], 130);
+      }
       await tester.pumpWidget(const SizedBox());
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),

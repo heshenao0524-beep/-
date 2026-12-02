@@ -1,3 +1,4 @@
+import 'perception_event.dart';
 import 'set_stats.dart';
 
 /// 把状态写成观察消息。只陈述事实，不规定措辞（工程文档 §2/§3）。
@@ -85,14 +86,32 @@ class ObservationBuilder {
       );
     } else if (coachingCue != null) {
       b.writeln('带教提示：$coachingCue');
-      b.write(
-        '[需要回应] 像真人私教那样带他一句，不超过20个字，换个说法，别照念提示',
-      );
+      b.write('[需要回应] 像真人私教那样带他一句，不超过20个字，换个说法，别照念提示');
     } else {
       // 没有要说的：这一下说不说由她定，不说就什么都不输出。
       b.write('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出');
     }
     return b.toString();
+  }
+
+  /// SDK 给出事实，模型只决定怎么自然地提醒。
+  String correction({
+    required int setIndex,
+    required Iterable<FormErrorEvent> errors,
+  }) =>
+      '[观察] 第$setIndex组动作纠错：${errors.map(_correctionFact).join('；')}。\n'
+      '[需要回应] 用自己的话像现场教练一样提醒一句。只挑一个最要紧的错误，'
+      '给一个可以马上试的调整办法；不念次数或标记，不猜测侧别或其他问题。';
+
+  static String _correctionFact(FormErrorEvent e) {
+    final side = switch (e.side) {
+      'left' => e.errorType == '塌腕' ? '左手' : '左侧',
+      'right' => e.errorType == '塌腕' ? '右手' : '右侧',
+      _ => '',
+    };
+    final cue = e.cue;
+    return '第${e.repIndex}次出现${e.errorType}${side.isEmpty ? '' : '，$side'}'
+        '${cue == null || cue.isEmpty ? '' : '，规则的提示：$cue'}';
   }
 
   /// 一组结束。
@@ -108,6 +127,7 @@ class ObservationBuilder {
     double? weightKg,
     String? growth,
     bool clean = false,
+    Iterable<FormErrorEvent> recentCorrections = const [],
   }) {
     final b = StringBuffer()
       ..writeln(
@@ -122,6 +142,10 @@ class ObservationBuilder {
               '${e.value.disputed ? '，他认为没有这个问题' : ''}',
     ];
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
+    if (recentCorrections.isNotEmpty) {
+      b.writeln('最近确认的纠错：${recentCorrections.map(_correctionFact).join('；')}');
+      b.writeln('如果刚才还没提醒这些问题，收尾时用自己的话补一句最重要的；说过就不重复。');
+    }
     final timed = stats.timedReps;
     if (timed.isNotEmpty) {
       b.writeln(
@@ -200,9 +224,7 @@ class ObservationBuilder {
   }) {
     final b = StringBuffer('[观察] 他打开了训练，正在看「$exerciseName」的示范视频');
     b.writeln('（今天第${exerciseIndex + 1}个动作，共$exerciseCount个）');
-    b.writeln(
-      firstExerciseOfDay ? '这是今天的第一个动作，还没开始热身' : '前面的动作已经做完了，他在接着练',
-    );
+    b.writeln(firstExerciseOfDay ? '这是今天的第一个动作，还没开始热身' : '前面的动作已经做完了，他在接着练');
     b.writeln('这个动作$totalSets组，每组$targetReps次');
     b.write(
       '[需要回应] 像真人教练一样主动招呼他一句，再用一句话说这个动作练哪里、'

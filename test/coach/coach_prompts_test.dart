@@ -108,7 +108,7 @@ void main() {
 
     test('she coaches on errors and cues, and is quiet only when neither', () {
       // 有错误：这是她该做的事，不是「说不说由你定」。
-      expect(p, contains('「本次」或「上一次」的错误'));
+      expect(p, contains('最新观察要求你回应「动作纠错」'));
       expect(p, contains('先说它'));
       // 有带教提示：像私教那样带一句，夸要基于真实数据。
       expect(p, contains('带教提示'));

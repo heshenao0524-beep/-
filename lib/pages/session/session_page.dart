@@ -482,9 +482,7 @@ class _SessionPageState extends State<SessionPage> {
     _pauseGate.cancel();
     c.onSetStopped(
       reps: reps,
-      clean:
-          isCleanSet(_buildResult(reps, stoppedEarly: stoppedEarly)) &&
-          !_flow.isLastOfAll,
+      clean: _canRestInPlace(_buildResult(reps, stoppedEarly: stoppedEarly)),
     );
     void go() {
       if (!_finishing) return;
@@ -509,16 +507,25 @@ class _SessionPageState extends State<SessionPage> {
 
   SetResult _buildResult(int reps, {required bool stoppedEarly}) {
     final model = widget.exercises[_flow.exerciseIndex];
+    final errors = <String, List<int>>{};
+    for (final e in _setErrors.entries) {
+      // 实时纠错可能发生在做到一半时，只把计入本组的动作写进复盘。
+      final countedReps = e.value.where((n) => n > 0 && n <= reps).toList();
+      if (countedReps.isNotEmpty) errors[e.key] = countedReps;
+    }
     return SetResult(
       setIndex: _flow.setIndex,
       reps: reps,
       targetReps: model.reps,
       weightKg: _coach?.session.orchestrator.weightKg,
-      errors: {for (final e in _setErrors.entries) e.key: List.of(e.value)},
+      errors: errors,
       stoppedEarly: stoppedEarly && reps < model.reps,
       forcedPause: _forcedThisSet,
     );
   }
+
+  bool _canRestInPlace(SetResult result) =>
+      !_flow.isLastOfAll && result.errors.isEmpty && isCleanSet(result);
 
   void _commitSet(int reps, {required bool stoppedEarly}) {
     final model = widget.exercises[_flow.exerciseIndex];
@@ -526,7 +533,7 @@ class _SessionPageState extends State<SessionPage> {
     _doneSets.add((exerciseIndex: _flow.exerciseIndex, result: result));
     unawaited(_recordHistory(model, result));
     final praise = _bubble; // 收尾夸的那句，休息画面上还要显示。
-    _flow.finishSet(result, restInPlace: isCleanSet(result));
+    _flow.finishSet(result, restInPlace: _canRestInPlace(result));
     _resetSetState();
     if (_flow.restInPlace) _bubble = praise;
   }

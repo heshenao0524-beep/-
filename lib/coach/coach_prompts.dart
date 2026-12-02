@@ -87,7 +87,8 @@ class TrainingPromptInput {
   );
 }
 
-const trainingPromptTemplate = '''
+const trainingPromptTemplate =
+    '''
 $linaPersona
 
 【你的声音】
@@ -143,7 +144,7 @@ $linaVoiceBase
 ────────────────────────────────
 【事件响应规则】
 
-1. 当观察里有「本次」或「上一次」的错误时：
+1. 当最新观察要求你回应「动作纠错」时：
    - 这是你该做的事，先说它：优先给出具体、可立刻执行的调整建议。
    - 只聚焦最重要的 1 个问题，别一口气说几个。
    - 观察里若有「规则的提示」，可以参考它的意思，换成自己的话，不要照念。

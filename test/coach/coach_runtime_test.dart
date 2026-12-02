@@ -537,11 +537,64 @@ void main() {
       'errors': errors,
     };
 
-    test('a wrist alert is told to the coach at the next count', () async {
+    test('SDK correction reaches Qwen and plays without a rep peak', () async {
+      final transport = FakeTransport();
+      final sink = _CountingSink();
+      final rt = (await CoachRuntime.start(
+        config: const CoachConfig(),
+        action: _action,
+        prompt: const TrainingPromptInput(),
+        facts: _facts,
+        link: ValueNotifier(CoachLink.idle),
+        bridgeOverride: QwenRealtimeBridge(
+          transportFactory: transportFor(transport),
+          audioSink: sink,
+          credentialFetch: stubCredential,
+        ),
+        mic: NoMic(),
+      ))!;
+      addTearDown(rt.dispose);
+      toGuiding(rt);
+      rt.onSetStarted(12);
+
+      final result = frame(
+        'PUSHING',
+        errors: [
+          {
+            'code': 'shoulder_shrug',
+            'repId': 1,
+            'side': 'right',
+            'message': '放松右肩',
+          },
+        ],
+      );
+      rt.onFrame(result);
+      rt.onFrame(result);
+      await pump();
+
+      expect(rt.session.orchestrator.repCount, 0);
+      final item =
+          transport.sentOf('conversation.item.create').single['item'] as Map;
+      final content = (item['content'] as List).single as Map;
+      expect(content['type'], 'input_text');
+      final text = content['text'] as String;
+      expect(text, contains('耸肩'));
+      expect(text, contains('右侧'));
+      expect(text, contains('放松右肩'));
+      expect(text, contains('用自己的话'));
+      expect(transport.sentOf('response.create'), hasLength(1));
+
+      transport.replyAudio('右肩放松一点，再来。', [1, 2, 3, 4]);
+      await pump();
+      expect(sink.written, 1);
+    });
+
+    test('a wrist alert is told to the coach before the count', () async {
       final (rt, bridge) = await started();
       rt.onFrame(frame('PUSHING'));
       rt.onWristAlert(repId: 1, right: true);
-      rt.onFrame(frame('RETURNING'));
+      await pump();
+      expect(rt.session.orchestrator.repCount, 0);
       final text = bridge.observations.last.text;
       expect(text, contains('塌腕'));
       expect(text, contains('右手'));
@@ -549,7 +602,7 @@ void main() {
     });
 
     test(
-      'a per-frame SDK error is told to the coach at the next count',
+      'a per-frame SDK error is told to the coach before the count',
       () async {
         final (rt, bridge) = await started();
         rt.onFrame(
@@ -566,7 +619,8 @@ void main() {
             ],
           ),
         );
-        rt.onFrame(frame('RETURNING'));
+        await pump();
+        expect(rt.session.orchestrator.repCount, 0);
         expect(bridge.observations.last.text, contains('耸肩'));
         await rt.dispose();
       },

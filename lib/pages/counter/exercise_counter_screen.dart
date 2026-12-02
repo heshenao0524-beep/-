@@ -371,19 +371,23 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       final selected = _lock!.match(frame);
       _selectedPerson = selected;
 
-      _received++;
-      final input = frame.toMessage(selected);
-      if (_inflight == null) {
-        final generation = _generation;
-        _inflight = _processFrame(input, generation);
-      } else {
-        _dropped++;
-        _write({
-          'type': 'dropped_frame',
-          'reason': 'worker_busy',
-          'input': input,
-        });
+      if (selected != null) {
+        _received++;
+        final input = frame.toMessage(selected);
+        if (_inflight == null) {
+          final generation = _generation;
+          _inflight = _processFrame(input, generation);
+        } else {
+          _dropped++;
+          _write({
+            'type': 'dropped_frame',
+            'reason': 'worker_busy',
+            'input': input,
+          });
+        }
       }
+      // 遮挡或候选待确认时不给 SDK 喂帧；恢复时保留真实的采集时间，
+      // 让 SDK 按观察间隔丢弃遮挡前未完成的动作。
       if (_lock!.lost) _leftFrame(nowMs);
     }
 

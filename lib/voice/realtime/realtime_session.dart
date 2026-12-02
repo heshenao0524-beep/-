@@ -221,8 +221,13 @@ class RealtimeSession {
       case UnknownEvent(type: 'conversation.item.created'):
         // 服务端自己写入的 system 条目（如生成失败说明）会被模型念出来，记下来便于定位。
         final item = (jsonDecode(raw) as Map)['item'];
-        if (item is Map && item['role'] == 'system') {
-          linaLog(logArea, '服务端写入 system 条目：${item['content']}');
+        if (item is Map) {
+          final id = item['id'];
+          if (id is String && id.startsWith('correction_')) {
+            linaLog(logArea, '服务端已接收纠错条目 id=$id');
+          } else if (item['role'] == 'system') {
+            linaLog(logArea, '服务端写入 system 条目：${item['content']}');
+          }
         }
       case ResponseCreated():
         _responseActive = true;
@@ -337,6 +342,7 @@ class RealtimeSession {
     String type = 'message',
     String role = 'user',
     String? text,
+    String? itemId,
     String? callId,
     Map<String, Object?>? output,
   }) {
@@ -352,7 +358,11 @@ class RealtimeSession {
       return;
     }
     final item = _textItem(role, text ?? '');
-    _send({'type': 'conversation.item.create', 'item': item});
+    _send({
+      'type': 'conversation.item.create',
+      'item': itemId == null ? item : {...item, 'id': itemId},
+    });
+    // 重连回放的是上下文，不复用原来的请求追踪 ID。
     _remember(item);
   }
 

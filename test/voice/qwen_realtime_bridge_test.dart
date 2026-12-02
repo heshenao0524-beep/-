@@ -1011,6 +1011,79 @@ void main() {
       expect(t.sentOf('response.create'), hasLength(2), reason: '第一句说完，第二句接着说');
     });
 
+    test(
+      'queued correction is the last text item when its reply is created',
+      () async {
+        bridge.sendObservation('上一句', respond: true);
+        transport.emit('response.created', {
+          'response': {'id': 'r1'},
+        });
+        bridge.sendObservation(
+          '训练观察：右侧耸肩，请自然提醒。',
+          respond: true,
+          priority: ObservationPriority.coaching,
+          expiresAt: DateTime.now().add(const Duration(seconds: 4)),
+        );
+        bridge.sendObservation('训练进度已经更新', respond: false);
+        expect(transport.sentOf('response.create'), hasLength(1));
+        transport.emit('response.done', replyDone);
+        await pump();
+
+        final last = transport.sent.sublist(transport.sent.length - 2);
+        expect(last[0]['type'], 'conversation.item.create');
+        final item = last[0]['item'] as Map;
+        expect(item['id'], startsWith('correction_'));
+        expect((item['content'] as List).single['text'], '训练观察：右侧耸肩，请自然提醒。');
+        expect(last[1]['type'], 'response.create');
+      },
+    );
+
+    test('distinct corrections queued during the same reply are both sent', () async {
+      bridge.sendObservation('上一句', respond: true);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      final expiresAt = DateTime.now().add(const Duration(seconds: 4));
+      for (final text in ['右侧耸肩', '手肘抬高']) {
+        bridge.sendObservation(
+          text,
+          respond: true,
+          priority: ObservationPriority.coaching,
+          expiresAt: expiresAt,
+        );
+      }
+      transport.emit('response.done', replyDone);
+      await pump();
+
+      final items = transport.sentOf('conversation.item.create');
+      final item = items.last['item'] as Map;
+      final text = (item['content'] as List).single['text'] as String;
+      expect(text, contains('右侧耸肩'));
+      expect(text, contains('手肘抬高'));
+      expect(transport.sentOf('response.create'), hasLength(2));
+    });
+
+    test('leaving guidance drops only the queued correction', () async {
+      bridge.sendObservation('上一句', respond: true);
+      transport.emit('response.created', {'response': {'id': 'r1'}});
+      bridge.sendObservation(
+        '右侧耸肩',
+        respond: true,
+        priority: ObservationPriority.coaching,
+      );
+      bridge.setListenMode(ListenMode.intentOnly);
+      transport.emit('response.done', replyDone);
+      await pump();
+
+      expect(transport.sentOf('conversation.item.create'), hasLength(1));
+      expect(transport.sentOf('response.create'), hasLength(1));
+
+      bridge.sendObservation(
+        '休息前的收尾',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(transport.sentOf('response.create'), hasLength(2));
+    });
+
     test('纠错排队过了有效期：作废，不补发过时的提醒', () async {
       final t = FakeTransport(autoReply: false);
       final b = shortWait(t);
