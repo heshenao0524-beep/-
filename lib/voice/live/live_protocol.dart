@@ -1,10 +1,10 @@
-part of 'realtime_session.dart';
+part of 'live_session.dart';
 
 /// Live foreground streams have timeline deltas, not Realtime response IDs or
 /// response.done. Local spans are playback bookkeeping, never server receipts.
-class _LiveSession {
-  _LiveSession(this.owner);
-  final RealtimeSession owner;
+class _LiveProtocol {
+  _LiveProtocol(this.owner);
+  final LiveSession owner;
   final Map<String, Object?> config = {};
   final List<String> context = [], _background = [];
   String _baseInstructions = '';
@@ -37,7 +37,7 @@ class _LiveSession {
   // Public foreground events don't have transcript.done. Require evidence that
   // the model took the floor as well as a settled transcript for a ready turn.
   static const _settle = Duration(milliseconds: 550);
-  void _emit(RealtimeEvent event) => owner._accept(event);
+  void _emit(LiveEvent event) => owner._accept(event);
   void send(String type, [Map<String, Object?> payload = const {}]) =>
       owner._send({'type': type, 'event_id': _id(), ...payload});
 
@@ -142,7 +142,7 @@ class _LiveSession {
     _pacedPrompt = owner.countdownCadence;
     _lastOutputId = null;
     send('session.item.create', {
-      'item': RealtimeSession._textItem('user', text),
+      'item': LiveSession._textItem('user', text),
     });
     // Without a first delta the old bridge would remain in 'creating' forever.
     _noOutput?.cancel();
@@ -227,7 +227,7 @@ class _LiveSession {
       return;
     }
     if (type == 'error') {
-      _emit(parseRealtimeMap(m));
+      _emit(_parseServerError(m));
       return;
     }
     if (!ready) return;
@@ -538,10 +538,12 @@ class _LiveSession {
     stop();
     if (ready) {
       send('session.close');
-      await _closedAck.future.timeout(
-        const Duration(milliseconds: 500),
-        onTimeout: () {},
-      );
+      if (!_closedAck.isCompleted) {
+        await _closedAck.future.timeout(
+          const Duration(milliseconds: 500),
+          onTimeout: () {},
+        );
+      }
     }
   }
 }

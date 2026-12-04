@@ -6,7 +6,7 @@
 
 ## 一、已定的决定（2026-11-27 确认）
 
-下面几项和设计文档 `docs/lina-realtime-coach-plan.md` 冲突，或者是产品取舍。已按下表定下，涉及设计文档的，改代码时同步改文档。
+下面几项和设计文档 `docs/lina-live-coach-plan.md` 冲突，或者是产品取舍。已按下表定下，涉及设计文档的，改代码时同步改文档。
 
 | 编号 | 问题 | 决定 | 理由 | 影响的改动 |
 | --- | --- | --- | --- | --- |
@@ -109,7 +109,7 @@ B4、B5 已完成，独立复核后又修了一轮，全量测试 1073 个通过
 
 **3. 音色**
 - 原方案默认 `Tina`，真机实测被服务端拒绝（`Unsupported voice: 'Tina'`），已删除。现在默认不指定音色，训练和电话都用服务端自己的声音，保证是同一个人。
-- `qwen-audio-3.1-realtime-flash` 支持的是龙安系列（longanlingxin、longanqian 等，服务端报错里有完整列表），不在千问 Omni 的那份列表里。构建时 `--dart-define=LINA_COACH_VOICE=<音色名>` 可指定；被服务端拒绝时去掉音色重发（同时不带 `turn_detection`，服务端开始处理音频后不允许再改）。
+- `qwen-audio-3.1-live` 支持的是龙安系列（longanlingxin、longanqian 等，服务端报错里有完整列表），不在千问 Omni 的那份列表里。构建时 `--dart-define=LINA_COACH_VOICE=<音色名>` 可指定；被服务端拒绝时去掉音色重发（同时不带 `turn_detection`，服务端开始处理音频后不允许再改）。
 
 **这一轮顺带做的**（和上面三件事同一批提交）：观察里的“需要回应”改成只发“该你开口了”这个信号，不再写怎么说；断线恢复、人回到镜头前、休息提醒的观察不再提前把下一个数交给她；`finish_training` 在电话、观察、工具说明里统一成“先调用，被问一次，再调用”；训练提示词补了不能改计划、他说你数错了要认并调 `correct_rep_count`、说疼先停再关心等；聊天和电话提示词改成同一个人设。
 
@@ -135,7 +135,7 @@ B4、B5 已完成，独立复核后又修了一轮，全量测试 1073 个通过
 
 **修复**
 - 通话提示词加了“说了就要做”“道别只说一次，并在同一轮调用 `end_call`”；通话结束观察加了事实“你上一句话之后他没有再出声”。
-- 桥接层写会话历史时去掉方括号标记（`qwen_realtime_bridge.dart` 的 `_asContext`：“[观察] ”前缀去掉，“[需要回应] ”改成“你的回合：”）。提示词不再引用方括号标记（`coach_prompts.dart`）。
+- 桥接层写会话历史时去掉方括号标记（`qwen_live_bridge.dart` 的 `_asContext`：“[观察] ”前缀去掉，“[需要回应] ”改成“你的回合：”）。提示词不再引用方括号标记（`coach_prompts.dart`）。
 - 泄露被拦之后，为用户的话补发一次回复（通话，或训练里的高优先级回复）；用户下一次说话时重置 `_leakRetried`。不再往会话里塞“刚才你说出了不该说的内容”。
 - 训练开场不再因为认出人多说一句（`CoachSession`）；开场观察只写事实加“该你开口了”（`observation_builder`）。
 - 进入下一组（`SessionStage.inSet`）时，状态机从复盘回到 ready；`_onCounterStarted` 里同步 `orchestrator.setIndex`；`exercise_counter_screen.dart` 的 `_start()` 开头清 `_goRequested`。
@@ -175,7 +175,7 @@ B4、B5 已完成，独立复核后又修了一轮，全量测试 1073 个通过
 
 ### B2 语音通道与安全关键词的缺陷（不涉及设计冲突）
 
-按下面顺序改，前三项都在 `lib/voice/realtime/qwen_realtime_bridge.dart`。
+按下面顺序改，前三项都在 `lib/voice/live/qwen_live_bridge.dart`。
 
 1. **断线重连后发声槽卡死**：在 `_open()` 里拿到新传输之后、赋给 `_transport` 之前，重置每个连接的状态：`_slot.clear()`、`_transcript.clear()`、`_leaked = false`、`_record = null`、`_speechStartMs`/`_lastLoudMs`/`_bufferSinceMs` 置空、取消 `_audioEndTimer`。`rollover()` 里先 `await oldSub?.cancel()` 再 `_open()`，避免旧连接迟到的结束事件释放新请求。不要重置下面第 4 项的 `outputMuted`。新增一条桥层的重连测试（现在没有）。S。
 2. **本地 VAD 丢掉短句**：`_trackUtterance` 里把最后一个响帧的时长算进去：`_lastLoudMs = now + pcm16.length ~/ 32`（16 kHz 单声道 16 位，每毫秒 32 字节，来自 `coach_runtime.dart` 的录音配置）；`minUtteranceMs` 从 400 降到 250。音量阈值 1200 先不动，加一行只含数字的校准日志（峰值音量、时长、帧长度，不含音频和文字），等真机数据再调。现有 4 个 VAD 测试已推演过，结果不变。S。
@@ -250,7 +250,7 @@ B4、B5 已完成，独立复核后又修了一轮，全量测试 1073 个通过
 这一批也由我直接读代码拟定，没有经过独立复核。
 
 1. **Android 关闭自动备份**：`android/app/src/main/AndroidManifest.xml` 的 `<application>` 加 `android:allowBackup="false"`；如果目标 SDK 是 31 以上，再加 `android:dataExtractionRules` 指向一个排除全部数据的规则文件，否则新系统上的设备间迁移仍可能带走数据。iOS 上 `SharedPreferences` 写在 `NSUserDefaults`，会随 iCloud 或电脑备份，是否要把记忆改存到排除备份的文件，需要另外评估。S。
-2. **日志不写用户原话**：`qwen_realtime_bridge.dart:434` 的 `linaLog(_area, '听到用户：$text')` 改成只记长度，比如 `'听到用户一句话（${text.length} 字）'`。如果调试时需要原话，放在 `kDebugMode` 判断里。`lib/utils/lina_log.dart` 的注释写着「不要传入……用户原话以外的隐私内容」，也改成「不要传入用户原话」。顺带检查其他 `linaLog` 调用是否带有工具参数或教练说的话。S。
+2. **日志不写用户原话**：`qwen_live_bridge.dart:434` 的 `linaLog(_area, '听到用户：$text')` 改成只记长度，比如 `'听到用户一句话（${text.length} 字）'`。如果调试时需要原话，放在 `kDebugMode` 判断里。`lib/utils/lina_log.dart` 的注释写着「不要传入……用户原话以外的隐私内容」，也改成「不要传入用户原话」。顺带检查其他 `linaLog` 调用是否带有工具参数或教练说的话。S。
 3. **成长文字不替模型下结论**（`lib/memory/growth_profile.dart`）：去掉「已经改好了」「在好转」「之前改好过一阵又出现了」「比以前做得满」「比以前吃力」，改成数字：「最后一次出现在 N 天前，之后 K 组没出现」「最近 Y 组里出现在 X 组」「这次幅度比以前多/少 Z%」。`fixedAfterSets` 和 0.2 阈值随之删除。相关测试要改断言。S。
 4. **Prompt 不再声称有聊天和电话摘要**：`coach_prompts.dart:43`、`persona_prompts.dart:16,43,72` 的「最近的训练、聊天和电话摘要」改成「最近的训练摘要」。如果以后要做聊天和电话摘要，应该由模型在结束时通过工具写入，不用本地模板。S。
 5. **清除全部记忆**：只存本机时不需要墓碑，`MemoryService.clear()` 不再把被删笔记的原文写进墓碑；单条删除同理。按 D13，`clear()` 继续清掉偏好、身体状况、每组历史（成长档案）和训练摘要，弹窗文字改成如实列出这四项，去掉「训练记录不受影响」。S。
@@ -272,7 +272,7 @@ B4、B5 已完成，独立复核后又修了一轮，全量测试 1073 个通过
 - `lib/pages/session/session_page.dart`：B2-4（静音）、B3-3、B4-2、B4-3、B4-5、B5 全部、B6-4。B5 改动最多，放在 B4 之后。
 - `lib/coach/observation_builder.dart`、`orchestrator.dart`、`coach_prompts.dart`：B3 内部按 1 → 2 → 3 的顺序，B7 在 B3 之后，B8-3 的成长文字也会出现在这两处观察里。
 - `lib/coach/coach_config.dart`：B3-2 删疲劳阈值，B7-2 可能加 token 字段，B9-4 删 5 个未用字段，按这个顺序。
-- `lib/voice/realtime/qwen_realtime_bridge.dart`：B2-1 → B2-2 → B2-4，B8-2 改日志。B2-1 的重置列表不能包含 B2-4 的静音标记，否则重连后静音会失效。
+- `lib/voice/live/qwen_live_bridge.dart`：B2-1 → B2-2 → B2-4，B8-2 改日志。B2-1 的重置列表不能包含 B2-4 的静音标记，否则重连后静音会失效。
 - `lib/coach/persona_prompts.dart`：B6-1 和 B8-4 改相邻的行，一起提交。
 - `lib/call/call_controller.dart`：B6-2、B6-3 都改挂断时序，一起改、一起测；B6-5 删关键词写入。
 - `lib/coach/safety_keywords.dart`：B2-3 先改分句，B6-9 如果要做放在之后；B2-3 会让电话里多一些命中，所以最好和 B6-5 同时上线。

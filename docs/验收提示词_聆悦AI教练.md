@@ -4,7 +4,7 @@
 
 约束：
 - 本轮不修改代码、Prompt、配置、依赖或测试，不新增关键词路由、固定话术、本地 TTS 兜底或埋点。
-- 以实际可达的页面、调用链和运行证据为准。`docs/lina-realtime-coach-plan.md` 等设计文档只代表设计意图，不能当作已实现的证据。
+- 以实际可达的页面、调用链和运行证据为准。`docs/lina-live-coach-plan.md` 等设计文档只代表设计意图，不能当作已实现的证据。
 - 无法复现或证据不足的，标为「待验证」，继续其余检查。
 - 不记录原始音频、完整对话或记忆原文。不擅自清数据、卸载应用或改动真机账号数据。
 
@@ -18,7 +18,7 @@
    - `lib/pages/session/session_page.dart`（训练中的教练）
    - `lib/pages/coach/ai_coach_page.dart`（文字聊天）
    - `lib/pages/work/pose_voice_page.dart`、`lib/pages/counter/exercise_counter_screen.dart`、`lib/pages/session/demo_page.dart`：确认是否仍可达。不可达的标为遗留代码，不纳入验收，但要说明。
-2. 模型与会话：各入口各自使用哪个客户端（`QwenRealtimeClient`、`QwenRealtimeBridge`、`CoachSession`、`CallSession` 等）、凭证从哪取（`/app/qwen/realtime/credential`，临时凭证最长 30 分钟）、Prompt 来源（`coach_prompts.dart`、`persona_prompts.dart`、`reminder_brief.dart`）。不要假定四个入口共用同一会话、Prompt 或工具集。
+2. 模型与会话：各入口各自使用哪个客户端（`QwenRealtimeClient`、`QwenLiveBridge`、`CoachSession`、`CallSession` 等）、凭证从哪取（`/app/qwen/realtime/credential`，临时凭证最长 30 分钟）、Prompt 来源（`coach_prompts.dart`、`persona_prompts.dart`、`reminder_brief.dart`）。不要假定四个入口共用同一会话、Prompt 或工具集。
 3. 工具注册表：逐入口列出实际注册给模型的工具。
    - 训练：`lib/coach/coach_tools.dart`（start_set、pause_training、resume_training、end_set、correct_rep_count、dispute_error、record_weight、start_review、set_rest_time、finish_training、save_preference、save_body_status）
    - 电话：`lib/call/call_tools.dart`（get_plan、postpone_training、change_preferred_time、save_preference、save_body_status、end_call）

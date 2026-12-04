@@ -4,18 +4,18 @@
 
 **Goal:** 用官方 WebSocket 接口替换 NUI SDK，让轮次判定和打断由服务端 `smart_turn_v2` 裁决，打断后不复述。
 
-**Architecture:** 新增三层：`realtime_socket.dart`（WebSocket 通道 + 凭证）、`realtime_session.dart`（协议层：建会话、音频切片、事件解析、对话历史）、`qwen_realtime_bridge.dart`（会话桥，实现现有 `RealtimeBridge` 接口，保留发声槽/优先级/泄露拦截/延迟统计）。录音改用系统回声消除，播放插件加 `clear`（打断不销毁 AudioTrack）。三个入口（通话、训练教练、AI 指导页）只换实现，接口不变；迁完删除 NUI SDK。
+**Architecture:** 新增三层：`live_socket.dart`（WebSocket 通道 + 凭证）、`live_session.dart`（协议层：建会话、音频切片、事件解析、对话历史）、`qwen_live_bridge.dart`（会话桥，实现现有 `LiveBridge` 接口，保留发声槽/优先级/泄露拦截/延迟统计）。录音改用系统回声消除，播放插件加 `clear`（打断不销毁 AudioTrack）。三个入口（通话、训练教练、AI 指导页）只换实现，接口不变；迁完删除 NUI SDK。
 
 **Tech Stack:** Flutter / Dart，`dart:io` WebSocket，`record` 6.2.1，本地修改版 `flutter_pcm_sound`，阿里云百炼 Qwen-Audio-Realtime。
 
-**Spec:** `docs/superpowers/specs/2026-11-30-qwen-realtime-websocket-design.md`
+**Spec:** `docs/superpowers/specs/2026-11-30-qwen-live-websocket-design.md`
 
 ## Global Constraints
 
 - **不提交**：用户的规定是「不要求就不 commit」。本计划每个任务以测试通过为完成标志，**任何步骤都不要执行 `git commit` / `git add`**，除非用户明确要求。工作区有大量未提交改动，不要 `git stash` / `git checkout` / `git reset`。
 - **不记录密钥**：读 `.env`、日志时把 KEY / SECRET / TOKEN / PASSWORD / DSN 的值打码；长期 Key 只能通过本机 `--dart-define=LINA_QWEN_API_KEY=...` 注入，不进仓库、不进日志、不进计划。
 - **不操作手机界面**：用户在用手机时不驱动屏幕；先看只读日志（`adb -s R5CY41X5AXR logcat -d`）。装包前先确认没有通话/训练在进行。不装额外 App，不替用户输密码/验证码。
-- 模型固定 `qwen-audio-3.1-realtime-flash`；输入 PCM 16 kHz 16 bit 单声道，输出 PCM 24 kHz 16 bit 单声道。
+- 模型固定 `qwen-audio-3.1-live`；输入 PCM 16 kHz 16 bit 单声道，输出 PCM 24 kHz 16 bit 单声道。
 - 全双工入口 `turn_detection = {"type":"smart_turn_v2"}`；对话页 `turn_detection = null`；转写语言 `zh`。
 - 用户插话（服务端 `speech_started`）时**不**发 `response.cancel`，由服务端自己取消；只有 App 主动打断（泄露拦截、新观察替换、过期作废、只取转写模式）且回复在生成中才发。静音只是不出声，不取消生成。
 - 代码风格：最小改动；只在「为什么」不明显时写一行中文注释；不写多行注释块；不加兜底、不加向后兼容层；中文回复、简洁。
@@ -28,15 +28,15 @@
 |---|---|---|
 | `lib/coach/coach_runtime.dart` | 修改 | `RecordMicInput.config` 改系统回声消除；桥接实现换名 |
 | `packages/flutter_pcm_sound/`（Dart / Android / iOS） | 修改 | 加 `clear`；iOS 语音通话模式 |
-| `lib/voice/realtime/pcm_player_sink.dart` | 修改 | `PcmEngine.clear()`；`flush()` 清缓冲 + 20 ms 淡出，不再 `release` |
-| `lib/voice/realtime/realtime_socket.dart` | 新建 | `RealtimeTransport`、`openQwenSocket`、调试 Key 备用 |
-| `lib/voice/realtime/realtime_session.dart` | 新建 | `RealtimeEvent`、`parseRealtimeEvent`、`RealtimeSession` |
-| `lib/voice/realtime/heard_up_to.dart` | 新建 | 「用户只听到哪」截断、打断提示语 |
-| `lib/voice/realtime/qwen_realtime_bridge.dart` | 新建 | `QwenRealtimeBridge implements RealtimeBridge` |
-| `lib/voice/realtime/realtime_chat_client.dart` | 新建 | `RealtimeChatClient`（对话页，按住说话） |
-| `lib/voice/realtime/realtime_bridge.dart` | 修改 | 公共常量；`nuiSessionStartTimeout` 平移到旧 NUI 文件（Task 10 随文件移出） |
+| `lib/voice/live/pcm_player_sink.dart` | 修改 | `PcmEngine.clear()`；`flush()` 清缓冲 + 20 ms 淡出，不再 `release` |
+| `lib/voice/live/live_socket.dart` | 新建 | `LiveTransport`、`openQwenSocket`、调试 Key 备用 |
+| `lib/voice/live/live_session.dart` | 新建 | `LiveEvent`、`parseLiveEvent`、`LiveSession` |
+| `lib/voice/live/heard_up_to.dart` | 新建 | 「用户只听到哪」截断、打断提示语 |
+| `lib/voice/live/qwen_live_bridge.dart` | 新建 | `QwenLiveBridge implements LiveBridge` |
+| `lib/voice/live/live_chat_client.dart` | 新建 | `LiveChatClient`（对话页，按住说话） |
+| `lib/voice/live/live_bridge.dart` | 修改 | 公共常量；`nuiSessionStartTimeout` 平移到旧 NUI 文件（Task 10 随文件移出） |
 | `lib/call/call_session.dart`、`lib/pages/coach/ai_coach_page.dart`、`lib/coach/coach_prompts.dart` | 修改 | 接入新实现；提示词规则 |
-| `lib/voice/realtime/nui_realtime_bridge.dart`、`nui_chat_client.dart`、`packages/lina_realtime_nui/` 及对应测试 | 移出仓库 | Task 10（真机验收通过后） |
+| `lib/voice/live/nui_live_bridge.dart`、`nui_chat_client.dart`、`packages/lina_realtime_nui/` 及对应测试 | 移出仓库 | Task 10（真机验收通过后） |
 
 ---
 
@@ -198,7 +198,7 @@ adb -s R5CY41X5AXR logcat -d | grep -E "LinaTag|VAD|speech|听到用户" | tail 
 - Modify: `packages/flutter_pcm_sound/lib/flutter_pcm_sound.dart`（`release()` 之前加方法）
 - Modify: `packages/flutter_pcm_sound/android/src/main/java/com/lib/flutter_pcm_sound/FlutterPcmSoundPlugin.java:199-203`
 - Modify: `packages/flutter_pcm_sound/ios/Classes/FlutterPcmSoundPlugin.m:259-263`
-- Modify: `lib/voice/realtime/pcm_player_sink.dart`
+- Modify: `lib/voice/live/pcm_player_sink.dart`
 - Test: `test/voice/pcm_player_sink_test.dart`
 
 **Interfaces:**
@@ -310,7 +310,7 @@ iOS `FlutterPcmSoundPlugin.m`，在 `else if([@"release" ...` 之前加：
 
 - [ ] **Step 4: `PcmEngine` 和 `PcmPlayerSink`**
 
-`lib/voice/realtime/pcm_player_sink.dart`：`PcmEngine` 接口里 `reset()` 之后加
+`lib/voice/live/pcm_player_sink.dart`：`PcmEngine` 接口里 `reset()` 之后加
 
 ```dart
   /// 丢弃还没播的数据，引擎保持可用（打断用这个，不要 reset）。
@@ -392,21 +392,21 @@ Expected: 全部 PASS（数量与改前一致；有失败先看是不是别的�
 
 ---
 
-### Task 3: `realtime_socket.dart` 通道
+### Task 3: `live_socket.dart` 通道
 
 **Files:**
-- Create: `lib/voice/realtime/realtime_socket.dart`
-- Modify: `lib/voice/realtime/credential_retry.dart`（补 `const realtimePingInterval = Duration(seconds: 20);`，仓库里原本没有）
+- Create: `lib/voice/live/live_socket.dart`
+- Modify: `lib/voice/live/credential_retry.dart`（补 `const livePingInterval = Duration(seconds: 20);`，仓库里原本没有）
 - Test: `test/voice/realtime_socket_test.dart`
 
 **Interfaces:**
-- Consumes: `lib/voice/realtime/credential_retry.dart` 的 `connectWithCredentialRetry`、`isCredentialRejection`；`QwenRealtimeCredential.authorizationHeader`。
+- Consumes: `lib/voice/live/credential_retry.dart` 的 `connectWithCredentialRetry`、`isCredentialRejection`；`QwenLiveCredential.authorizationHeader`。
 - Produces:
-  - `abstract interface class RealtimeTransport { Stream<String> get messages; void send(String json); Future<void> close(); }`
-  - `typedef TransportFactory = Future<RealtimeTransport> Function({required QwenRealtimeCredential credential, required String model});`
+  - `abstract interface class LiveTransport { Stream<String> get messages; void send(String json); Future<void> close(); }`
+  - `typedef TransportFactory = Future<LiveTransport> Function({required QwenLiveCredential credential, required String model});`
   - `typedef WebSocketDial = Future<WebSocket> Function(Uri uri, String authorization);`
-  - `Future<RealtimeTransport> openQwenSocket({required QwenRealtimeCredential credential, required String model, WebSocketDial? dial})`
-  - `Future<QwenRealtimeCredential> fetchRealtimeCredential({bool forceRefresh = false})`（调试 Key 优先，否则走后台）
+  - `Future<LiveTransport> openQwenSocket({required QwenLiveCredential credential, required String model, WebSocketDial? dial})`
+  - `Future<QwenLiveCredential> fetchLiveCredential({bool forceRefresh = false})`（调试 Key 优先，否则走后台）
   - `String applyRealtimeModel(String url, String model)`
 
 - [ ] **Step 1: 写失败的测试**
@@ -417,8 +417,8 @@ Expected: 全部 PASS（数量与改前一致；有失败先看是不是别的�
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
-import 'package:flutter_lina/voice/realtime/realtime_socket.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// 只为了拿到一个 WebSocket 实例；不会被真的用。
@@ -439,12 +439,12 @@ void main() {
     final seen = <Uri>[];
     final auth = <String>[];
     final transport = await openQwenSocket(
-      credential: const QwenRealtimeCredential(
+      credential: const QwenLiveCredential(
         token: 'st-abc',
         websocketUrl:
-            'wss://h.test/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-plus',
+            'wss://h.test/api-ws/v1/realtime?model=qwen-audio-3.1-live',
       ),
-      model: 'qwen-audio-3.1-realtime-flash',
+      model: 'qwen-audio-3.1-live',
       dial: (uri, authorization) async {
         seen.add(uri);
         auth.add(authorization);
@@ -453,7 +453,7 @@ void main() {
     );
     expect(seen.single.host, 'h.test');
     expect(seen.single.path, '/api-ws/v1/realtime');
-    expect(seen.single.queryParameters['model'], 'qwen-audio-3.1-realtime-flash');
+    expect(seen.single.queryParameters['model'], 'qwen-audio-3.1-live');
     expect(auth.single, 'Bearer st-abc');
     await transport.close();
   });
@@ -470,31 +470,31 @@ void main() {
 - [ ] **Step 2: 运行确认失败**
 
 Run: `flutter test test/voice/realtime_socket_test.dart`
-Expected: 编译失败，`realtime_socket.dart` 不存在。
+Expected: 编译失败，`live_socket.dart` 不存在。
 
 - [ ] **Step 3: 实现**
 
-`lib/voice/realtime/realtime_socket.dart`：
+`lib/voice/live/live_socket.dart`：
 
 ```dart
 import 'dart:async';
 import 'dart:io';
 
-import '../../api/business/qwen_realtime_api.dart';
-import '../../models/qwen_realtime_credential.dart';
+import '../../api/business/qwen_live_api.dart';
+import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'credential_retry.dart';
 
 /// 与千问之间的 JSON 文本通道。抽出来是为了让协议层可以用假通道做单测。
-abstract interface class RealtimeTransport {
+abstract interface class LiveTransport {
   Stream<String> get messages;
   void send(String json);
   Future<void> close();
 }
 
 typedef TransportFactory =
-    Future<RealtimeTransport> Function({
-      required QwenRealtimeCredential credential,
+    Future<LiveTransport> Function({
+      required QwenLiveCredential credential,
       required String model,
     });
 
@@ -504,19 +504,19 @@ typedef WebSocketDial = Future<WebSocket> Function(Uri uri, String authorization
 /// 长期 Key 只在编译时注入，不进仓库、不进日志。正式包不传，走后台下发的临时 Key。
 const qwenDebugApiKey = String.fromEnvironment('LINA_QWEN_API_KEY');
 const qwenDefaultWsUrl =
-    'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash';
+    'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen-audio-3.1-live';
 
-Future<QwenRealtimeCredential> fetchRealtimeCredential({
+Future<QwenLiveCredential> fetchLiveCredential({
   bool forceRefresh = false,
 }) async {
   if (qwenDebugApiKey.isNotEmpty) {
-    return const QwenRealtimeCredential(
-      model: 'qwen-audio-3.1-realtime-flash',
+    return const QwenLiveCredential(
+      model: 'qwen-audio-3.1-live',
       token: qwenDebugApiKey,
       websocketUrl: qwenDefaultWsUrl,
     );
   }
-  return fetchQwenRealtimeCredential(forceRefresh: forceRefresh);
+  return fetchQwenLiveCredential(forceRefresh: forceRefresh);
 }
 
 /// 后台下发的地址带的是别的模型，换成 [model]，其余查询参数保留。
@@ -529,8 +529,8 @@ String applyRealtimeModel(String url, String model) {
 
 /// 用凭证建连。凭证重试（被拒强刷一次、握手 10 秒超时、迟到连接关掉）
 /// 由调用方通过 [connectWithCredentialRetry] 负责，这里只管一次握手。
-Future<RealtimeTransport> openQwenSocket({
-  required QwenRealtimeCredential credential,
+Future<LiveTransport> openQwenSocket({
+  required QwenLiveCredential credential,
   required String model,
   WebSocketDial? dial,
 }) async {
@@ -538,14 +538,14 @@ Future<RealtimeTransport> openQwenSocket({
   // 只记主机和模型，不记凭证。
   linaLog('net', '连接语音服务 ${uri.host} model=$model');
   final socket = await (dial ?? _dial)(uri, credential.authorizationHeader);
-  socket.pingInterval = realtimePingInterval;
+  socket.pingInterval = livePingInterval;
   return _SocketTransport(socket);
 }
 
 Future<WebSocket> _dial(Uri uri, String authorization) =>
     WebSocket.connect(uri.toString(), headers: {'Authorization': authorization});
 
-class _SocketTransport implements RealtimeTransport {
+class _SocketTransport implements LiveTransport {
   _SocketTransport(this._socket);
 
   final WebSocket _socket;
@@ -568,23 +568,23 @@ Expected: PASS，2 个测试。
 
 ---
 
-### Task 4: `realtime_session.dart` 协议层
+### Task 4: `live_session.dart` 协议层
 
 只做三件事：建会话、上行（音频切片 / 建条目 / 触发 / 取消）、下行（JSON 解析成类型化事件）。不含业务逻辑。
 
 **Files:**
-- Create: `lib/voice/realtime/realtime_session.dart`
+- Create: `lib/voice/live/live_session.dart`
 - Create: `test/voice/fake_transport.dart`（桥接、对话页、通话测试共用的假通道）
 - Test: `test/voice/realtime_session_test.dart`
 
 **Interfaces:**
-- Consumes: Task 3 的 `RealtimeTransport`。
+- Consumes: Task 3 的 `LiveTransport`。
 - Produces:
-  - 类型化事件（`sealed class RealtimeEvent`）：`SpeechStarted()`、`SpeechStopped(String? reason)`、`UserHeard(String text)`、`AmbientTranscript(String text)`、`ResponseCreated(String responseId)`、`CoachTextDelta(String responseId, String text)`、`CoachTextDone(String responseId, String text)`、`CoachAudioDelta(String responseId, Uint8List pcm)`、`FunctionCallRequested(String callId, String name, Map<String, Object?> arguments)`、`ResponseFinished(String responseId, String status)`、`ServerError(String type, String code, String message)`、`UnknownEvent(String type)`
-  - `RealtimeEvent parseRealtimeEvent(String raw)`
-  - `class RealtimeSession`：
-    - `RealtimeSession({required RealtimeTransport transport, String logArea = 'train', List<Map<String, Object?>>? history})`（`history` 由调用方持有并传入，重建会话后历史不丢）
-    - `Stream<RealtimeEvent> get events`
+  - 类型化事件（`sealed class LiveEvent`）：`SpeechStarted()`、`SpeechStopped(String? reason)`、`UserHeard(String text)`、`AmbientTranscript(String text)`、`ResponseCreated(String responseId)`、`CoachTextDelta(String responseId, String text)`、`CoachTextDone(String responseId, String text)`、`CoachAudioDelta(String responseId, Uint8List pcm)`、`FunctionCallRequested(String callId, String name, Map<String, Object?> arguments)`、`ResponseFinished(String responseId, String status)`、`ServerError(String type, String code, String message)`、`UnknownEvent(String type)`
+  - `LiveEvent parseLiveEvent(String raw)`
+  - `class LiveSession`：
+    - `LiveSession({required LiveTransport transport, String logArea = 'train', List<Map<String, Object?>>? history})`（`history` 由调用方持有并传入，重建会话后历史不丢）
+    - `Stream<LiveEvent> get events`
     - `Future<void> get closed`（意外断开时完成；自己 `close()` 不触发）
     - `Future<void> configure({required String instructions, List<Map<String, Object?>> tools = const [], required Map<String, Object?>? turnDetection, String? voice})`
     - `Future<void> updateInstructions(String instructions, {Duration timeout = const Duration(seconds: 3)})`（服务端回 error 时抛错）
@@ -603,19 +603,19 @@ Expected: PASS，2 个测试。
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
-import 'package:flutter_lina/voice/realtime/realtime_socket.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 
-Future<QwenRealtimeCredential> stubCredential({bool forceRefresh = false}) =>
+Future<QwenLiveCredential> stubCredential({bool forceRefresh = false}) =>
     Future.value(
-      const QwenRealtimeCredential(
+      const QwenLiveCredential(
         token: 'st-test',
         websocketUrl: 'wss://h.test/api-ws/v1/realtime?model=plus',
       ),
     );
 
 /// 像真服务端一样回应客户端事件的假通道。
-class FakeTransport implements RealtimeTransport {
+class FakeTransport implements LiveTransport {
   FakeTransport({this.autoReply = true}) {
     // 真服务端建连后立刻发 session.created：等有人监听再发，免得早一步丢了。
     controller.onListen = () {
@@ -735,20 +735,20 @@ class FakeTransport implements RealtimeTransport {
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_lina/voice/realtime/realtime_session.dart';
+import 'package:flutter_lina/voice/live/live_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';
 
-RealtimeSession sessionOf(FakeTransport t) =>
-    RealtimeSession(transport: t, logArea: 'test');
+LiveSession sessionOf(FakeTransport t) =>
+    LiveSession(transport: t, logArea: 'test');
 
 Uint8List audio(int n) => Uint8List(n);
 
 void main() {
   group('事件解析', () {
-    RealtimeEvent parse(Map<String, Object?> fields) =>
-        parseRealtimeEvent(jsonEncode(fields));
+    LiveEvent parse(Map<String, Object?> fields) =>
+        parseLiveEvent(jsonEncode(fields));
 
     test('每种服务端事件解析成对应的类型化事件', () {
       expect(parse({'type': 'input_audio_buffer.speech_started'}), isA<SpeechStarted>());
@@ -816,7 +816,7 @@ void main() {
 
     test('未知类型和坏 JSON 不抛异常，归为 unknown', () {
       expect(parse({'type': 'rate_limits.updated'}), isA<UnknownEvent>());
-      expect(parseRealtimeEvent('not json'), isA<UnknownEvent>());
+      expect(parseLiveEvent('not json'), isA<UnknownEvent>());
       expect(
         parse({'type': 'response.output_item.done', 'item': {'type': 'message'}}),
         isA<UnknownEvent>(),
@@ -1073,11 +1073,11 @@ void main() {
 - [ ] **Step 3: 运行确认失败**
 
 Run: `flutter test test/voice/realtime_session_test.dart`
-Expected: 编译失败，`realtime_session.dart` 不存在。
+Expected: 编译失败，`live_session.dart` 不存在。
 
 - [ ] **Step 4: 实现协议层**
 
-`lib/voice/realtime/realtime_session.dart`：
+`lib/voice/live/live_session.dart`：
 
 ```dart
 import 'dart:async';
@@ -1085,10 +1085,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../utils/lina_log.dart';
-import 'realtime_socket.dart';
+import 'live_socket.dart';
 
 /// 等服务端建会话 / 确认更新的最长时间。
-const realtimeSessionTimeout = Duration(seconds: 10);
+const liveSessionTimeout = Duration(seconds: 10);
 
 /// 每帧 40ms：16000Hz × 2 字节 × 0.04s。
 const audioFrameBytes = 1280;
@@ -1096,57 +1096,57 @@ const audioFrameBytes = 1280;
 /// 回放用：最近这些条用户/教练文本（约 10 轮）。
 const historyLimit = 20;
 
-sealed class RealtimeEvent {
-  const RealtimeEvent();
+sealed class LiveEvent {
+  const LiveEvent();
 }
 
 /// 用户开口。服务端判定的人声起点，会自己取消正在生成的回复。
-class SpeechStarted extends RealtimeEvent {
+class SpeechStarted extends LiveEvent {
   const SpeechStarted();
 }
 
 /// 用户停下。`reason = turn_invalid` 表示这轮被判为无意义，不会触发回复。
-class SpeechStopped extends RealtimeEvent {
+class SpeechStopped extends LiveEvent {
   const SpeechStopped(this.reason);
   final String? reason;
 }
 
 /// 用户这句话的完整转写。
-class UserHeard extends RealtimeEvent {
+class UserHeard extends LiveEvent {
   const UserHeard(this.text);
   final String text;
 }
 
 /// 无意义声音（“嗯”“啊”）的转写，不触发回复。
-class AmbientTranscript extends RealtimeEvent {
+class AmbientTranscript extends LiveEvent {
   const AmbientTranscript(this.text);
   final String text;
 }
 
-class ResponseCreated extends RealtimeEvent {
+class ResponseCreated extends LiveEvent {
   const ResponseCreated(this.responseId);
   final String responseId;
 }
 
-class CoachTextDelta extends RealtimeEvent {
+class CoachTextDelta extends LiveEvent {
   const CoachTextDelta(this.responseId, this.text);
   final String responseId;
   final String text;
 }
 
-class CoachTextDone extends RealtimeEvent {
+class CoachTextDone extends LiveEvent {
   const CoachTextDone(this.responseId, this.text);
   final String responseId;
   final String text;
 }
 
-class CoachAudioDelta extends RealtimeEvent {
+class CoachAudioDelta extends LiveEvent {
   const CoachAudioDelta(this.responseId, this.pcm);
   final String responseId;
   final Uint8List pcm;
 }
 
-class FunctionCallRequested extends RealtimeEvent {
+class FunctionCallRequested extends LiveEvent {
   const FunctionCallRequested(this.callId, this.name, this.arguments);
   final String callId;
   final String name;
@@ -1154,25 +1154,25 @@ class FunctionCallRequested extends RealtimeEvent {
 }
 
 /// 回复结束。`status` 正常是 `completed`，被打断是 `cancelled`。
-class ResponseFinished extends RealtimeEvent {
+class ResponseFinished extends LiveEvent {
   const ResponseFinished(this.responseId, this.status);
   final String responseId;
   final String status;
 }
 
-class ServerError extends RealtimeEvent {
+class ServerError extends LiveEvent {
   const ServerError(this.type, this.code, this.message);
   final String type;
   final String code;
   final String message;
 }
 
-class UnknownEvent extends RealtimeEvent {
+class UnknownEvent extends LiveEvent {
   const UnknownEvent(this.type);
   final String type;
 }
 
-RealtimeEvent parseRealtimeEvent(String raw) {
+LiveEvent parseLiveEvent(String raw) {
   final Object? decoded;
   try {
     decoded = jsonDecode(raw);
@@ -1183,7 +1183,7 @@ RealtimeEvent parseRealtimeEvent(String raw) {
   return parseRealtimeMap(Map<String, Object?>.from(decoded));
 }
 
-RealtimeEvent parseRealtimeMap(Map<String, Object?> json) {
+LiveEvent parseRealtimeMap(Map<String, Object?> json) {
   final type = json['type'] as String? ?? '';
   final response = json['response'];
   // response.created / done 把 id 放在 response 里，其余事件放在顶层 response_id。
@@ -1255,8 +1255,8 @@ Map<String, Object?> _arguments(Object? raw) {
   return const {};
 }
 
-class RealtimeSession {
-  RealtimeSession({
+class LiveSession {
+  LiveSession({
     required this.transport,
     this.logArea = 'train',
     List<Map<String, Object?>>? history,
@@ -1268,9 +1268,9 @@ class RealtimeSession {
     );
   }
 
-  final RealtimeTransport transport;
+  final LiveTransport transport;
   final String logArea;
-  final _events = StreamController<RealtimeEvent>.broadcast(sync: true);
+  final _events = StreamController<LiveEvent>.broadcast(sync: true);
   final _link = Completer<void>();
   late final StreamSubscription<String> _sub;
   final _buffer = BytesBuilder(copy: false);
@@ -1283,7 +1283,7 @@ class RealtimeSession {
   /// 由桥接层持有并传进来，这样重建会话后历史还在。
   final List<Map<String, Object?>> history;
 
-  Stream<RealtimeEvent> get events => _events.stream;
+  Stream<LiveEvent> get events => _events.stream;
 
   /// 连接断开时完成。自己 [close] 时不会触发。
   Future<void> get closed => _link.future;
@@ -1293,7 +1293,7 @@ class RealtimeSession {
   }
 
   void _onMessage(String raw) {
-    final event = parseRealtimeEvent(raw);
+    final event = parseLiveEvent(raw);
     switch (event) {
       case UnknownEvent(type: 'session.created'):
         _sessionCreated = true;
@@ -1335,7 +1335,7 @@ class RealtimeSession {
     _created = created;
     _updated = updated;
     try {
-      if (!_sessionCreated) await created.future.timeout(realtimeSessionTimeout);
+      if (!_sessionCreated) await created.future.timeout(liveSessionTimeout);
       _send({
         'type': 'session.update',
         'session': {
@@ -1350,7 +1350,7 @@ class RealtimeSession {
           if (voice != null && voice.isNotEmpty) 'voice': voice,
         },
       });
-      await updated.future.timeout(realtimeSessionTimeout);
+      await updated.future.timeout(liveSessionTimeout);
     } finally {
       _created = null;
       _updated = null;
@@ -1479,7 +1479,7 @@ Expected: PASS，15 个测试。
 ### Task 5: 「用户只听到哪」与提示词规则
 
 **Files:**
-- Create: `lib/voice/realtime/heard_up_to.dart`
+- Create: `lib/voice/live/heard_up_to.dart`
 - Modify: `lib/coach/coach_prompts.dart:171`
 - Test: `test/voice/heard_up_to_test.dart`
 
@@ -1491,7 +1491,7 @@ Expected: PASS，15 个测试。
 `test/voice/heard_up_to_test.dart`：
 
 ```dart
-import 'package:flutter_lina/voice/realtime/heard_up_to.dart';
+import 'package:flutter_lina/voice/live/heard_up_to.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -1536,7 +1536,7 @@ Expected: 编译失败，文件不存在。
 
 - [ ] **Step 3: 实现**
 
-`lib/voice/realtime/heard_up_to.dart`：
+`lib/voice/live/heard_up_to.dart`：
 
 ```dart
 /// 用户实际听到的部分：按已播比例截到最后一个句读；全播完则只去掉末尾标点。
@@ -1588,20 +1588,20 @@ Expected: PASS。
 
 ---
 
-### Task 6: `QwenRealtimeBridge` 会话桥
+### Task 6: `QwenLiveBridge` 会话桥
 
-实现现有 `RealtimeBridge`，替换 `NuiRealtimeBridge`。从旧文件原样保留：发声槽与优先级（`voice_slot.dart`）、观察过期作废、补发回复（`_queueReply` / `_flushPendingReply`）、泄露拦截与补发一次、延迟记录、静音。换掉的：SDK 网关 → `RealtimeSession`；本地 VAD / AEC 参考定时器全部删除；App 主动打断时回复在生成中就发 `response.cancel`；用户插话时写一条「只听到哪」的系统消息；断线自动重连一次并回放历史。
+实现现有 `LiveBridge`，替换 `NuiLiveBridge`。从旧文件原样保留：发声槽与优先级（`voice_slot.dart`）、观察过期作废、补发回复（`_queueReply` / `_flushPendingReply`）、泄露拦截与补发一次、延迟记录、静音。换掉的：SDK 网关 → `LiveSession`；本地 VAD / AEC 参考定时器全部删除；App 主动打断时回复在生成中就发 `response.cancel`；用户插话时写一条「只听到哪」的系统消息；断线自动重连一次并回放历史。
 
 **Files:**
-- Create: `lib/voice/realtime/qwen_realtime_bridge.dart`
-- Modify: `lib/voice/realtime/realtime_bridge.dart`（公共常量）
-- Test: `test/voice/qwen_realtime_bridge_test.dart`
+- Create: `lib/voice/live/qwen_live_bridge.dart`
+- Modify: `lib/voice/live/live_bridge.dart`（公共常量）
+- Test: `test/voice/qwen_live_bridge_test.dart`
 
 **Interfaces:**
-- Consumes: Task 3 `TransportFactory`、`openQwenSocket`、`fetchRealtimeCredential`；Task 4 `RealtimeSession` 与 `RealtimeEvent`；Task 5 `heardUpTo`、`interruptedNotice`。
+- Consumes: Task 3 `TransportFactory`、`openQwenSocket`、`fetchLiveCredential`；Task 4 `LiveSession` 与 `LiveEvent`；Task 5 `heardUpTo`、`interruptedNotice`。
 - Produces:
-  - `class QwenRealtimeBridge implements RealtimeBridge`，构造参数：`required AudioSink audioSink`、`TransportFactory? transportFactory`、`Future<QwenRealtimeCredential> Function({bool forceRefresh})? credentialFetch`、`String model = defaultRealtimeModel`、`String voice = coachVoiceDefault`、`Duration cancelWait = const Duration(milliseconds: 1500)`、`String logArea = 'train'`、`LeakDetector? leakDetector`、`LatencyLog? latencyLog`、`int Function()? nowMs`；成员 `void setOutputMuted(bool)`、`static List<Map<String, Object?>> toRealtimeTools(List<ToolDef>)`
-  - `realtime_bridge.dart` 新增顶层常量：`const defaultRealtimeModel = 'qwen-audio-3.1-realtime-flash'`、`const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE')`；`nuiSessionStartTimeout` 从公共接口移出，平移到仍在用它的旧 NUI 文件里（Task 10 随旧文件一起移出），这样旧测试还能编译。
+  - `class QwenLiveBridge implements LiveBridge`，构造参数：`required AudioSink audioSink`、`TransportFactory? transportFactory`、`Future<QwenLiveCredential> Function({bool forceRefresh})? credentialFetch`、`String model = defaultLiveModel`、`String voice = coachVoiceDefault`、`Duration cancelWait = const Duration(milliseconds: 1500)`、`String logArea = 'train'`、`LeakDetector? leakDetector`、`LatencyLog? latencyLog`、`int Function()? nowMs`；成员 `void setOutputMuted(bool)`、`static List<Map<String, Object?>> toLiveTools(List<ToolDef>)`
+  - `live_bridge.dart` 新增顶层常量：`const defaultLiveModel = 'qwen-audio-3.1-live'`、`const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE')`；`nuiSessionStartTimeout` 从公共接口移出，平移到仍在用它的旧 NUI 文件里（Task 10 随旧文件一起移出），这样旧测试还能编译。
   - `String stripStageCues(String)` 随文件迁到这里。
 
 - [ ] **Step 1: 写假通道工厂（补到测试公共件）**
@@ -1621,16 +1621,16 @@ TransportFactory transportChain(FakeTransport first, FakeTransport second) =>
 
 - [ ] **Step 2: 写失败的测试**
 
-`test/voice/qwen_realtime_bridge_test.dart`：
+`test/voice/qwen_live_bridge_test.dart`：
 
 ```dart
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/leak_detector.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/leak_detector.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';
@@ -1673,7 +1673,7 @@ List<Map<String, Object?>> systemNotes(FakeTransport t) => [
 void main() {
   late FakeTransport transport;
   late FakeSink sink;
-  late QwenRealtimeBridge bridge;
+  late QwenLiveBridge bridge;
   late List<BridgeEvent> events;
   late int clock;
 
@@ -1681,7 +1681,7 @@ void main() {
     transport = FakeTransport();
     sink = FakeSink();
     clock = 0;
-    bridge = QwenRealtimeBridge(
+    bridge = QwenLiveBridge(
       transportFactory: transportFor(transport),
       audioSink: sink,
       credentialFetch: stubCredential,
@@ -1703,7 +1703,7 @@ void main() {
   group('connect 与工具格式', () {
     test('connect 等到 session.updated 才返回', () async {
       final slow = FakeTransport(autoReply: false);
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: transportFor(slow),
         audioSink: FakeSink(),
         credentialFetch: stubCredential,
@@ -1751,7 +1751,7 @@ void main() {
           },
         ),
       ];
-      final converted = QwenRealtimeBridge.toRealtimeTools(tools);
+      final converted = QwenLiveBridge.toLiveTools(tools);
       expect(converted.single['type'], 'function');
       final fn = converted.single['function'] as Map;
       expect(fn['name'], 'start_set');
@@ -1767,7 +1767,7 @@ void main() {
           'message': 'voice not found',
         };
       final ok = FakeTransport();
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: ({required credential, required model}) async =>
             rejected.closed ? ok : rejected,
         audioSink: FakeSink(),
@@ -2035,7 +2035,7 @@ void main() {
     test('server_error：自动重连一次，回放历史，发 Reconnected', () async {
       final first = FakeTransport();
       final second = FakeTransport();
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: transportChain(first, second),
         audioSink: FakeSink(),
         credentialFetch: stubCredential,
@@ -2073,7 +2073,7 @@ void main() {
 
     test('连接直接断开且重连失败：发 Disconnected', () async {
       final first = FakeTransport();
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: ({required credential, required model}) async =>
             first.closed ? throw StateError('network down') : first,
         audioSink: FakeSink(),
@@ -2152,7 +2152,7 @@ void main() {
     test('热更新被拒：关闭旧连接，用新指令重建并回放历史', () async {
       final first = FakeTransport();
       final second = FakeTransport();
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: transportChain(first, second),
         audioSink: FakeSink(),
         credentialFetch: stubCredential,
@@ -2202,16 +2202,16 @@ void main() {
 
 - [ ] **Step 3: 运行确认失败**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`
-Expected: 编译失败，`qwen_realtime_bridge.dart` 不存在。
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`
+Expected: 编译失败，`qwen_live_bridge.dart` 不存在。
 
 - [ ] **Step 4: 公共常量**
 
-`lib/voice/realtime/realtime_bridge.dart`：把第 9–10 行（`nuiSessionStartTimeout` 及其注释）移到 `nui_realtime_bridge.dart` 顶层（`nui_chat_client.dart` 从那里 import），`enum ListenMode` 之后加：
+`lib/voice/live/live_bridge.dart`：把第 9–10 行（`nuiSessionStartTimeout` 及其注释）移到 `nui_live_bridge.dart` 顶层（`nui_chat_client.dart` 从那里 import），`enum ListenMode` 之后加：
 
 ```dart
 /// 实时双工模型。
-const defaultRealtimeModel = 'qwen-audio-3.1-realtime-flash';
+const defaultLiveModel = 'qwen-audio-3.1-live';
 
 /// Lina 的音色（服务端音色名）。为空时用服务端默认音色。
 /// 构建时可用 `--dart-define=LINA_COACH_VOICE=<音色名>` 指定。
@@ -2222,22 +2222,22 @@ const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
 
 - [ ] **Step 5: 实现会话桥**
 
-`lib/voice/realtime/qwen_realtime_bridge.dart`：
+`lib/voice/live/qwen_live_bridge.dart`：
 
 ```dart
 import 'dart:async';
 import 'dart:typed_data';
 
-import '../../models/qwen_realtime_credential.dart';
+import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'audio_sink.dart';
 import 'credential_retry.dart' show connectWithCredentialRetry;
 import 'heard_up_to.dart';
 import 'latency_log.dart';
 import 'leak_detector.dart';
-import 'realtime_bridge.dart';
-import 'realtime_session.dart';
-import 'realtime_socket.dart';
+import 'live_bridge.dart';
+import 'live_session.dart';
+import 'live_socket.dart';
 import 'voice_slot.dart';
 
 /// 去掉模型自己编的舞台提示，比如“[说话]”“【停顿】”“（笑）”。
@@ -2263,13 +2263,13 @@ const _unplayedThresholdMs = 200;
 ///   他没听完的那句话记一条系统消息，模型不复述；
 /// - App 主动打断（静音、泄露拦截、新观察替换）：回复生成中才发 response.cancel；
 /// - 断线自动重连一次，回放最近 10 轮对话。
-class QwenRealtimeBridge implements RealtimeBridge {
-  QwenRealtimeBridge({
+class QwenLiveBridge implements LiveBridge {
+  QwenLiveBridge({
     required this.audioSink,
     TransportFactory? transportFactory,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-    this.model = defaultRealtimeModel,
+    this.model = defaultLiveModel,
     this.voice = coachVoiceDefault,
     this.cancelWait = const Duration(milliseconds: 1500),
     this.logArea = 'train',
@@ -2277,13 +2277,13 @@ class QwenRealtimeBridge implements RealtimeBridge {
     LatencyLog? latencyLog,
     int Function()? nowMs,
   }) : _transportFactory = transportFactory ?? openQwenSocket,
-       _credentialFetch = credentialFetch ?? fetchRealtimeCredential,
+       _credentialFetch = credentialFetch ?? fetchLiveCredential,
        _leakOverride = leakDetector,
        latency = latencyLog ?? LatencyLog(),
        _nowMs = nowMs ?? _defaultClock();
 
   final TransportFactory _transportFactory;
-  final Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  final Future<QwenLiveCredential> Function({bool forceRefresh})
   _credentialFetch;
   final AudioSink audioSink;
   final LatencyLog latency;
@@ -2326,8 +2326,8 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   final LeakDetector? _leakOverride;
   LeakDetector _leak = LeakDetector();
-  RealtimeSession? _session;
-  StreamSubscription<RealtimeEvent>? _sub;
+  LiveSession? _session;
+  StreamSubscription<LiveEvent>? _sub;
   List<ToolDef> _tools = const [];
   String _prompt = '';
   int _nextId = 0;
@@ -2398,7 +2398,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
   Stream<BridgeEvent> get events => _events.stream;
 
   /// 工具定义转服务端的 function 嵌套格式。
-  static List<Map<String, Object?>> toRealtimeTools(List<ToolDef> tools) => [
+  static List<Map<String, Object?>> toLiveTools(List<ToolDef> tools) => [
     for (final t in tools)
       {
         'type': 'function',
@@ -2443,7 +2443,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
             credential: credential,
             model: model,
           );
-          final session = RealtimeSession(
+          final session = LiveSession(
             transport: transport,
             history: _history,
             logArea: logArea,
@@ -2454,7 +2454,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
           try {
             await session.configure(
               instructions: _prompt,
-              tools: toRealtimeTools(_tools),
+              tools: toLiveTools(_tools),
               turnDetection: const {'type': 'smart_turn_v2'},
               voice: _sendVoice ? voice : null,
             );
@@ -2476,7 +2476,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
     }
   }
 
-  void _onLinkLost(RealtimeSession session) {
+  void _onLinkLost(LiveSession session) {
     if (_closed || !identical(_session, session)) return;
     linaLog(logArea, '连接断开，自动重连');
     final wasConnected = _connected;
@@ -2703,7 +2703,7 @@ class QwenRealtimeBridge implements RealtimeBridge {
 
   // ── 服务端事件 ────────────────────────────────────────
 
-  void _onEvent(RealtimeEvent e) {
+  void _onEvent(LiveEvent e) {
     switch (e) {
       case ResponseCreated(:final responseId):
         _onResponseStarted();
@@ -3055,14 +3055,14 @@ class _PendingReply {
 
 - [ ] **Step 6: 运行确认通过**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`
 Expected: PASS，全部测试（约 30 个）。
 
 逐条失败时先读失败信息对照上面的行为表，不要为了过测试改断言，除非是测试本身写错了期望。
 
 - [ ] **Step 7: 静态检查**
 
-Run: `dart analyze lib/voice/realtime/qwen_realtime_bridge.dart lib/voice/realtime/realtime_session.dart lib/voice/realtime/realtime_socket.dart test/voice`
+Run: `dart analyze lib/voice/live/qwen_live_bridge.dart lib/voice/live/live_session.dart lib/voice/live/live_socket.dart test/voice`
 Expected: No issues found.
 
 #### Task 6 修复轮 1（评审裁定，必须做）
@@ -3073,7 +3073,7 @@ Expected: No issues found.
 
 `_onResponseStarted` 的 else 分支本意只针对「刚触发就被 App 丢弃」的回复。
 用 `_createInFlight` 区分来源：用户插话时回复早就开始了（`_createInFlight == false`），
-在途的字幕/工具调用到达时不该催服务端取消。整体替换 `qwen_realtime_bridge.dart` 的
+在途的字幕/工具调用到达时不该催服务端取消。整体替换 `qwen_live_bridge.dart` 的
 `_onResponseStarted`：
 
 ```dart
@@ -3137,7 +3137,7 @@ Expected: No issues found.
           throw StateError('会话已作废');
         }
         _retireSession();
-        final session = RealtimeSession(
+        final session = LiveSession(
           transport: transport,
           history: _history,
           logArea: logArea,
@@ -3148,7 +3148,7 @@ Expected: No issues found.
         try {
           await session.configure(
             instructions: _prompt,
-            tools: toRealtimeTools(_tools),
+            tools: toLiveTools(_tools),
             turnDetection: const {'type': 'smart_turn_v2'},
             voice: _sendVoice ? voice : null,
           );
@@ -3186,18 +3186,18 @@ Expected: No issues found.
 
 **修复 4：`stripStageCues` 不要两份。**
 
-`lib/voice/realtime/nui_realtime_bridge.dart` 删掉自己那份定义和它上面的 5 行注释
+`lib/voice/live/nui_live_bridge.dart` 删掉自己那份定义和它上面的 5 行注释
 （第 20–28 行那段），改成从新文件引入并转出去（`nui_chat_client.dart` 仍从这里 show 它）：
 
 ```dart
-import 'qwen_realtime_bridge.dart' show stripStageCues;
+import 'qwen_live_bridge.dart' show stripStageCues;
 
-export 'qwen_realtime_bridge.dart' show stripStageCues;
+export 'qwen_live_bridge.dart' show stripStageCues;
 ```
 
 import 放在其它相对 import 一起，export 放在 import 段之后。
 
-**修复轮 1 的新测试**（加到 `test/voice/qwen_realtime_bridge_test.dart`，
+**修复轮 1 的新测试**（加到 `test/voice/qwen_live_bridge_test.dart`，
 文件顶部补 `import 'dart:async';`）：
 
 前三条加在「用户开口与打断」相关分组里（`只取转写（intentOnly）` 那条测试后面）：
@@ -3255,7 +3255,7 @@ import 放在其它相对 import 一起，export 放在 import 段之后。
       final third = FakeTransport();
       final gate = Completer<void>();
       var opens = 0;
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: ({required credential, required model}) async {
           opens++;
           if (opens == 1) return first;
@@ -3290,7 +3290,7 @@ import 放在其它相对 import 一起，export 放在 import 段之后。
     test('建连过程中 close：晚到的通道也要关掉', () async {
       final gate = Completer<void>();
       final t = FakeTransport();
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         transportFactory: ({required credential, required model}) async {
           await gate.future;
           return t;
@@ -3309,12 +3309,12 @@ import 放在其它相对 import 一起，export 放在 import 段之后。
 
 - [ ] **修复轮 1 Step A：先跑新测试确认红**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`
 Expected: 上面 5 条新测试 FAIL（其余原有用例仍 PASS）。
 
 - [ ] **修复轮 1 Step B：按上面四处改代码，再跑**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`
 Expected: PASS，全部用例。
 
 - [ ] **修复轮 1 Step C：全量 + 静态检查**
@@ -3324,7 +3324,7 @@ Expected: 全量 PASS（基线 1472 + 5 = 1477），analyze No issues found.
 
 #### Task 6 修复轮 2（复评 Minor 收口，必须做）
 
-只改 `lib/voice/realtime/qwen_realtime_bridge.dart` 和 `test/voice/qwen_realtime_bridge_test.dart`，三处：
+只改 `lib/voice/live/qwen_live_bridge.dart` 和 `test/voice/qwen_live_bridge_test.dart`，三处：
 
 **1. 过期作废要取消回复**（修复轮 1 把这条路径唯一的取消入口去掉了，属于回退）。
 `_onAudioData` 的过期分支整体替换为：
@@ -3370,19 +3370,19 @@ Expected: 全量 PASS（基线 1472 + 5 = 1477），analyze No issues found.
 
 - [ ] **修复轮 2 Step A：先跑确认红**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`
 Expected: `过期观察的首包到达时作废不播` FAIL（cancel 数量 0），其余 PASS。
 
 - [ ] **修复轮 2 Step B：改完再跑 + 全量 + 静态检查**
 
-Run: `flutter test test/voice/qwen_realtime_bridge_test.dart`、`flutter test`、`dart analyze`
+Run: `flutter test test/voice/qwen_live_bridge_test.dart`、`flutter test`、`dart analyze`
 Expected: 37/37；全量 1477 PASS；No issues found.
 
 ---
 
-### Task 7: 训练教练和来电通话换用 `QwenRealtimeBridge`
+### Task 7: 训练教练和来电通话换用 `QwenLiveBridge`
 
-两个全双工入口只换实现，`RealtimeBridge` 接口不变。
+两个全双工入口只换实现，`LiveBridge` 接口不变。
 
 **Files:**
 - Modify: `lib/coach/coach_runtime.dart:8, 219-223, 390-394`
@@ -3391,13 +3391,13 @@ Expected: 37/37；全量 1477 PASS；No issues found.
 - Test: `test/call/call_session_test.dart`（导入区 + 第 330–373 行 `speaker and echo` 整组）
 
 **Interfaces:**
-- Consumes: Task 3 `TransportFactory`；Task 4 `FakeTransport`、`stubCredential`、`transportFor`（`test/voice/fake_transport.dart`）；Task 6 `QwenRealtimeBridge`。
-- Produces: `CallSession.realBridge({TransportFactory? transportFactory, AudioSink? sink, credentialFetch}) => QwenRealtimeBridge`。Task 9 的真机验收、Task 8 的对话页不依赖它。
+- Consumes: Task 3 `TransportFactory`；Task 4 `FakeTransport`、`stubCredential`、`transportFor`（`test/voice/fake_transport.dart`）；Task 6 `QwenLiveBridge`。
+- Produces: `CallSession.realBridge({TransportFactory? transportFactory, AudioSink? sink, credentialFetch}) => QwenLiveBridge`。Task 9 的真机验收、Task 8 的对话页不依赖它。
 
 - [ ] **Step 1: 改测试**
 
 `test/coach/coach_runtime_test.dart`：
-- 第 11 行 `import 'package:flutter_lina/voice/realtime/nui_realtime_bridge.dart';` 改成 `import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';`
+- 第 11 行 `import 'package:flutter_lina/voice/live/nui_live_bridge.dart';` 改成 `import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';`
 - 删掉第 15 行 `import 'package:lina_realtime_nui/lina_realtime_nui.dart';`
 - 第 17 行 `import '../voice/fake_nui_gateway.dart';` 改成 `import '../voice/fake_transport.dart';`
 - 文件顶部没有 `import 'dart:convert';` 的话补上。
@@ -3415,7 +3415,7 @@ Expected: 37/37；全量 1477 PASS；No issues found.
           prompt: const TrainingPromptInput(),
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
-          bridgeOverride: QwenRealtimeBridge(
+          bridgeOverride: QwenLiveBridge(
             transportFactory: transportFor(transport),
             audioSink: sink,
             credentialFetch: stubCredential,
@@ -3447,7 +3447,7 @@ Expected: 37/37；全量 1477 PASS；No issues found.
 ```
 
 `test/call/call_session_test.dart`：
-- 第 18 行改成 `import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';`
+- 第 18 行改成 `import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';`
 - 第 22 行改成 `import '../voice/fake_transport.dart';`
 
 第 330–373 行 `group('speaker and echo', ...)` 整组替换为：
@@ -3472,7 +3472,7 @@ Expected: 37/37；全量 1477 PASS；No issues found.
     test('switching speaker/earpiece keeps the call running', () async {
       // 全双工下外放/听筒都随时可以打断她，切换只改路由，不改会话。
       final transport = FakeTransport();
-      final real = QwenRealtimeBridge(
+      final real = QwenLiveBridge(
         transportFactory: transportFor(transport),
         audioSink: _NullSink(),
         credentialFetch: stubCredential,
@@ -3499,18 +3499,18 @@ Expected: 37/37；全量 1477 PASS；No issues found.
 - [ ] **Step 2: 运行确认失败**
 
 Run: `flutter test test/coach/coach_runtime_test.dart test/call/call_session_test.dart`
-Expected: 编译失败，`FakeNuiGateway` / `NuiRealtimeBridge` 找不到。
+Expected: 编译失败，`FakeNuiGateway` / `NuiLiveBridge` 找不到。
 
 - [ ] **Step 3: 换实现**
 
 `lib/coach/coach_runtime.dart`：
-- 第 8 行改成 `import '../voice/realtime/qwen_realtime_bridge.dart';`
+- 第 8 行改成 `import '../voice/live/qwen_live_bridge.dart';`
 - 第 219–223 行改成：
 
 ```dart
       final bridge =
           bridgeOverride ??
-          QwenRealtimeBridge(
+          QwenLiveBridge(
             audioSink: PcmPlayerSink(voiceCommunication: true),
           );
 ```
@@ -3520,24 +3520,24 @@ Expected: 编译失败，`FakeNuiGateway` / `NuiRealtimeBridge` 找不到。
 ```dart
   void setCoachMuted(bool muted) {
     final b = bridge;
-    if (b is! QwenRealtimeBridge) return;
+    if (b is! QwenLiveBridge) return;
     b.setOutputMuted(muted);
   }
 ```
 
 `lib/call/call_session.dart`：
-- 第 11 行改成 `import '../voice/realtime/qwen_realtime_bridge.dart';`
+- 第 11 行改成 `import '../voice/live/qwen_live_bridge.dart';`
 - 第 45–57 行改成：
 
 ```dart
   /// 真实通话用的语音桥（直连千问，轮次和打断由服务端裁决）。
   /// 单独拿出来，测试能注入假通道与假凭证。
-  static QwenRealtimeBridge realBridge({
+  static QwenLiveBridge realBridge({
     TransportFactory? transportFactory,
     AudioSink? sink,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-  }) => QwenRealtimeBridge(
+  }) => QwenLiveBridge(
     transportFactory: transportFactory,
     audioSink: sink ?? PcmPlayerSink(voiceCommunication: true),
     credentialFetch: credentialFetch,
@@ -3545,7 +3545,7 @@ Expected: 编译失败，`FakeNuiGateway` / `NuiRealtimeBridge` 找不到。
   );
 ```
 
-`TransportFactory` 定义在 `realtime_socket.dart`，在 `call_session.dart` 导入区加 `import '../voice/realtime/realtime_socket.dart';`。
+`TransportFactory` 定义在 `live_socket.dart`，在 `call_session.dart` 导入区加 `import '../voice/live/live_socket.dart';`。
 
 - [ ] **Step 4: 运行确认通过**
 
@@ -3554,19 +3554,19 @@ Expected: PASS，两个文件全绿（旧 NUI 文件此时还在，但这两个�
 
 ---
 
-### Task 8: 对话页换成 `RealtimeChatClient`
+### Task 8: 对话页换成 `LiveChatClient`
 
 按住说话的页面不再走 SDK。对外接口和 `NuiChatClient` 一致（去掉只有 SDK 才需要的 `micKeepAlive` 和 `gateway`），页面只改类型和工厂参数。
 
 **Files:**
-- Create: `lib/voice/realtime/realtime_chat_client.dart`
+- Create: `lib/voice/live/live_chat_client.dart`
 - Modify: `lib/pages/coach/ai_coach_page.dart:25-26, 61-69, 120-121, 272, 284, 304, 313`
 - Create: `test/voice/realtime_chat_client_test.dart`
 - Modify: `test/coach/ai_coach_page_test.dart`
 
 **Interfaces:**
-- Consumes: Task 3 `TransportFactory`、`openQwenSocket`、`fetchRealtimeCredential`；Task 4 `RealtimeSession` / `RealtimeEvent`；Task 6 `stripStageCues`（`qwen_realtime_bridge.dart`）；`realtime_bridge.dart` 的 `defaultRealtimeModel`、`coachVoiceDefault`。
-- Produces: `class RealtimeChatClient`，构造参数：`required String instructions`、`required List<Map<String, Object?>> tools`（扁平格式）、`required Future<Map<String, Object?>> Function(String, Map<String, Object?>) onToolCall`、`String? voice`、`TransportFactory? transportFactory`、`Future<QwenRealtimeCredential> Function({bool forceRefresh})? credentialFetch`、`String model = defaultRealtimeModel`、`Duration turnTimeout = 60s`；成员 `bool get isConnected`、`Future<String> askText(String)`、`Future<String> askAudio(Uint8List pcm16, {required void Function(Uint8List pcm24k) speak})`、`Future<void> dispose()`。
+- Consumes: Task 3 `TransportFactory`、`openQwenSocket`、`fetchLiveCredential`；Task 4 `LiveSession` / `LiveEvent`；Task 6 `stripStageCues`（`qwen_live_bridge.dart`）；`live_bridge.dart` 的 `defaultLiveModel`、`coachVoiceDefault`。
+- Produces: `class LiveChatClient`，构造参数：`required String instructions`、`required List<Map<String, Object?>> tools`（扁平格式）、`required Future<Map<String, Object?>> Function(String, Map<String, Object?>) onToolCall`、`String? voice`、`TransportFactory? transportFactory`、`Future<QwenLiveCredential> Function({bool forceRefresh})? credentialFetch`、`String model = defaultLiveModel`、`Duration turnTimeout = 60s`；成员 `bool get isConnected`、`Future<String> askText(String)`、`Future<String> askAudio(Uint8List pcm16, {required void Function(Uint8List pcm24k) speak})`、`Future<void> dispose()`。
 
 - [ ] **Step 1: 写失败的测试**
 
@@ -3578,8 +3578,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
-import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/live/live_chat_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';
@@ -3642,15 +3642,15 @@ void main() {
 
   setUp(() => transport = FakeTransport());
 
-  RealtimeChatClient client({
+  LiveChatClient client({
     FakeTransport? t,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})? fetch,
+    Future<QwenLiveCredential> Function({bool forceRefresh})? fetch,
     Duration turnTimeout = const Duration(seconds: 60),
     Future<Map<String, Object?>> Function(String, Map<String, Object?>)?
     onToolCall,
     String? voice,
   }) {
-    final c = RealtimeChatClient(
+    final c = LiveChatClient(
       instructions: '你是 Lina',
       tools: const [
         {
@@ -3711,7 +3711,7 @@ void main() {
     test('凭证被拒：强刷一次重试', () async {
       var fetches = 0;
       final ok = AutoReplyTransport();
-      final c = RealtimeChatClient(
+      final c = LiveChatClient(
         instructions: 'p',
         tools: const [],
         onToolCall: (name, args) async => const {},
@@ -3735,7 +3735,7 @@ void main() {
 
     test('没网：提问失败、连接失效，恢复后下一次提问重建会话', () async {
       var offline = true;
-      Future<QwenRealtimeCredential> fetch({bool forceRefresh = false}) {
+      Future<QwenLiveCredential> fetch({bool forceRefresh = false}) {
         if (offline) throw StateError('no network');
         return stubCredential();
       }
@@ -4037,7 +4037,7 @@ void main() {
 ```
 
 `test/coach/ai_coach_page_test.dart` 只动这几处（其余用例一字不改）：
-- 第 15 行改成 `import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';`，第 23 行 `lina_realtime_nui` 的 import 删掉，第 25 行改成 `import '../voice/fake_transport.dart';`；顶部没有 `import 'dart:convert';` 的话补上。
+- 第 15 行改成 `import 'package:flutter_lina/voice/live/live_chat_client.dart';`，第 23 行 `lina_realtime_nui` 的 import 删掉，第 25 行改成 `import '../voice/fake_transport.dart';`；顶部没有 `import 'dart:convert';` 的话补上。
 - 第 27–83 行的 `_AutoReplyGateway`、`_ErrorGateway` 换成：
 
 ```dart
@@ -4093,13 +4093,13 @@ class _ErrorTransport extends FakeTransport {
 - 第 177–192 行 `buildClient` 换成：
 
 ```dart
-  RealtimeChatClient buildClient({
+  LiveChatClient buildClient({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
     onToolCall,
     String? voice,
-  }) => RealtimeChatClient(
+  }) => LiveChatClient(
     instructions: instructions,
     tools: tools,
     onToolCall: onToolCall,
@@ -4137,23 +4137,23 @@ class _ErrorTransport extends FakeTransport {
 - [ ] **Step 2: 运行确认失败**
 
 Run: `flutter test test/voice/realtime_chat_client_test.dart test/coach/ai_coach_page_test.dart`
-Expected: 编译失败，`RealtimeChatClient` 不存在。
+Expected: 编译失败，`LiveChatClient` 不存在。
 
 - [ ] **Step 3: 实现客户端**
 
-`lib/voice/realtime/realtime_chat_client.dart`：
+`lib/voice/live/live_chat_client.dart`：
 
 ```dart
 import 'dart:async';
 import 'dart:typed_data';
 
-import '../../models/qwen_realtime_credential.dart';
+import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'credential_retry.dart';
-import 'qwen_realtime_bridge.dart' show stripStageCues;
-import 'realtime_bridge.dart' show defaultRealtimeModel;
-import 'realtime_session.dart';
-import 'realtime_socket.dart';
+import 'qwen_live_bridge.dart' show stripStageCues;
+import 'live_bridge.dart' show defaultLiveModel;
+import 'live_session.dart';
+import 'live_socket.dart';
 
 /// AI 教练对话页的客户端：按住说话 + 文字提问，一轮一问一答。
 ///
@@ -4165,19 +4165,19 @@ import 'realtime_socket.dart';
 /// - 单轮问答 60 秒超时；
 /// - 服务端客户端错误只失败当前提问，连接保留；
 /// - 连接断开或服务端错误后 [isConnected] 为 false，上层重建会话。
-class RealtimeChatClient {
-  RealtimeChatClient({
+class LiveChatClient {
+  LiveChatClient({
     required this.instructions,
     required this.tools,
     required this.onToolCall,
     this.voice,
     TransportFactory? transportFactory,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-    this.model = defaultRealtimeModel,
+    this.model = defaultLiveModel,
     this.turnTimeout = const Duration(seconds: 60),
   }) : _transportFactory = transportFactory ?? openQwenSocket,
-       _credentialFetch = credentialFetch ?? fetchRealtimeCredential;
+       _credentialFetch = credentialFetch ?? fetchLiveCredential;
 
   /// 系统提示词（带用户档案和记忆）。
   final String instructions;
@@ -4201,11 +4201,11 @@ class RealtimeChatClient {
   final Duration turnTimeout;
 
   final TransportFactory _transportFactory;
-  final Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  final Future<QwenLiveCredential> Function({bool forceRefresh})
   _credentialFetch;
 
-  RealtimeSession? _session;
-  StreamSubscription<RealtimeEvent>? _sub;
+  LiveSession? _session;
+  StreamSubscription<LiveEvent>? _sub;
   bool _connected = false;
   bool _disposed = false;
 
@@ -4259,7 +4259,7 @@ class RealtimeChatClient {
   }
 
   Future<void> _ensureConnected() {
-    if (_disposed) throw StateError('RealtimeChatClient 已释放');
+    if (_disposed) throw StateError('LiveChatClient 已释放');
     if (_connected) return Future<void>.value();
     final inFlight = _connecting;
     if (inFlight != null) return inFlight;
@@ -4277,14 +4277,14 @@ class RealtimeChatClient {
             credential: credential,
             model: model,
           );
-          final session = RealtimeSession(transport: transport, logArea: 'chat');
+          final session = LiveSession(transport: transport, logArea: 'chat');
           _session = session;
           _sub = session.events.listen(_onEvent);
           session.closed.then((_) => _onLinkLost(session));
           try {
             await session.configure(
               instructions: instructions,
-              tools: _toRealtimeTools(tools),
+              tools: _toLiveTools(tools),
               turnDetection: null,
               voice: voice,
             );
@@ -4301,14 +4301,14 @@ class RealtimeChatClient {
     if (_disposed) {
       // 建连期间被释放了：这条连接没人要，关掉。
       _resetConnection();
-      throw StateError('RealtimeChatClient 已释放');
+      throw StateError('LiveChatClient 已释放');
     }
     _connected = true;
     linaLog('chat', '实时会话已建立');
   }
 
   /// 工具定义转服务端的 function 嵌套格式（页面给的是扁平 Map）。
-  static List<Map<String, Object?>> _toRealtimeTools(
+  static List<Map<String, Object?>> _toLiveTools(
     List<Map<String, Object?>> tools,
   ) => [
     for (final t in tools)
@@ -4359,7 +4359,7 @@ class RealtimeChatClient {
 
   // ── 服务端事件 ──────────────────────────────────────────
 
-  void _onEvent(RealtimeEvent e) {
+  void _onEvent(LiveEvent e) {
     switch (e) {
       case ResponseCreated():
         _responseActive = true;
@@ -4454,7 +4454,7 @@ class RealtimeChatClient {
     }
   }
 
-  void _onLinkLost(RealtimeSession session) {
+  void _onLinkLost(LiveSession session) {
     if (!identical(_session, session)) return;
     _failPending('连接已断开');
     _resetConnection();
@@ -4496,19 +4496,19 @@ class RealtimeChatClient {
 - [ ] **Step 4: 接上页面**
 
 `lib/pages/coach/ai_coach_page.dart`：
-- 第 25 行改成 `import '../../voice/realtime/realtime_chat_client.dart';`，第 26 行改成 `import '../../voice/realtime/realtime_bridge.dart';`
-- 第 61 行注释改成 `/// 创建对话客户端。默认连真实服务；测试传入假的。`，第 62 行 `final NuiChatClient Function({` 改成 `final RealtimeChatClient Function({`
-- 第 120 行 `NuiChatClient? _clientInstance;` → `RealtimeChatClient? _clientInstance;`，第 121 行 `Future<NuiChatClient>? _clientFuture;` → `Future<RealtimeChatClient>? _clientFuture;`
-- 第 272 行 `Future<NuiChatClient> _getClient()` → `Future<RealtimeChatClient> _getClient()`，第 284 行同样改 `_buildClient` 的返回类型
+- 第 25 行改成 `import '../../voice/live/live_chat_client.dart';`，第 26 行改成 `import '../../voice/live/live_bridge.dart';`
+- 第 61 行注释改成 `/// 创建对话客户端。默认连真实服务；测试传入假的。`，第 62 行 `final NuiChatClient Function({` 改成 `final LiveChatClient Function({`
+- 第 120 行 `NuiChatClient? _clientInstance;` → `LiveChatClient? _clientInstance;`，第 121 行 `Future<NuiChatClient>? _clientFuture;` → `Future<LiveChatClient>? _clientFuture;`
+- 第 272 行 `Future<NuiChatClient> _getClient()` → `Future<LiveChatClient> _getClient()`，第 284 行同样改 `_buildClient` 的返回类型
 - 第 304 行改成 `final voice = AiCoachPage.clientVoice(coachVoiceDefault);`
-- 第 313 行 `: NuiChatClient(` 改成 `: RealtimeChatClient(`
+- 第 313 行 `: NuiChatClient(` 改成 `: LiveChatClient(`
 
 - [ ] **Step 5: 运行确认通过**
 
 Run: `flutter test test/voice/realtime_chat_client_test.dart test/coach/ai_coach_page_test.dart`
 Expected: PASS。
 
-Run: `dart analyze lib/voice/realtime/realtime_chat_client.dart lib/pages/coach/ai_coach_page.dart test/voice/realtime_chat_client_test.dart test/coach/ai_coach_page_test.dart`
+Run: `dart analyze lib/voice/live/live_chat_client.dart lib/pages/coach/ai_coach_page.dart test/voice/realtime_chat_client_test.dart test/coach/ai_coach_page_test.dart`
 Expected: No issues found.
 
 ---
@@ -4572,7 +4572,7 @@ adb -s R5CY41X5AXR logcat -d | grep -E "Lina\]\[(call|train|chat)\]|实时会话
 ### Task 10: 删除 NUI SDK 及其测试
 
 **Files:**
-- Delete（移出仓库）: `packages/lina_realtime_nui/`、`lib/voice/realtime/nui_realtime_bridge.dart`、`lib/voice/realtime/nui_chat_client.dart`
+- Delete（移出仓库）: `packages/lina_realtime_nui/`、`lib/voice/live/nui_live_bridge.dart`、`lib/voice/live/nui_chat_client.dart`
 - Delete: `test/voice/nui_realtime_bridge_test.dart`、`test/voice/nui_chat_client_test.dart`、`test/voice/fake_nui_gateway.dart`
 - Modify: `pubspec.yaml:72-74`、`android/build.gradle.kts:7-9`、`test/home/exercise_detail_page_test.dart:45-51`
 - Modify（注释）: `lib/coach/coach_runtime.dart:81`、`lib/call/call_session.dart:184`
@@ -4585,9 +4585,9 @@ adb -s R5CY41X5AXR logcat -d | grep -E "Lina\]\[(call|train|chat)\]|实时会话
 - [ ] **Step 1: 确认没有残留引用**
 
 Run: `grep -rn "nui\|Nui\|lina_realtime_nui" lib test pubspec.yaml android/build.gradle.kts`
-Expected: 只剩 `lib/voice/realtime/nui_realtime_bridge.dart`、`nui_chat_client.dart`、`test/voice/nui_realtime_bridge_test.dart`、`nui_chat_client_test.dart`、`test/voice/fake_nui_gateway.dart`、`pubspec.yaml:72-74`、`android/build.gradle.kts:7-9`、`test/home/exercise_detail_page_test.dart` 这几处。
+Expected: 只剩 `lib/voice/live/nui_live_bridge.dart`、`nui_chat_client.dart`、`test/voice/nui_realtime_bridge_test.dart`、`nui_chat_client_test.dart`、`test/voice/fake_nui_gateway.dart`、`pubspec.yaml:72-74`、`android/build.gradle.kts:7-9`、`test/home/exercise_detail_page_test.dart` 这几处。
 
-如果别的文件还引用 `NuiRealtimeBridge` / `NuiChatClient` / `fake_nui_gateway`，先回到对应的 Task 补上，再继续。
+如果别的文件还引用 `NuiLiveBridge` / `NuiChatClient` / `fake_nui_gateway`，先回到对应的 Task 补上，再继续。
 
 - [ ] **Step 2: 把 SDK 相关文件移出仓库（不是直接删）**
 
@@ -4596,7 +4596,7 @@ Expected: 只剩 `lib/voice/realtime/nui_realtime_bridge.dart`、`nui_chat_clien
 ```bash
 mkdir -p ~/lina-nui-sdk-backup-2026-11-30 \
   && mv packages/lina_realtime_nui ~/lina-nui-sdk-backup-2026-11-30/ \
-  && mv lib/voice/realtime/nui_realtime_bridge.dart lib/voice/realtime/nui_chat_client.dart ~/lina-nui-sdk-backup-2026-11-30/ \
+  && mv lib/voice/live/nui_live_bridge.dart lib/voice/live/nui_chat_client.dart ~/lina-nui-sdk-backup-2026-11-30/ \
   && mv test/voice/nui_realtime_bridge_test.dart test/voice/nui_chat_client_test.dart test/voice/fake_nui_gateway.dart ~/lina-nui-sdk-backup-2026-11-30/
 ```
 

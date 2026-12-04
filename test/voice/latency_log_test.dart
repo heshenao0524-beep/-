@@ -1,4 +1,4 @@
-import 'package:flutter_lina/voice/realtime/latency_log.dart';
+import 'package:flutter_lina/voice/live/latency_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

@@ -1,5 +1,5 @@
 import 'package:flutter_lina/coach/training_state.dart';
-import 'package:flutter_lina/voice/realtime/leak_detector.dart';
+import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

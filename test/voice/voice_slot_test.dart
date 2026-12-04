@@ -1,5 +1,5 @@
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/voice_slot.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
+import 'package:flutter_lina/voice/live/voice_slot.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 SlotRequest req(int id, ObservationPriority p, {DateTime? expiresAt}) =>

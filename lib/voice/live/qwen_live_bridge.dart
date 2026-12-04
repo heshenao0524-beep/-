@@ -2,18 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../../models/qwen_realtime_credential.dart';
+import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'audio_sink.dart';
 import 'credential_retry.dart'
-    show connectWithCredentialRetry, realtimeConnectTimeout;
+    show connectWithCredentialRetry, liveConnectTimeout;
 import 'heard_up_to.dart';
 import 'latency_log.dart';
 import 'leak_detector.dart';
-import 'realtime_bridge.dart';
-import 'realtime_session.dart';
+import 'live_bridge.dart';
+import 'live_session.dart';
 import 'live_delegation.dart';
-import 'realtime_socket.dart';
+import 'live_socket.dart';
 import 'voice_slot.dart';
 
 /// 去掉模型自己编的舞台提示，比如“[说话]”“【停顿】”“（笑）”。
@@ -32,32 +32,29 @@ const _bytesPerMs = 48;
 /// 本地还剩这么多没播，才算“他没听完”（尾音不算）。
 const _unplayedThresholdMs = 200;
 
-/// 千问实时语音（直连 WebSocket）的会话桥：训练页与通话页共用。
-///
-/// Live 用 duplex 与前台时间线，旧 Realtime 用 smart_turn_v2 与显式回复边界。
-/// 两者共用本地播放、发声优先级与断线恢复，但不会混发对方的控制事件。
-class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, ForegroundTurnControl {
-  QwenRealtimeBridge({
+/// 千问实时语音（Live WebSocket）的会话桥：训练页与通话页共用。
+class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnControl {
+  QwenLiveBridge({
     required this.audioSink,
     TransportFactory? transportFactory,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-    this.model = defaultRealtimeModel,
+    this.model = defaultLiveModel,
     this.voice = coachVoiceDefault,
     this.cancelWait = const Duration(milliseconds: 1500),
-    this.connectTimeout = realtimeConnectTimeout,
+    this.connectTimeout = liveConnectTimeout,
     this.logArea = 'train',
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
   }) : _transportFactory = transportFactory ?? openQwenSocket,
-       _credentialFetch = credentialFetch ?? fetchRealtimeCredential,
+       _credentialFetch = credentialFetch ?? fetchLiveCredential,
        _leakOverride = leakDetector,
        latency = latencyLog ?? LatencyLog(),
        _nowMs = nowMs ?? _defaultClock();
 
   final TransportFactory _transportFactory;
-  final Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  final Future<QwenLiveCredential> Function({bool forceRefresh})
   _credentialFetch;
   final AudioSink audioSink;
   final LatencyLog latency;
@@ -106,8 +103,8 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
 
   final LeakDetector? _leakOverride;
   LeakDetector _leak = LeakDetector();
-  RealtimeSession? _session;
-  StreamSubscription<RealtimeEvent>? _sub;
+  LiveSession? _session;
+  StreamSubscription<LiveEvent>? _sub;
   List<ToolDef> _tools = const [];
   String _prompt = '';
   int _nextId = 0;
@@ -122,7 +119,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
   bool get _freeConversation =>
       _listenMode == ListenMode.full || _listenMode == ListenMode.intentOnly;
   @override
-  bool get ownsSpokenTurns => _session?.isLive == true && _freeConversation;
+  bool get ownsSpokenTurns => _session != null && _freeConversation;
 
   /// 回复阶段以服务端事件为唯一事实来源：本地猜测滞后一个网络往返，create/cancel 会被拒。
   _ResponsePhase _phase = _ResponsePhase.idle;
@@ -157,10 +154,8 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
   bool _leaked = false;
   bool _leakRetried = false;
 
-  /// 刚发出的那条 response.create 的参数：被服务端以「用户正在说话」拒绝时按它重发。
+  /// 当前正在生成的回复参数：泄露补发时沿用其纠错上下文与优先级。
   _PendingReply? _inflight;
-  int _createRetries = 0;
-  static const _maxCreateRetries = 3;
 
   // ── 同一句话不说第二遍 ─────────────────────────────────
   //
@@ -232,7 +227,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
   Stream<BridgeEvent> get events => _events.stream;
 
   /// 工具定义转服务端的 function 嵌套格式。
-  static List<Map<String, Object?>> toRealtimeTools(List<ToolDef> tools) => [
+  static List<Map<String, Object?>> toLiveTools(List<ToolDef> tools) => [
     for (final t in tools)
       {
         'type': 'function',
@@ -270,9 +265,9 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
 
   Future<void> _connectOnce({required bool replay}) async {
     final seq = ++_openSeq;
-    RealtimeSession? attempt;
+    LiveSession? attempt;
     try {
-      await connectWithCredentialRetry<RealtimeSession>(
+      await connectWithCredentialRetry<LiveSession>(
         fetch: _credentialFetch,
         timeout: connectTimeout,
         open: (credential) async {
@@ -286,7 +281,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
             throw StateError('会话已作废');
           }
           _retireSession();
-          final session = RealtimeSession(
+          final session = LiveSession(
             transport: transport,
             spokenConversation: true,
             history: _history,
@@ -295,18 +290,21 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
           );
           attempt = session;
           _session = session;
-          _configuredVoice = _voiceRejected
-              ? null
-              : resolveCoachVoice(voice, isLive: session.isLive);
+          _configuredVoice = _voiceRejected ? null : resolveCoachVoice(voice);
           _sub = session.events.listen(_onEvent);
           session.closed.then((_) => _onLinkLost(session));
           try {
             final base = replay ? (currentInstructions?.call() ?? _prompt) : _prompt;
-            final recent = replay && session.isLive ? _history.map((m) => {'角色': m['role'], '内容': m['content']}).toList() : const [];
+            final recent = replay
+                ? _history
+                    .map((m) => {'角色': m['role'], '内容': m['content']})
+                    .toList()
+                : const [];
             await session.configure(
-              instructions: recent.isEmpty ? base : '$base\n最近对话仅作背景，不要重播：${jsonEncode(recent)}',
-              tools: toRealtimeTools(_tools),
-              turnDetection: const {'type': 'smart_turn_v2'},
+              instructions: recent.isEmpty
+                  ? base
+                  : '$base\n最近对话仅作背景，不要重播：${jsonEncode(recent)}',
+              tools: toLiveTools(_tools),
               voice: _configuredVoice,
             );
             if (_closed || seq != _openSeq) {
@@ -327,7 +325,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
               return true;
             };
             session.countdownCadence = _listenMode == ListenMode.countdown;
-            if (replay) session.replay();
           } catch (_) {
             if (identical(_session, session)) _retireSession();
             rethrow;
@@ -361,7 +358,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     }
   }
 
-  void _onLinkLost(RealtimeSession session) {
+  void _onLinkLost(LiveSession session) {
     if (_closed || !identical(_session, session)) return;
     linaLog(logArea, '连接断开，自动重连');
     final wasConnected = _connected;
@@ -412,23 +409,21 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     final id = ++_nextId;
     final t1 = _nowMs();
 
-    // 观察一律先写入上下文（不触发回答）。内容只来自编排器，日志不进模型。
-    // 实网服务拒绝对仅有 system 条目的新会话 response.create。保留 user
-    // 传输角色，但标明事件来源，不伪造人声，也不重放上一页的带教指令。
+    // 静默观察刷新到 Live 背景指令；需要开口的观察经 user 条目触发前台语音，
+    // 标明事件来源，不伪造人声，也不重放上一页的带教指令。
     final context = fromPage
         ? '训练页面背景（非用户发言）：${text.replaceAll('[观察] ', '').replaceAll('[需要回应] ', '')}'
         : _asContext(text);
-    final liveText = !_session!.isLive || !respond ? null : fromPage
+    final liveText = !respond
+        ? null
+        : fromPage
         ? '$context\n请现在用声音带领用户完成这个环节。这是应用发起的带教，不是用户对你说了一句话。'
         : context;
-    final isCorrection = respond && !fromPage && priority == ObservationPriority.coaching;
+    final isCorrection =
+        respond && !fromPage && priority == ObservationPriority.coaching;
     void rememberFact() {
-      if (!_session!.isLive) return;
       final fact = text.split('[需要回应]').first.replaceAll('[观察] ', '').trim();
       _session!.noteLiveBackground(fact);
-    }
-    if (!_session!.isLive && context.isNotEmpty && (!isCorrection || _userSpeaking)) {
-      _session!.createItem(role: 'user', text: context, remember: !fromPage);
     }
     if (!respond) {
       rememberFact();
@@ -535,9 +530,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         _slot.release(id);
         return;
       }
-      final itemId = 'correction_$id';
-      if (!session.isLive) session.createItem(role: 'user', text: correctionText, itemId: itemId);
-      linaLog(logArea, '纠错条目已提交 id=$itemId');
+      linaLog(logArea, '纠错条目已提交 id=correction_$id');
     }
     _inflight = reply;
     _record = latency.start(id, kind, t0: t1)
@@ -545,7 +538,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
       ..t2 = _nowMs();
     _phase = _ResponsePhase.creating;
     _expectLiveToolReply = false;
-    session.responseCreate(maxOutputTokens: reply.maxTokens, liveInstruction: reply.corrections.isEmpty ? reply.liveText : correctionText);
+    session.prompt(reply.corrections.isEmpty ? reply.liveText : correctionText);
   }
 
   @override
@@ -584,12 +577,12 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     if (rec != null && rec.t4 == null) rec.cancelled = true;
   }
 
-  /// 只在服务端确认 active 时发一次；creating 阶段等 ResponseCreated 到了再发。
+  /// 在 active 阶段标记丢弃当前下行音频分段。
   void _cancelNow() {
     if (_phase != _ResponsePhase.active) return;
     _phase = _ResponsePhase.cancelling;
-    linaLog(logArea, '催服务端结束回复 rid=$_currentResponseId');
-    _session?.responseCancel();
+    linaLog(logArea, '丢弃当前下行分段 rid=$_currentResponseId');
+    _session?.cancelOutput();
   }
 
   /// 清空本地播放（取消/静音/断线共用）。
@@ -638,56 +631,15 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     bool respond = true,
   }) {
     if (_closed || _session == null) return;
-    final localName = _localToolCalls.remove(callId);
-    if (localName != null) {
-      // 服务端不认这个 call_id：结果作为系统消息写入，再补发一条回复。
-      _session!.createItem(
-        role: 'system',
-        text:
-            '你刚才想查「$localName」。结果：${jsonEncode(result)}。'
-            '用自己的话回答他，不要念出结果的原文，也不要念工具名。',
-      );
-      if (respond) _queueReply(priority: ObservationPriority.high);
-      return;
+    // A foreground result itself drives the continuation on Live.
+    final ownsTurn = _session!.ownsLiveCall(callId);
+    if (_session!.liveToolResult(callId, result, respond: respond) &&
+        ownsTurn) {
+      _expectLiveToolReply =
+          respond &&
+          _listenMode != ListenMode.readyTurn &&
+          _listenMode != ListenMode.muted;
     }
-    if (_session!.isLive) {
-      // A foreground result itself drives the continuation. response.create is
-      // a *backend* task on Live and would create a second, unrelated answer.
-      final ownsTurn = _session!.ownsLiveCall(callId);
-      if (_session!.liveToolResult(callId, result, respond: respond) && ownsTurn) {
-        _expectLiveToolReply = respond && _listenMode != ListenMode.readyTurn && _listenMode != ListenMode.muted;
-      }
-      return;
-    }
-    if (!respond) {
-      // 记账型工具：只写回结果，教练保持安静。
-      _session!.createItem(
-        type: 'function_call_output',
-        callId: callId,
-        output: result,
-      );
-      return;
-    }
-    if (_responseBusy) {
-      // 调用工具的那条回复还没结束：结果先静默写回，结束后再触发回答。
-      _session!.createItem(
-        type: 'function_call_output',
-        callId: callId,
-        output: result,
-      );
-      _queueReply(priority: ObservationPriority.high);
-      return;
-    }
-    _record = latency.start(++_nextId, 'tool_result', t0: _nowMs())
-      ..t1 = _nowMs()
-      ..t2 = _nowMs();
-    _session!.createItem(
-      type: 'function_call_output',
-      callId: callId,
-      output: result,
-    );
-    _phase = _ResponsePhase.creating;
-    _session!.responseCreate();
   }
 
   // ── 补发回复 ──────────────────────────────────────────
@@ -858,7 +810,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
 
   // ── 服务端事件 ────────────────────────────────────────
 
-  void _onEvent(RealtimeEvent e) {
+  void _onEvent(LiveEvent e) {
     switch (e) {
       case ResponseCreated(:final responseId):
         // 我们自己要求的回复在 created 之前就占着槽；服务端自发的此刻还没有
@@ -885,16 +837,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         _checkRepeat();
         if (_transcript.length >= 4) _scheduleLead();
         _ackPageWords();
-      case CoachTextDone(:final responseId, :final text):
-        if (!_attachResponse(responseId)) return;
-        _transcript
-          ..clear()
-          ..write(text);
-        _checkLeak();
-        _checkRepeat();
-        _scheduleLead(transcriptDone: true);
-        _ackPageWords();
-        _emitCoachTranscript();
       case CoachAudioDelta(:final responseId, :final pcm):
         _onAudioData(responseId, pcm);
       case FunctionCallRequested():
@@ -902,8 +844,12 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         // even if a late tool arrives after we have muted its audio.
         if (_listenMode != ListenMode.readyTurn || !_dropActive) {
           _onToolCall(e);
-        } else if (_session?.isLive == true) {
-          _session!.liveToolResult(e.callId, {'ok':false, 'reason':'等待本轮准备确认'}, respond:false);
+        } else {
+          _session?.liveToolResult(
+            e.callId,
+            {'ok': false, 'reason': '等待本轮准备确认'},
+            respond: false,
+          );
         }
       case ResponseFinished(:final responseId, :final status):
         _onResponseDone(
@@ -955,8 +901,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         if (early != null && !_invalidSpeech) _onEvent(early);
         if (ownsSpokenTurns && _pending != null) scheduleMicrotask(_flushPendingReply);
         linaLog(logArea, '用户说完了${reason == null ? '' : '（$reason）'}');
-      case AmbientTranscript(:final text):
-        linaLog(logArea, '环境音转写（不触发回复）：$text');
       case ServerError(:final type, :final code, :final message):
         _onServerError(type, code, message);
       case UserHeard() || UnknownEvent():
@@ -994,7 +938,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     _transcriptEmitted = false;
     _leaked = false;
     _repeatDropped = false;
-    _createRetries = 0;
     _firstAudioSeen = false;
     _adoptSlot();
   }
@@ -1064,10 +1007,9 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     }
   }
 
-  void _scheduleLead({bool transcriptDone = false}) {
+  void _scheduleLead() {
     if (_leadAudio.isEmpty) return;
-    final needsLeakCheck =
-        !transcriptDone && !_transcriptEmitted && _transcript.length < 4;
+    final needsLeakCheck = !_transcriptEmitted && _transcript.length < 4;
     // Both gates start at the first PCM, never one after the other.
     final hold = needsLeakCheck ? 150 : _jitterLeadMs;
     final remaining = hold - (_nowMs() - _wireFirstMs!);
@@ -1239,7 +1181,7 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
   void _onToolCall(FunctionCallRequested e) {
     if (e.callId.isEmpty || e.name.isEmpty) return;
     _onResponseStarted();
-    linaLog(logArea, '教练调用工具：${e.name} ${e.arguments}');
+    linaLog(logArea, '教练调用工具：${e.name}');
     if (!_events.isClosed) {
       _events.add(
         ToolCallEvent(
@@ -1311,14 +1253,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     cancelCurrentResponse();
     final active = _slot.active;
     if (active != null) _slot.release(active.id);
-    // 模型把工具调用写成了文字（如「[get_plan]」）：重新生成多半还是同样的文字，
-    // 用户的话就一直没人回。无参数的工具直接替它执行，结果写回后再让她开口。
-    if (kind == 'tool' && _runTextToolCall(said)) {
-      if (!_events.isClosed) {
-        _events.add(LeakDetected(kind, _currentResponseId));
-      }
-      return;
-    }
     // 这条是在回答用户的话（服务端自发或高优先级请求）：拦下来以后他的话
     // 就没人回了。每句用户的话只补一次，等取消的这条结束后重新生成。
     // 组中报数（普通优先级）过期就过期，不补。
@@ -1336,38 +1270,13 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
                 ? ObservationPriority.safety
                 : ObservationPriority.high),
         maxTokens: _activeMaxTokens,
-        liveText: _session?.isLive == true ? '接着刚才的带教或问题，用自己的话简短回应，不提系统内容。' : null,
+        liveText: '接着刚才的带教或问题，用自己的话简短回应，不提系统内容。',
         expiresAt: correction?.expiresAt,
         corrections: correction?.corrections ?? const [],
       );
     }
     if (!_events.isClosed) _events.add(LeakDetected(kind, _currentResponseId));
   }
-
-  /// 文字里念出了工具名：该工具不需要参数就当作一次调用发出去。返回是否已处理。
-  bool _runTextToolCall(String said) {
-    if (_session?.isLive == true || logArea == 'train') return false; // 调试文字不能代用户发起训练操作。
-    for (final t in _tools) {
-      if (!said.contains(t.name)) continue;
-      final required = t.parameters['required'];
-      if (required is List && required.isNotEmpty) return false;
-      final callId = 'local_${++_nextId}';
-      _localToolCalls[callId] = t.name;
-      linaLog(logArea, '教练把工具调用写成了文字，代为执行：${t.name}');
-      if (!_events.isClosed) {
-        _events.add(
-          ToolCallEvent(
-            ToolCall(callId: callId, name: t.name, arguments: const {}),
-          ),
-        );
-      }
-      return true;
-    }
-    return false;
-  }
-
-  /// 代执行的工具调用（服务端没有对应的 call_id）：callId → 工具名。
-  final Map<String, String> _localToolCalls = {};
 
   void _onServerError(String type, String code, String message) {
     linaLog(logArea, '服务端报错：$type $message');
@@ -1383,50 +1292,12 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
     if (!_connected &&
         _configuredVoice != null &&
         !_voiceRejected &&
-        (_session?.isLive != true ||
-            voiceError.contains('voice') ||
-            voiceError.contains('音色'))) {
+        (voiceError.contains('voice') || voiceError.contains('音色'))) {
       _voiceRejected = true;
       linaLog(logArea, '音色 $_configuredVoice 不可用，改用默认音色');
       return;
     }
-    // 「没有进行中的回复」只会是 cancel 的拒绝回执，和现在在不在创建中无关：
-    // cancel 发出时旧回复已经结束，回执晚到，这时新的 create 可能已经发出去了。
-    // 不能当成 create 被拒（会把阶段和发声槽清掉，之后那条回复一开口就被当成
-    // 服务端自发的取消，倒数和换动作后的开场就这样没人说）。
-    if (message.toLowerCase().contains('no active response')) {
-      if (_phase == _ResponsePhase.cancelling) {
-        // 服务端早已结束，当作 done 收尾。
-        _onResponseDone(_currentResponseId, cancelled: true);
-      }
-      return;
-    }
-    // 「用户正在说话」：create 被拒是暂时的，不是这条回复不该说。真机上一组收完的
-    // 收尾、报数就这样整条丢了。等一会儿再发（有效期内最多 3 次）。
-    if (_phase == _ResponsePhase.creating &&
-        message.toLowerCase().contains('user is speaking')) {
-      final p = _inflight;
-      _resetResponseState();
-      final held = _slot.active;
-      if (held != null) _slot.release(held.id);
-      if (p != null && _createRetries < _maxCreateRetries) {
-        _createRetries++;
-        linaLog(logArea, '他正在说话，这条回复稍后再发（第$_createRetries次）');
-        _queueReply(
-          priority: p.priority,
-          maxTokens: p.maxTokens,
-          expiresAt: p.expiresAt,
-          onPlaybackStart: p.onPlaybackStart,
-          liveText: p.liveText,
-          corrections: p.corrections,
-        );
-      } else {
-        linaLog(logArea, '他一直在说话，这条回复放弃');
-        _flushPendingReply();
-      }
-      return;
-    }
-    // create 被拒：这条回复永远不会有 responseDone，阶段回 idle、槽放掉、丢弃标记清掉。
+    // 请求被拒：这条回复不会有完成边界，阶段回 idle、槽放掉、丢弃标记清掉。
     if (_phase == _ResponsePhase.creating) {
       _resetResponseState();
       final held = _slot.active;
@@ -1435,7 +1306,6 @@ class QwenRealtimeBridge implements RealtimeBridge, TransientCueControl, Foregro
         _record?.expired = true;
       }
       _flushPendingReply();
-      return;
     }
   }
 

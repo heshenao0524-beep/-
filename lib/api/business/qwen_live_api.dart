@@ -1,22 +1,22 @@
-import '../../models/qwen_realtime_credential.dart';
+import '../../models/qwen_live_credential.dart';
 import '../../network/lina_api_client.dart';
 
 /// 千问实时语音临时凭证（`POST /app/qwen/realtime/credential`）。
 ///
 /// 后台 `QwenRealtimeController` 用永久 Key 换取最长 30 分钟的临时凭证，
 /// 临时 Key 只在短连接期间有效，客户端不要持久化。
-class QwenRealtimeApi {
-  const QwenRealtimeApi(this._client);
+class QwenLiveApi {
+  const QwenLiveApi(this._client);
 
-  static final instance = QwenRealtimeApi(LiNaApiClient.instance);
+  static final instance = QwenLiveApi(LiNaApiClient.instance);
 
   final LiNaApiClient _client;
 
-  Future<QwenRealtimeCredential> fetchCredential() async {
+  Future<QwenLiveCredential> fetchCredential() async {
     final response = await _client.post('/app/qwen/realtime/credential');
     final data = response['data'];
     if (data is Map) {
-      return QwenRealtimeCredential.fromJson(Map<String, Object?>.from(data));
+      return QwenLiveCredential.fromJson(Map<String, Object?>.from(data));
     }
     throw const LiNaRequestException('获取实时语音凭证失败：服务端未返回凭证');
   }
@@ -26,22 +26,22 @@ class QwenRealtimeApi {
 ///
 /// 后台每次下发都有 30 分钟有效期，没必要每次连接都重新申请（还会触发限流），
 /// 所以这里默认复用，[refreshAheadSeconds] 是提前续期的安全余量。
-class QwenRealtimeCredentialStore {
-  QwenRealtimeCredentialStore(this._api, {this.refreshAheadSeconds = 60});
+class QwenLiveCredentialStore {
+  QwenLiveCredentialStore(this._api, {this.refreshAheadSeconds = 60});
 
-  final QwenRealtimeApi _api;
+  final QwenLiveApi _api;
   final int refreshAheadSeconds;
 
-  QwenRealtimeCredential? _cached;
-  Future<QwenRealtimeCredential>? _inFlight;
+  QwenLiveCredential? _cached;
+  Future<QwenLiveCredential>? _inFlight;
 
-  QwenRealtimeCredential? get cached => _cached;
+  QwenLiveCredential? get cached => _cached;
 
-  Future<QwenRealtimeCredential> obtain({bool forceRefresh = false}) {
+  Future<QwenLiveCredential> obtain({bool forceRefresh = false}) {
     if (!forceRefresh) {
       final cached = _cached;
       if (cached != null && cached.remainingSeconds > refreshAheadSeconds) {
-        return Future<QwenRealtimeCredential>.value(cached);
+        return Future<QwenLiveCredential>.value(cached);
       }
     }
     final inFlight = _inFlight;
@@ -68,8 +68,8 @@ class QwenRealtimeCredentialStore {
 }
 
 /// 全局缓存实例。
-final qwenRealtimeCredentials = QwenRealtimeCredentialStore(
-  QwenRealtimeApi.instance,
+final qwenLiveCredentials = QwenLiveCredentialStore(
+  QwenLiveApi.instance,
 );
 
 /// 全局方法：任何地方直接调用即可拿到千问实时语音临时凭证。
@@ -79,13 +79,13 @@ final qwenRealtimeCredentials = QwenRealtimeCredentialStore(
 ///
 /// 用法：
 /// ```dart
-/// final credential = await fetchQwenRealtimeCredential();
+/// final credential = await fetchQwenLiveCredential();
 /// // WebSocket 握手：Authorization: ${credential.authorizationHeader}
 /// // 连接地址：credential.websocketUrl
 /// ```
-Future<QwenRealtimeCredential> fetchQwenRealtimeCredential({
+Future<QwenLiveCredential> fetchQwenLiveCredential({
   bool forceRefresh = false,
-}) => qwenRealtimeCredentials.obtain(forceRefresh: forceRefresh);
+}) => qwenLiveCredentials.obtain(forceRefresh: forceRefresh);
 
 /// 清理全局凭证缓存（退出登录 / 注销账号时调用）。
-void clearQwenRealtimeCredentialCache() => qwenRealtimeCredentials.clear();
+void clearQwenLiveCredentialCache() => qwenLiveCredentials.clear();

@@ -1,4 +1,4 @@
-import 'realtime_bridge.dart';
+import 'live_bridge.dart';
 
 /// 一条待发声的请求。
 class SlotRequest {

@@ -1,9 +1,9 @@
-/// 千问实时语音临时凭证，对应后台 `QwenRealtimeCredential`。
+/// 千问 Live 实时语音临时凭证（`qwen-audio-3.1-live`）。
 ///
 /// 后台用永久 API Key 换取短期临时 Key（最长 30 分钟）再下发，
 /// 客户端拿 [token] 放进 WebSocket 握手请求头：`Authorization: Bearer <token>`。
-class QwenRealtimeCredential {
-  const QwenRealtimeCredential({
+class QwenLiveCredential {
+  const QwenLiveCredential({
     this.model = '',
     this.token = '',
     this.tokenType = 'Bearer',
@@ -15,7 +15,7 @@ class QwenRealtimeCredential {
     this.region = '',
   });
 
-  /// 模型名称，如 qwen-audio-3.1-realtime-plus。
+  /// 模型名称，如 qwen-audio-3.1-live。
   final String model;
 
   /// 临时 API Key，形如 `st-****`。
@@ -39,8 +39,8 @@ class QwenRealtimeCredential {
   final String workspaceId;
   final String region;
 
-  factory QwenRealtimeCredential.fromJson(Map<String, Object?> json) {
-    return QwenRealtimeCredential(
+  factory QwenLiveCredential.fromJson(Map<String, Object?> json) {
+    return QwenLiveCredential(
       model: _asText(json['model']) ?? '',
       token: _asText(json['token']) ?? '',
       tokenType: _asText(json['tokenType']) ?? 'Bearer',
@@ -69,7 +69,7 @@ class QwenRealtimeCredential {
 
   @override
   String toString() =>
-      'QwenRealtimeCredential(model: $model, expiresIn: ${expiresIn}s, '
+      'QwenLiveCredential(model: $model, expiresIn: ${expiresIn}s, '
       'remaining: ${remainingSeconds}s)';
 }
 

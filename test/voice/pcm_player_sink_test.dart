@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter_lina/voice/realtime/pcm_player_sink.dart';
+import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 

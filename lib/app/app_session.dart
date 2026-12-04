@@ -1,6 +1,6 @@
 import 'package:flutter/widgets.dart';
 
-import '../api/business/qwen_realtime_api.dart';
+import '../api/business/qwen_live_api.dart';
 import '../api/login_api.dart';
 import '../call/reminder_settings_store.dart';
 import '../memory/memory_provider.dart';
@@ -238,7 +238,7 @@ class AppSession extends ChangeNotifier {
     permissions = const [];
     LiNaApiClient.instance.authToken = null;
     // 千问实时语音的临时 Key 是按用户签发的，退出时一并清掉。
-    clearQwenRealtimeCredentialCache();
+    clearQwenLiveCredentialCache();
     // 记忆服务在内存里按用户缓存；换账号后不能读到上一个人的。
     MemoryProvider.reset();
     ReminderSettingsStore.resetShared();

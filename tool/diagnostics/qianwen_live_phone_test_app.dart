@@ -10,12 +10,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_lina/call/call_session.dart';
 import 'package:flutter_lina/main.dart' as app;
 import 'package:flutter_lina/coach/ready_turn.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/live_endpoint.dart';
-import 'package:flutter_lina/voice/realtime/realtime_session.dart';
-import 'package:flutter_lina/voice/realtime/realtime_socket.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_endpoint.dart';
+import 'package:flutter_lina/voice/live/live_session.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:path_provider/path_provider.dart';
 
 Future<void> main() async {
@@ -153,9 +153,9 @@ Future<void> _speechTurn(Uint8List fixture) async {
 }
 
 // Synthetic-only diagnosis: timeline coordinates, never transcript content.
-class _FixtureTimeline implements LiveWire {
+class _FixtureTimeline implements LiveTransport {
   _FixtureTimeline(this.inner);
-  final RealtimeTransport inner;
+  final LiveTransport inner;
   @override
   Stream<String> get messages => inner.messages.map((raw) {
     final e = jsonDecode(raw) as Map;
@@ -173,7 +173,7 @@ class _FixtureTimeline implements LiveWire {
 
 Future<void> _opening(bool call) async {
   final sink = _Discard();
-  final b = call ? CallSession.realBridge(sink: sink) : QwenRealtimeBridge(audioSink: sink);
+  final b = call ? CallSession.realBridge(sink: sink) : QwenLiveBridge(audioSink: sink);
   Timer? clock;
   final watch = Stopwatch()..start();
   try {
@@ -195,16 +195,13 @@ Future<void> _opening(bool call) async {
 Future<void> _check(Uint8List? sample) async {
   final mode = sample == null ? 'typed' : 'synthetic_speech';
   final wire = await openQwenSocket(
-    credential: await fetchRealtimeCredential(),
+    credential: await fetchLiveCredential(),
     model: liveVoiceModel,
   );
-  final session = RealtimeSession(transport: wire, logArea: 'phone-probe');
+  final session = LiveSession(transport: wire, logArea: 'phone-probe');
   Timer? clock;
   try {
-    await session.configure(
-      instructions: '你是中文教练，用一句话自然回答。',
-      turnDetection: null,
-    );
+    await session.configure(instructions: '你是中文教练，用一句话自然回答。');
     debugPrint('[LinaLiveProbe] $mode session.updated $liveVoiceModel client');
     final sub = session.events.listen((e) {
       if (e is CoachTextDelta && e.text.trim().isNotEmpty) {
@@ -229,7 +226,7 @@ Future<void> _check(Uint8List? sample) async {
           session.appendAudio(silence);
         }
       });
-      if (sample == null) session.responseCreate(liveInstruction: '请说一声你好。');
+      if (sample == null) session.prompt('请说一声你好。');
       final first = await audio as CoachAudioDelta;
       debugPrint(
         '[LinaLiveProbe] $mode received_pcm24k bytes=${first.pcm.length}',

@@ -13,12 +13,14 @@ import 'live_endpoint.dart';
 /// 顺序即优先级（index 越小越高），不要随意调换。
 enum ObservationPriority { safety, high, coaching, normal }
 
-/// 收音模式：full 正常对话；intentOnly 只取转写不自动回复；muted 不收音。
+/// 收音模式：full 正常对话；intentOnly 演示/机位/休息/暂停下的原生 Live 对话；
+/// readyTurn 准备确认；muted 不收音。
 enum ListenMode {
   full,
-  // Demo/camera/rest/pause: native Live answers directly; legacy bridges
-  // retain the transcript-and-request fallback.
-  intentOnly, readyTurn, muted,
+  intentOnly,
+  readyTurn,
+  muted,
+
   /// Same listening policy as intentOnly; the requested countdown can contain
   /// a beat of silence without becoming a new unsolicited reply.
   countdown;
@@ -26,20 +28,20 @@ enum ListenMode {
   bool get intentOnlyInput => this == intentOnly || this == countdown;
 }
 
-/// 实时双工模型。
-const defaultRealtimeModel = liveVoiceModel;
+/// 默认千问 Live 语音服务模型（`qwen-audio-3.1-live`）。
+const defaultLiveModel = liveGatewayModel;
 
-/// Lumi 的音色覆盖值。留空时 Live 用青柚，旧 Realtime 用服务端默认。
+/// Lumi 的音色覆盖值。留空时默认用青柚。
 /// 构建时可覆盖，`default` 表示明确使用服务端默认音色。
 const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
 
 const linaLiveVoice = 'qingyou';
 
-String? resolveCoachVoice(String? configured, {required bool isLive}) {
+String? resolveCoachVoice(String? configured) {
   final voice = configured?.trim();
   if (voice == null || voice == 'default') return null;
   if (voice.isNotEmpty) return voice;
-  return isLive ? linaLiveVoice : null;
+  return linaLiveVoice;
 }
 
 /// 教练工具定义（JSON Schema 参数）。
@@ -161,7 +163,7 @@ abstract interface class ForegroundTurnControl {
 }
 
 /// 语音会话桥：训练页与通话页共用。
-abstract interface class RealtimeBridge {
+abstract interface class LiveBridge {
   Stream<BridgeEvent> get events;
 
   Future<void> connect({

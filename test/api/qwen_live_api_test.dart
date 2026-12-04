@@ -1,30 +1,30 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:flutter_lina/api/business/qwen_realtime_api.dart';
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
+import 'package:flutter_lina/api/business/qwen_live_api.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 
 void main() {
   test('调用 /app/qwen/realtime/credential 并解析凭证字段', () async {
     final client = _FakeClient();
-    final api = QwenRealtimeApi(client);
+    final api = QwenLiveApi(client);
 
     final credential = await api.fetchCredential();
 
     expect(client.path, '/app/qwen/realtime/credential');
     expect(client.calls, 1);
     expect(credential.token, 'st-test-1');
-    expect(credential.model, 'qwen-audio-3.1-realtime-plus');
+    expect(credential.model, 'qwen-audio-3.1-live');
     expect(credential.tokenType, 'Bearer');
     expect(credential.authorizationHeader, 'Bearer st-test-1');
-    expect(credential.websocketUrl, contains('realtime'));
+    expect(credential.websocketUrl, contains('/api-ws/v1/live'));
     expect(credential.remainingSeconds, greaterThan(1700));
     expect(credential.isExpired, isFalse);
   });
 
   test('有效期内复用缓存，不重复请求后台', () async {
     final client = _FakeClient();
-    final store = QwenRealtimeCredentialStore(QwenRealtimeApi(client));
+    final store = QwenLiveCredentialStore(QwenLiveApi(client));
 
     final first = await store.obtain();
     final second = await store.obtain();
@@ -35,7 +35,7 @@ void main() {
 
   test('forceRefresh 会强制重新申请', () async {
     final client = _FakeClient();
-    final store = QwenRealtimeCredentialStore(QwenRealtimeApi(client));
+    final store = QwenLiveCredentialStore(QwenLiveApi(client));
 
     await store.obtain();
     final refreshed = await store.obtain(forceRefresh: true);
@@ -46,7 +46,7 @@ void main() {
 
   test('并发调用只会请求一次后台', () async {
     final client = _FakeClient();
-    final store = QwenRealtimeCredentialStore(QwenRealtimeApi(client));
+    final store = QwenLiveCredentialStore(QwenLiveApi(client));
 
     final results = await Future.wait([
       store.obtain(),
@@ -60,8 +60,8 @@ void main() {
 
   test('缓存临近过期时自动续期', () async {
     final client = _FakeClient(expiresIn: 30);
-    final store = QwenRealtimeCredentialStore(
-      QwenRealtimeApi(client),
+    final store = QwenLiveCredentialStore(
+      QwenLiveApi(client),
       refreshAheadSeconds: 60,
     );
 
@@ -74,7 +74,7 @@ void main() {
 
   test('退出登录清理缓存后重新申请', () async {
     final client = _FakeClient();
-    final store = QwenRealtimeCredentialStore(QwenRealtimeApi(client));
+    final store = QwenLiveCredentialStore(QwenLiveApi(client));
 
     await store.obtain();
     store.clear();
@@ -85,7 +85,7 @@ void main() {
   });
 
   test('没有过期时间的凭证视为已过期', () {
-    const credential = QwenRealtimeCredential(token: 'st-x');
+    const credential = QwenLiveCredential(token: 'st-x');
     expect(credential.isExpired, isTrue);
     expect(credential.remainingSeconds, 0);
   });
@@ -114,15 +114,15 @@ class _FakeClient extends LiNaApiClient {
       'code': 200,
       'msg': '操作成功',
       'data': <String, dynamic>{
-        'model': 'qwen-audio-3.1-realtime-plus',
+        'model': 'qwen-audio-3.1-live',
         'token': 'st-test-$calls',
         'tokenType': 'Bearer',
         'expiresAt': now + expiresIn,
         'expiresIn': expiresIn,
         'issuedAt': now,
         'websocketUrl':
-            'wss://maas.qianwenaiapi.com/api-ws/v1/realtime'
-            '?model=qwen-audio-3.1-realtime-plus',
+            'wss://maas.qianwenaiapi.com/api-ws/v1/live'
+            '?model=qwen-audio-3.1-live',
       },
     };
   }

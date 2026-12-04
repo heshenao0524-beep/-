@@ -25,14 +25,14 @@
 | --- | --- | --- | --- |
 | C-ENTRY | 正式入口：MainShell 四 Tab；HomePage / ExerciseDetailPage → SessionPage；AiCoachPage 主动拨打；ReminderHost → CallPage | `lib/pages/shell/main_shell.dart:43-59`；`lib/pages/home/home_page.dart:266`；`lib/pages/home/exercise_detail_page.dart:373`；`lib/pages/call/reminder_host.dart:316` | 高（路由/实例化证据） |
 | C-STATE | 当前 TrainingState 10 状态 + allowedTransitions；页面阶段 SessionStage{demo,inSet,forcedReview,rest,done} 并行 | `lib/coach/training_state.dart:2-13,85-137`；`lib/coach/session_plan.dart:56-71`；`lib/coach/session_flow.dart:28,59-131` | 高 |
-| C-RUNTIME | CoachRuntime.start 创建状态机、QwenRealtimeBridge、Orchestrator、CoachSession、ConnectionSupervisor；失败则无教练继续 | `lib/coach/coach_runtime.dart:161-247` | 高 |
+| C-RUNTIME | CoachRuntime.start 创建状态机、QwenLiveBridge、Orchestrator、CoachSession、ConnectionSupervisor；失败则无教练继续 | `lib/coach/coach_runtime.dart:161-247` | 高 |
 | C-TOOLS | 当前训练工具：start_set / pause_training / resume_training / end_set / correct_rep_count / dispute_error / record_weight / start_review / set_rest_time / finish_training / save_preference / recall_exercise_history / save_body_status | `lib/coach/coach_tools.dart:6-139` | 高 |
 | C-PROMPT | 当前训练 Prompt 为“AI自主判断”重写版；L51 仍写“戴着耳机” | `lib/coach/coach_prompts.dart:44-112`，尤其 L51 | 高 |
 | C-ERR | 强制复盘由模型工具 start_review 触发，每组最多一次；连续错误计数仅 UI 展示；无 4/6 硬阈值 | `lib/coach/coach_tools.dart:62-66`；`lib/coach/coach_session.dart:365,403`；`lib/pages/session/session_page.dart:1006`；`lib/pages/session/live_overlay.dart:344-346` | 高 |
 | C-VISION | YOLOView → FitnessWorker isolate → pec_fly_sdk → SdkPerceptionAdapter → CoachSession；有效重复由 SDK complete_reversal_confirmed / complete_settled_return 计数 | `lib/pages/counter/exercise_counter_screen.dart:1294-1323`；`lib/fitness/fitness_worker.dart:6`；`packages/pec_fly_sdk/lib/src/evaluator/typed_evaluator.dart:2824-2831`；`lib/coach/sdk_perception_adapter.dart:23` | 高 |
 | C-SKELETON | App 未调用 setShowOverlays；Android 原生 showOverlays 默认 true。是否实际绘制骨骼线需真机确认 | `packages/ultralytics_yolo/android/.../YOLOView.kt:303,1791-1792`；`lib/` 无 setShowOverlays 调用（grep）；示例 `yolo_showcase.dart:457/461` | 中（静态证据，未运行时验证） |
-| C-VOICE | 千问实时纯 Dart WebSocket；全双工 smart_turn_v2、对话页 null；无 NUI 符号 | `lib/voice/realtime/qwen_realtime_bridge.dart:255`；`lib/voice/realtime/realtime_chat_client.dart:173`；`lib/voice/realtime/realtime_session.dart:245-276`；全仓 grep 无 audio_update_manually/updateRefAudio/nui_push_reference_data | 高 |
-| C-AEC | 系统语音通话通道 + 系统 AEC/降噪（record echoCancel/noiseSuppress、Android voiceCommunication、iOS VoiceChat 模式）；播放 clear/淡出 | `lib/coach/coach_runtime.dart:67-85`；`packages/flutter_pcm_sound/ios/Classes/FlutterPcmSoundPlugin.m:126`；`lib/voice/realtime/pcm_player_sink.dart:65-72`；`packages/flutter_pcm_sound/lib/flutter_pcm_sound.dart:91` | 高（Android）；中（iOS 运行时未验证） |
+| C-VOICE | 千问实时纯 Dart WebSocket；全双工 smart_turn_v2、对话页 null；无 NUI 符号 | `lib/voice/live/qwen_live_bridge.dart:255`；`lib/voice/live/live_chat_client.dart:173`；`lib/voice/live/live_session.dart:245-276`；全仓 grep 无 audio_update_manually/updateRefAudio/nui_push_reference_data | 高 |
+| C-AEC | 系统语音通话通道 + 系统 AEC/降噪（record echoCancel/noiseSuppress、Android voiceCommunication、iOS VoiceChat 模式）；播放 clear/淡出 | `lib/coach/coach_runtime.dart:67-85`；`packages/flutter_pcm_sound/ios/Classes/FlutterPcmSoundPlugin.m:126`；`lib/voice/live/pcm_player_sink.dart:65-72`；`packages/flutter_pcm_sound/lib/flutter_pcm_sound.dart:91` | 高（Android）；中（iOS 运行时未验证） |
 | C-API | 当前后端契约为 `/app/**`；lib 中无 `/api/v1/` 匹配 | `lib/api/login_api.dart:30-116`；`lib/api/business/schedule_api.dart:14-90`；`lib/api/business/workout_session_report_api.dart:31,61`；grep `/api/v1/` 无命中 | 高 |
 | C-MEMORY | 记忆本地优先，按 userId 隔离；后端同步代码齐全但 syncWithBackend 默认 false | `lib/memory/memory_provider.dart:15-43`；`lib/memory/memory_store.dart:28`；`lib/api/business/memory_api.dart:20/28` | 高 |
 | C-REPORT | 训练档案只读 GET；模型含 videoUrl 但页面未消费；无客户端上报接口 | `lib/api/business/workout_session_report_api.dart:16-61`；`lib/models/workout_session_report.dart:62`；`lib/pages/mine/training_records_page.dart:75-81` | 高 |
@@ -67,7 +67,7 @@
 - 未安装 Graphviz：`command -v dot` 无结果；DOT 为可维护源，Canvas SVG 为派生视图，未生成官方 SVG 导出。
 - 未真机验证：骨骼线是否实际绘制、iOS AEC 效果、后台提醒准时性、外放回声实测。
 - 后端不在本仓库：`/app/**` 与附件 `/api/v1/**` 的服务端实现均无法从客户端代码确认。
-- 文档内部待确认：附件头部模型写 `Qwen-Audio-3.1-flash`，§6 写 `qwen-audio-3.1-realtime-flash`；当前代码使用后者（`lib/voice/qwen_realtime_client.dart:45`）。
+- 文档内部待确认：附件头部模型写 `Qwen-Audio-3.1-flash`，§6 写 `qwen-audio-3.1-live`；当前代码使用后者（`lib/voice/qwen_realtime_client.dart:45`）。
 - 第三版工程文档编号瑕疵：出现两个 §12（可后续考虑项 / 代码交付标准），交付标准子节仍写 10.1-10.4；且 §11 已把配置热更新写成带要求的机制章节，§12 表格仍列其为"非当前必须"，定位矛盾，改造前需用户确认热更新是否本期必做。
 - 后端配合清单的 `DELETE /api/v1/memory/{item_id}` 未出现在工程文档 §5 的 17 接口列表中，两份文档接口集合不一致，以清单为补充。
 - 改造未开始：用户要求等明确说“开始”后再改业务代码。

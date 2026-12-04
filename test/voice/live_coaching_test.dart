@@ -8,73 +8,56 @@ import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/ready_turn.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
-import 'package:flutter_lina/voice/realtime/live_endpoint.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';
-import 'package:flutter_lina/voice/realtime/realtime_session.dart';
-import 'package:flutter_lina/voice/realtime/realtime_socket.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/live/live_endpoint.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_chat_client.dart';
+import 'package:flutter_lina/voice/live/live_session.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';
-import 'qwen_realtime_bridge_test.dart' show FakeSink;
+import '../support/coach_data_fixture.dart';
+import 'package:flutter_lina/coach/coach_tools.dart';
+import 'qwen_live_bridge_test.dart' show FakeSink;
 
-class _Wire extends FakeTransport implements LiveWire {
-  _Wire({super.autoReply});
-  @override
-  void send(String data) {
-    super.send(data);
-    if ((jsonDecode(data) as Map)['type'] == 'session.close') {
-      emit('session.closed');
-    }
-  }
-
-  List<String> get prompts => [
-    for (final m in sentOf('session.item.create'))
-      if ((m['item'] as Map)['type'] == 'message')
-        (m['item'] as Map)['content'][0]['text'] as String,
-  ];
-  void input(String text, int at) => emit('session.input_transcript.delta', {
-    'delta': text,
-    'start_ms': at,
-    'end_ms': at,
-  });
-  void voice(String text, int at) {
-    emit('session.output_transcript.delta', {
-      'delta': text,
-      'start_ms': at,
-      'end_ms': at,
-    });
-    emit('session.output_audio.delta', {
-      'delta': base64Encode(Uint8List(960)..fillRange(0, 960, 16)),
-      'start_ms': at,
-      'end_ms': at + 20,
-    });
-  }
-
-  void tool(String call, {String args = '{}'}) => emit('session.event', {
-    'event': {
-      'type': 'response.output_item.added',
-      'item': {
-        'type': 'function_call',
-        'name': 'confirm_ready',
-        'call_id': call,
-        'status': 'completed',
-        'arguments': args,
-      },
-    },
-  });
-}
+typedef _Wire = FakeTransport;
 
 Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('Live foreground queries and records body data once, without changing exercise load', () async {
+    final w=_Wire(), f=CoachDataFixture();
+    final b=QwenLiveBridge(transportFactory:transportFor(w),audioSink:FakeSink(),credentialFetch:stubCredential);
+    final m=TrainingStateMachine(initial:TrainingState.guiding);
+    final o=Orchestrator(bridge:b,machine:m)..weightKg=15;
+    final coach=CoachSession(bridge:b,machine:m,orchestrator:o,dataTools:f.session());
+    addTearDown(() async {await coach.dispose();await b.close();});
+    await b.connect(systemPrompt:'带教',tools:trainingTools);
+    coach.startSet(targetReps:12,weightKg:15);
+    coach.onPerception(const RepPhaseEvent(0,phase:RepPhase.peak,repIndex:1));
+    coach.onPerception(const FormErrorEvent(1,errorType:'耸肩',repIndex:1));
+    final tools=((w.sentOf('session.update').single['session'] as Map)['tools'] as List).map((t)=>t['name']);
+    expect(tools,containsAll(['query_schedule_plan','query_training_records','query_user_profile','query_memories_and_settings','record_body_metrics']));
+    w.tool('save',name:'record_body_metrics',args:'{"weight_kg":65}');
+    w.tool('save',name:'record_body_metrics',args:'{"weight_kg":65}');
+    await wait(10);
+    w.tool('read',name:'query_user_profile',args:'{"topic":"body_metrics"}');
+    await wait(10);
+    w.tool('live',name:'query_training_records',args:'{"topic":"live_session"}');
+    await wait(10);
+    final results={for(final item in w.sentOf('session.item.create').map((e)=>e['item'] as Map)) if(item['type']=='function_call_output') item['call_id']:jsonDecode(item['output'])};
+    expect(results['live']['items'].single['set_observations'],[{'label':'耸肩','count':1,'disputed':false}]);
+    expect(f.writes,1);expect(results['save']['status'],'saved');expect(results['read']['items'].single['weight_kg'],65);expect(o.weightKg,15);expect(m.state,TrainingState.guiding);
+    expect(w.sentOf('response.create'),isEmpty);
+  });
+
   test('spoken Live sessions keep Qingyou style across prompt updates', () async {
     final wire = _Wire();
-    final bridge = QwenRealtimeBridge(
+    final bridge = QwenLiveBridge(
       audioSink: FakeSink(),
       transportFactory: transportFor(wire),
       credentialFetch: stubCredential,
@@ -99,7 +82,7 @@ void main() {
   test('Live chat can use Qingyou without changing the silent verifier', () async {
     for (final voice in ['', null, 'default']) {
       final wire = _Wire();
-      final client = RealtimeChatClient(
+      final client = LiveChatClient(
         instructions: '原有提示',
         tools: [],
         onToolCall: (_, _) async => {},
@@ -127,7 +110,7 @@ void main() {
       };
     final fallback = _Wire();
     var opens = 0;
-    final bridge = QwenRealtimeBridge(
+    final bridge = QwenLiveBridge(
       audioSink: FakeSink(),
       transportFactory: ({required credential, required model}) async =>
           opens++ == 0 ? rejected : fallback,
@@ -145,7 +128,7 @@ void main() {
 
   test('spoken page cue keeps ownership when its first PCM trails subtitles', () async {
     final w = _Wire(), sink = FakeSink();
-    final b = QwenRealtimeBridge(audioSink: sink,
+    final b = QwenLiveBridge(audioSink: sink,
       transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     await b.connect(systemPrompt: 'Lina', tools: []);
@@ -165,7 +148,7 @@ void main() {
 
   test('silent verifier commits only a complete envelope, before the PCM tail', () async {
     final w = _Wire();
-    final v = ReadyTurnVerifier(createClient: () => RealtimeChatClient(
+    final v = ReadyTurnVerifier(createClient: () => LiveChatClient(
       instructions: '', tools: [], onToolCall: (_, _) async => {},
       transportFactory: transportFor(w), credentialFetch: stubCredential));
     addTearDown(v.reset);
@@ -185,7 +168,7 @@ void main() {
 
   test('a counted beat is not a new unsolicited reply; interruption still flushes immediately', () async {
     final w = _Wire(), sink = FakeSink();
-    final b = QwenRealtimeBridge(audioSink: sink,
+    final b = QwenLiveBridge(audioSink: sink,
       transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     final events = <BridgeEvent>[];
@@ -207,7 +190,7 @@ void main() {
 
   test('ordinary Live ASR never cuts the foreground, even with overlapping uplink', () async {
     final w = _Wire(), sink = FakeSink();
-    final b = QwenRealtimeBridge(audioSink: sink,
+    final b = QwenLiveBridge(audioSink: sink,
       transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     final events = <BridgeEvent>[];
@@ -239,7 +222,7 @@ void main() {
   });
   test('a native answer can repeat itself on request before delayed ASR arrives', () async {
     final w = _Wire(), sink = FakeSink();
-    final b = QwenRealtimeBridge(audioSink: sink, transportFactory: transportFor(w), credentialFetch: stubCredential);
+    final b = QwenLiveBridge(audioSink: sink, transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     await b.connect(systemPrompt: '', tools: []);
     const answer = '我们先来看一下座椅的位置，再一起慢慢调整。';
@@ -252,7 +235,7 @@ void main() {
 
   test('queued speech catches up only on overdue quiet media, without an ASR event', () async {
     final w = _Wire(), sink = FakeSink();
-    final b = QwenRealtimeBridge(audioSink: sink, nowMs: () => 0,
+    final b = QwenLiveBridge(audioSink: sink, nowMs: () => 0,
       transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     await b.connect(systemPrompt: '', tools: []);
@@ -280,7 +263,7 @@ void main() {
       TrainingState.resting, TrainingState.forcedPause]) {
     test('Live $stage: respond to actual audio once, without a second page prompt', () async {
       final w = _Wire(), sink = FakeSink();
-      final b = QwenRealtimeBridge(audioSink: sink, transportFactory: transportFor(w), credentialFetch: stubCredential);
+      final b = QwenLiveBridge(audioSink: sink, transportFactory: transportFor(w), credentialFetch: stubCredential);
       final machine = TrainingStateMachine(initial: stage);
       final coach = CoachSession(bridge: b, machine: machine,
           orchestrator: Orchestrator(bridge: b, machine: machine));
@@ -316,7 +299,7 @@ void main() {
     await expectLater(
       openQwenSocket(
         credential: token,
-        model: defaultRealtimeModel,
+        model: defaultLiveModel,
         dial: (uri, auth) {
           expect(uri.toString(), qianwenLiveUrl);
           expect(auth, 'Bearer st-fake');
@@ -344,10 +327,10 @@ void main() {
         throwsFormatException,
       );
       for (final credential in [
-        const QwenRealtimeCredential(
+        const QwenLiveCredential(
           websocketUrl: 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime',
         ),
-        QwenRealtimeCredential(
+        QwenLiveCredential(
           websocketUrl: url.toString(),
           workspaceId: 'other',
           region: 'ap-southeast-1',
@@ -356,13 +339,13 @@ void main() {
         await expectLater(
           openQwenSocket(
             credential: credential,
-            model: defaultRealtimeModel,
+            model: defaultLiveModel,
             dial: (_, _) => throw StateError('must not dial'),
           ),
           throwsFormatException,
         );
       }
-      final key = QwenRealtimeCredential.fromJson({
+      final key = QwenLiveCredential.fromJson({
         'workspaceId': 'llm-test',
         'region': 'cn-beijing',
         'token': 'temporary-test',
@@ -370,7 +353,7 @@ void main() {
       await expectLater(
         openQwenSocket(
           credential: key,
-          model: defaultRealtimeModel,
+          model: defaultLiveModel,
           dial: (endpoint, auth) {
             expect(endpoint, url);
             expect(auth, 'Bearer temporary-test');
@@ -385,8 +368,8 @@ void main() {
   test(
     'separate gateway/session model, duplex handshake, 20ms microphone, only foreground tools',
     () async {
-      final w = _Wire(), s = RealtimeSession(transport: w);
-      final events = <RealtimeEvent>[];
+      final w = _Wire(), s = LiveSession(transport: w);
+      final events = <LiveEvent>[];
       s.events.listen(events.add);
       await s.configure(
         instructions: 'Lina',
@@ -396,7 +379,6 @@ void main() {
             'function': {'name': 'confirm_ready'},
           },
         ],
-        turnDetection: null,
       );
       final config = w.sentOf('session.update').single['session'] as Map;
       expect(config['model'], liveVoiceModel);
@@ -419,8 +401,8 @@ void main() {
       expect(events.whereType<FunctionCallRequested>().length, 1);
       expect(s.liveToolResult('one', {'ok': true}, respond: true), isTrue);
       expect(s.liveToolResult('one', {'ok': true}, respond: true), isFalse);
-      s.commitAudio();
-      s.responseCancel();
+      s.flushAudio();
+      s.cancelOutput();
       await s.close();
       expect(
         w
@@ -439,14 +421,14 @@ void main() {
   test(
     'wrong negotiated foreground model fails before sending microphone data',
     () async {
-      final w = _Wire(autoReply: false), s = RealtimeSession(transport: w);
+      final w = _Wire(autoReply: false), s = LiveSession(transport: w);
       final ready = expectLater(
-        s.configure(instructions: '', turnDetection: null),
+        s.configure(instructions: ''),
         throwsStateError,
       );
       w.emit('session.updated', {
         'session': {
-          'model': legacyVoiceModel,
+          'model': 'qwen-audio-3.1-realtime-flash',
           'delegation': {'type': 'client'},
         },
       });
@@ -460,16 +442,16 @@ void main() {
     'Client delegation is async, scoped to its socket, and only its latest result returns',
     () async {
       final tasks = <Completer<String>>[], w = _Wire();
-      final s = RealtimeSession(
+      final s = LiveSession(
         transport: w,
         onLiveTask: (task) {
           tasks.add(Completer<String>());
           return tasks.last.future;
         },
       );
-      final events = <RealtimeEvent>[];
+      final events = <LiveEvent>[];
       s.events.listen(events.add);
-      await s.configure(instructions: '', turnDetection: null);
+      await s.configure(instructions: '');
       void task(String id, {bool supplement = false}) =>
           w.emit('session.delegation.created', {
             'delegation_id': id,
@@ -508,10 +490,10 @@ void main() {
   test(
     'ready input without a completed exchange asks again; next turn is not contaminated',
     () async {
-      final w = _Wire(), s = RealtimeSession(transport: w);
-      final ev = <RealtimeEvent>[];
+      final w = _Wire(), s = LiveSession(transport: w);
+      final ev = <LiveEvent>[];
       s.events.listen(ev.add);
-      await s.configure(instructions: '', turnDetection: null);
+      await s.configure(instructions: '');
       s.setReadyGate(true);
       w.input('准备', 1);
       await wait(2150);
@@ -529,7 +511,7 @@ void main() {
     'held microphone recording streams full paced Live frames without legacy commits',
     () async {
       final w = _Wire(),
-          c = RealtimeChatClient(
+          c = LiveChatClient(
             instructions: 'Lina',
             tools: [],
             onToolCall: (_, _) async => {},
@@ -562,7 +544,7 @@ void main() {
     'late profile facts reach the foreground without faking a user utterance; switching clears old facts',
     () async {
       final w = _Wire(),
-          b = QwenRealtimeBridge(
+          b = QwenLiveBridge(
             audioSink: FakeSink(),
             transportFactory: transportFor(w),
             credentialFetch: stubCredential,
@@ -599,7 +581,7 @@ void main() {
     'continuous provider floor is not speech, does not keep turns open, text clock stops',
     () async {
       final w = _Wire();
-      final c = RealtimeChatClient(
+      final c = LiveChatClient(
         instructions: 'test',
         tools: [],
         onToolCall: (_, _) async => {},
@@ -638,7 +620,7 @@ void main() {
     () async {
       final w = _Wire(), result = Completer<Map<String, Object?>>();
       var calls = 0;
-      final c = RealtimeChatClient(
+      final c = LiveChatClient(
         instructions: 'Lina',
         tools: [],
         onToolCall: (_, _) {
@@ -670,7 +652,7 @@ void main() {
     () async {
       final old = _Wire(), next = _Wire();
       var connections = 0;
-      final c = RealtimeChatClient(
+      final c = LiveChatClient(
         instructions: 'Lina',
         tools: [],
         onToolCall: (_, _) async => {},
@@ -692,7 +674,7 @@ void main() {
 
   test('Live 合并有效纠错；过期的不送，没播放的不回执', () async {
     final w = _Wire();
-    final b = QwenRealtimeBridge(
+    final b = QwenLiveBridge(
       audioSink: FakeSink(),
       transportFactory: transportFor(w),
       credentialFetch: stubCredential,
@@ -727,7 +709,7 @@ void main() {
     () async {
       final w = _Wire(), sink = FakeSink();
       final decisions = <String>[];
-      final b = QwenRealtimeBridge(
+      final b = QwenLiveBridge(
         audioSink: sink,
         transportFactory: transportFor(w),
         credentialFetch: stubCredential,

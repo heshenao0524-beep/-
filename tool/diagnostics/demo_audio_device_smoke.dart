@@ -15,10 +15,10 @@ import 'package:flutter_lina/coach/coach_session.dart';
 import 'package:flutter_lina/coach/coach_tools.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/voice/realtime/pcm_player_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_socket.dart';
+import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'synthetic_source_asr.dart';
@@ -26,9 +26,9 @@ import 'synthetic_source_asr.dart';
 const _native = MethodChannel('flutter_pcm_sound/methods');
 
 // Tap server PCM before any app gates, transcript processing or playback.
-class _Tap implements RealtimeTransport {
+class _Tap implements LiveTransport {
   _Tap(this.inner, this.byReply);
-  final RealtimeTransport inner;
+  final LiveTransport inner;
   final Map<String, BytesBuilder> byReply;
   @override
   Stream<String> get messages => inner.messages.map((s) {
@@ -38,28 +38,12 @@ class _Tap implements RealtimeTransport {
           .putIfAbsent('live-stream', BytesBuilder.new)
           .add(base64Decode(event['delta'] as String));
     }
-    if (event['type'] == 'response.audio.delta') {
-      byReply
-          .putIfAbsent(event['response_id'] as String, BytesBuilder.new)
-          .add(base64Decode(event['delta'] as String));
-    }
-    if (event['type'] == 'response.done') {
-      final response = event['response'] as Map;
-      debugPrint(
-        '[DemoProbe] generation status=${response['status']} '
-        'reason=${response['status_details']?['reason']} tokens=${response['usage']?['output_tokens']}',
-      );
-    }
     return s;
   });
   @override
   void send(String json) => inner.send(json);
   @override
   Future<void> close() => inner.close();
-}
-
-class _LiveTap extends _Tap implements LiveWire {
-  _LiveTap(super.inner, super.byReply);
 }
 
 int _crc32(Uint8List bytes) {
@@ -103,11 +87,11 @@ Future<void> _saveWav(String label, Uint8List pcm) async {
 Future<void> _sample(String label, {bool switching = false}) async {
   final raw = <String, BytesBuilder>{};
   final sink = PcmPlayerSink(voiceCommunication: true);
-  final bridge = QwenRealtimeBridge(
+  final bridge = QwenLiveBridge(
     audioSink: sink,
     transportFactory: ({required credential, required model}) async {
       final wire = await openQwenSocket(credential: credential, model: model);
-      return wire is LiveWire ? _LiveTap(wire, raw) : _Tap(wire, raw);
+      return _Tap(wire, raw);
     },
   );
   final machine = TrainingStateMachine();
@@ -122,10 +106,7 @@ Future<void> _sample(String label, {bool switching = false}) async {
     await _native.invokeMethod('enablePlaybackProbe');
     await bridge.connect(
       systemPrompt: buildTrainingPrompt(
-        const TrainingPromptInput(
-          currentAction: name,
-          stageHint: '正在看动作演示，未开始检测',
-        ),
+        const TrainingPromptInput(currentAction: name),
       ),
       tools: trainingTools,
     );

@@ -1,8 +1,8 @@
 import 'dart:typed_data';
 
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 class _Silent implements AudioSink {
   @override
@@ -14,7 +14,7 @@ class _Silent implements AudioSink {
 // Independent transcription session: only the waveform, never the expected
 // words, prompts, model transcript, or device microphone.
 Future<String> listenToSyntheticSource(Uint8List pcm) async {
-  final q = QwenRealtimeBridge(audioSink: _Silent());
+  final q = QwenLiveBridge(audioSink: _Silent());
   final parts = <String>[];
   final sub = q.events.listen((e) {
     if (e is UserTranscript) parts.add(e.text);

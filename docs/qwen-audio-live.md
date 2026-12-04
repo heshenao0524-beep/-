@@ -4,11 +4,11 @@
 
 ## 启用
 
-- **千问 AI 开发平台（本次手机测试）**：不使用百炼业务空间 ID 或地域。后台用本平台的 Key 向 `https://maas.qianwenaiapi.com/api/v1/tokens?expire_in_seconds=1800` 签发临时令牌，并通过 `/app/qwen/realtime/credential` 将该令牌和固定的 `websocketUrl`（`wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live`）下发给手机。生产包仍由业务后台负责按需换发，不得把永久 Key 放进 APK。
+- **千问 AI 开发平台**：不使用百炼业务空间 ID 或地域。后台用本平台的 Key 向 `https://maas.qianwenaiapi.com/api/v1/tokens?expire_in_seconds=1800` 签发临时令牌，并通过 `/app/qwen/realtime/credential` 将该令牌和固定的 `websocketUrl`（`wss://maas.qianwenaiapi.com/api-ws/v1/live?model=qwen-audio-3.1-live`）下发给手机。若后台仍返回同一平台的旧 `/api-ws/v1/realtime` 地址，且只有该平台的 `st-` 临时 Bearer 令牌、没有其他接入配置，客户端使用固定的同主机 Live 地址；不把百炼或其他主机的凭证用于这个兼容路径。生产包仍由业务后台负责按需换发，不得把永久 Key 放进 APK。
 - **USB 真机验收专用**：仅 debug 且 `--dart-define=LINA_LIVE_DEVICE_TEST=true` 时从应用私有 cache 下的 `qianwen-live-test.json` 读取短期 `token` 和 Unix 秒 `expires_at`。过期不会尝试其他平台。诊断入口 `tool/diagnostics/qianwen_live_phone_test_app.dart` 在显式放入 `qianwen-live-probe.once` 标记后仅验证一次真实服务端确认与合成问候的下行 PCM，不录音、不播放、不上传用户资料。正式构建不使用这个入口或测试文件。需要续期时在开发机运行 `python3 tool/diagnostics/provision_qianwen_live.py --serial <adb设备序号>`，输入本地不回显，不必重装或在聊天中发送 Key。
 - **只有使用阿里云百炼时**：后台 `/app/qwen/realtime/credential` 应签发该业务空间、该地域且有 Live 权限的短期 Bearer 凭证。返回 `websocketUrl`（专属 `wss://<业务空间>.<地域>.maas.aliyuncs.com/api-ws/v1/live?model=qwen-audio-3.1-live`），或同时返回 `workspaceId` 和 `region`。如果同时提供，二者必须一致。
 - 针对仍只返回旧地址的测试后台，也可构建时传入一对非机密参数：`flutter run --dart-define=LINA_QWEN_WORKSPACE_ID=<真实业务空间> --dart-define=LINA_QWEN_REGION=cn-beijing`。将占位符换成真实值；凭证仍由后台签发。客户端接受示例的 `cn-beijing` 和 `ap-southeast-1`，应以实际开通的地域和模型权限为准。不要在代码、安装包、聊天、日志中放永久 Key。若上游不接受现有临时凭证，应由后台调整鉴权或使用服务端中继，不把永久 Key 下发给手机。
-- 缺配置、租户不一致或 Live 握手失败时不冒充切换成功。灰度期间如**明确需要**兼容只下发旧凭证的后台，可构建时指定 `--dart-define=LINA_QWEN_ALLOW_LEGACY=true`。这个开关只在没有任何 Live 配置、且收到旧 `/realtime` 地址时生效；不是 Live 鉴权失败后的自动回退。
+- 缺配置、租户不一致或 Live 握手失败时不冒充切换成功，也不再保留旧 `/realtime` 协议回退。
 - 以 `Live 配置已确认：qwen-audio-4.0-realtime-preview / client` 为握手验收依据，不以「已连接」或拿到临时凭证为依据。日志不代表扬声器实际说了什么。
 
 ## 职责与边界

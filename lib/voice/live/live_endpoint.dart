@@ -2,7 +2,6 @@
 /// session.update. Passing the preview ID in the URL is not equivalent.
 const liveVoiceModel = 'qwen-audio-4.0-realtime-preview';
 const liveGatewayModel = 'qwen-audio-3.1-live';
-const legacyVoiceModel = 'qwen-audio-3.1-realtime-flash';
 // 千问 AI 开发平台和阿里云百炼是两个不同的鉴权域；不要推测或串用凭证。
 const qianwenLiveHost = 'maas.qianwenaiapi.com';
 const qianwenLiveUrl =

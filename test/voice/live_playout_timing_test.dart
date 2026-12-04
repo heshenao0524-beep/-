@@ -1,4 +1,4 @@
-import 'package:flutter_lina/voice/realtime/live_playout_timing.dart';
+import 'package:flutter_lina/voice/live/live_playout_timing.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

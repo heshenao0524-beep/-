@@ -15,9 +15,9 @@ import 'package:flutter_lina/coach/coach_session.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 import 'synthetic_source_asr.dart';
 
@@ -40,17 +40,14 @@ Future<void> main() async {
   await Cache.initialize();
   final account = AppSession();
   final sink = _SilentSink();
-  final primary = QwenRealtimeBridge(audioSink: sink);
+  final primary = QwenLiveBridge(audioSink: sink);
   try {
     if (!await account.restore()) throw StateError('login required');
     // Keep the normal voice connection open; verify the same credentials can
     // run the silent decision while a training conversation is connected.
     await primary.connect(
       systemPrompt: buildTrainingPrompt(
-        const TrainingPromptInput(
-          currentAction: '蝴蝶机夹胸',
-          stageHint: '机位摆好了，等待本组开始',
-        ),
+        const TrainingPromptInput(currentAction: '蝴蝶机夹胸'),
       ),
       tools: trainingTools,
     );
@@ -82,7 +79,7 @@ Future<void> main() async {
 
 /// Optional synthesized affirmative, 16 kHz mono PCM16; not a recording of the tester.
 Future<void> _checkVoice(
-  QwenRealtimeBridge bridge,
+  QwenLiveBridge bridge,
   _SilentSink sink,
   Uint8List sample,
 ) async {

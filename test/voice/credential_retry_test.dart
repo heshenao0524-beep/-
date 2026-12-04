@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
-import 'package:flutter_lina/voice/realtime/credential_retry.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/live/credential_retry.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-QwenRealtimeCredential cred(String token) => QwenRealtimeCredential(
+QwenLiveCredential cred(String token) => QwenLiveCredential(
   token: token,
   websocketUrl: 'wss://example.test/ws',
   expiresAt: 4102444800,

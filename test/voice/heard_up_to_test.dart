@@ -1,4 +1,4 @@
-import 'package:flutter_lina/voice/realtime/heard_up_to.dart';
+import 'package:flutter_lina/voice/live/heard_up_to.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {

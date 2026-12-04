@@ -11,7 +11,7 @@
 | 训练页 | `lib/pages/counter/exercise_counter_screen.dart`（1134 行），由 `exercise_detail_page.dart` 打开 | 只有 idle / preparing / running 这类简单阶段，没有方案的状态机、复盘页、演示页和机位页流程 |
 | 训练页语音 | `lib/voice/training_speech.dart`（系统 TTS，5 秒冷却，忙时丢弃）；counter 页内没有搜到对它的调用 | 现在训练页基本没有语音。系统 TTS 需移除，方案要求全部走千问 |
 | 双工语音模块 | `lib/voice/qwen_realtime_client.dart`（292 行） | 见第 2 节，是改造重点 |
-| 凭证 | `lib/api/business/qwen_realtime_api.dart`，`POST /app/qwen/realtime/credential`，临时 Key 最长 30 分钟 | 训练超过 30 分钟必须做会话轮换或续凭证 |
+| 凭证 | `lib/api/business/qwen_live_api.dart`，`POST /app/qwen/realtime/credential`，临时 Key 最长 30 分钟 | 训练超过 30 分钟必须做会话轮换或续凭证 |
 | 唤醒词与语音识别 | `lib/voice/wake_word_service.dart`、`asr_service.dart`（sherpa_onnx 离线） | 可作为意图识别兜底或安全关键词识别，M0 后决定 |
 | AI 教练对话页 | `lib/pages/coach/ai_coach_page.dart`，由 `main_shell.dart` 内嵌 | 目前用 `QwenRealtimeClient.askText` 走文字；按住说话录音；失败时回退到 `_localReply` 本地回复；回复用 FlutterTts 朗读。需加电话按钮，去掉本地 TTS |
 | 计划、动作库、报告 | `lib/api/business/schedule_api.dart`、`exercise_api.dart`、`plan_template_api.dart`、`workout_session_report_api.dart`，`lib/pages/plan/training_plan_page.dart` | 数据层已有，字段需在 M5 前逐一核对 |
@@ -21,7 +21,7 @@
 
 ## 2. 现有 QwenRealtimeClient 的问题
 
-模型名为 `qwen-audio-3.1-realtime-plus`（来自凭证注释，未实测）。
+模型名为 `qwen-audio-3.1-live`（来自凭证注释，未实测）。
 
 1. **不是流式播放**：`speakPrompt` 把所有 `response.audio.delta` 攒进缓冲，等 `response.done` 才一次性返回整段 PCM。首包延迟等于整句生成时间。这很可能就是“错误识别后五六秒才播报”的原因之一，需在 M1 用延迟日志确认。
 2. **没有取消**：没有发 `response.cancel`，也没有清空播放缓冲。
@@ -34,7 +34,7 @@
 
 ## 3. 千问双工能力验证（未完成）
 
-实测脚本：`tool/qwen_probe.dart`。连接地址 `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash`，用永久 Key 直连。一次运行的结果如下。样本很小，延迟只能当参考，不是 P90。
+实测脚本：`tool/qwen_probe.dart`。连接地址 `wss://cn-beijing.maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen-audio-3.1-live`，用永久 Key 直连。一次运行的结果如下。样本很小，延迟只能当参考，不是 P90。
 
 | 事项 | 实测结果 | 结论 |
 | --- | --- | --- |

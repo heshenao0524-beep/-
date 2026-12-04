@@ -5,7 +5,7 @@
 
 ## 背景与目标
 
-现在 App 通过阿里云 NUI SDK 接入 `qwen-audio-3.1-realtime-flash`。真机上暴露出三个问题：
+现在 App 通过阿里云 NUI SDK 接入 `qwen-audio-3.1-live`。真机上暴露出三个问题：
 
 1. **轮次裁判在端侧。** SDK 的本地 VAD 一直开着，每轮“说完了”都由本地 VAD 决定，服务端 `smart_turn_v2` 的语义判断（等待、过滤“嗯/啊”、用户开口即取消回复）没有真正用上。
 2. **打断只做了一半。** 打断只在本地停播放，服务端并不知情；服务端约 4 秒就把 20 秒的话生成完，用户第 10 秒插话时它认为“已经说完”，整段留在对话历史里，模型于是重复。
@@ -37,22 +37,22 @@
 ## 架构
 
 ```
-麦克风(record，系统回声消除) ──PCM 16k──▶ RealtimeSession(WebSocket) ◀── JSON ── 千问服务端
+麦克风(record，系统回声消除) ──PCM 16k──▶ LiveSession(WebSocket) ◀── JSON ── 千问服务端
                                                │ response.audio.delta (PCM 24k)
                                                ▼
                                         PcmPlayerSink ──▶ flutter_pcm_sound（常驻，打断只清缓冲）
 ```
 
-所有新代码放在 `lib/voice/realtime/`。调用方（`CallController`、`CoachSession`、`AiCoachPage`）只依赖 `RealtimeBridge` 和 `BridgeEvent`，接口不变。
+所有新代码放在 `lib/voice/live/`。调用方（`CallController`、`CoachSession`、`AiCoachPage`）只依赖 `LiveBridge` 和 `BridgeEvent`，接口不变。
 
-### 1. `realtime_socket.dart`：通道
+### 1. `live_socket.dart`：通道
 
-- 接口 `RealtimeTransport`：`Stream<String> messages`、`send(String json)`、`close()`。
+- 接口 `LiveTransport`：`Stream<String> messages`、`send(String json)`、`close()`。
 - 实现 `RealtimeWebSocket`：`dart:io` 的 `WebSocket.connect`，带 `Authorization` 头；握手超时 10 秒；`pingInterval` 20 秒。
 - 复用现有的 `credential_retry.dart`：凭证被拒（401/403）时强制刷新一次重试；超时不重试，迟到的连接关掉。
-- 凭证来源：默认走 `fetchQwenRealtimeCredential`；若构建时传了 `LINA_QWEN_API_KEY`，则直接用它拼地址（仅供调试包）。长期 Key 不进仓库、不打日志。
+- 凭证来源：默认走 `fetchQwenLiveCredential`；若构建时传了 `LINA_QWEN_API_KEY`，则直接用它拼地址（仅供调试包）。长期 Key 不进仓库、不打日志。
 
-### 2. `realtime_session.dart`：协议层
+### 2. `live_session.dart`：协议层
 
 不含业务逻辑，只做三件事。
 
@@ -60,7 +60,7 @@
 
 **上行。** `appendAudio(pcm16)` 把音频切成 40 ms 一帧（1280 字节）Base64 后逐帧发 `input_audio_buffer.append`。另提供 `createItem`、`responseCreate`、`responseCancel`、`updateInstructions`。
 
-**下行解析。** 把服务端 JSON 解析成类型化的 `RealtimeEvent`，未知类型归为 `unknown` 并记日志：
+**下行解析。** 把服务端 JSON 解析成类型化的 `LiveEvent`，未知类型归为 `unknown` 并记日志：
 
 | 服务端事件 | 类型化事件 |
 |---|---|
@@ -78,11 +78,11 @@
 
 **对话历史。** 会话内维护最近 10 轮的用户和教练文本，供断线重连时回放。
 
-### 3. `QwenRealtimeBridge`：会话桥
+### 3. `QwenLiveBridge`：会话桥
 
-实现 `RealtimeBridge`，替换 `NuiRealtimeBridge`。保留与会话协议无关的逻辑：观察的优先级队列（安全提示不被报数打断）、工具调用分发、系统内容泄露拦截、延迟日志、监听模式。去掉所有依赖 SDK 的部分：本地 VAD、AEC 参考音频定时器、按时间估算播放进度。
+实现 `LiveBridge`，替换 `NuiLiveBridge`。保留与会话协议无关的逻辑：观察的优先级队列（安全提示不被报数打断）、工具调用分发、系统内容泄露拦截、延迟日志、监听模式。去掉所有依赖 SDK 的部分：本地 VAD、AEC 参考音频定时器、按时间估算播放进度。
 
-依赖注入 `RealtimeTransport` 工厂、`AudioSink`、时钟，单测用假通道。
+依赖注入 `LiveTransport` 工厂、`AudioSink`、时钟，单测用假通道。
 
 ### 4. 录音与播放
 
@@ -132,7 +132,7 @@
 
 ## 对话页（按住说话）
 
-`NuiChatClient` 换成 `RealtimeChatClient`，用同一个 `RealtimeSession`，`turn_detection` 为 `null`：录完一段音频后逐帧 `append`，发 `input_audio_buffer.commit`，再 `response.create`。文字提问走 `conversation.item.create`（`user` / `input_text`）加 `response.create`。单轮 60 秒超时、服务端错误只失败当前提问，这两条沿用现状。
+`NuiChatClient` 换成 `LiveChatClient`，用同一个 `LiveSession`，`turn_detection` 为 `null`：录完一段音频后逐帧 `append`，发 `input_audio_buffer.commit`，再 `response.create`。文字提问走 `conversation.item.create`（`user` / `input_text`）加 `response.create`。单轮 60 秒超时、服务端错误只失败当前提问，这两条沿用现状。
 
 ## 上线顺序
 
@@ -140,7 +140,7 @@
 
 1. **回声消除验证。** 先只把现有 SDK 版本的录音配置改成系统回声消除，打一通电话，看 Lina 说话时服务端是否误判为用户开口。不通过就先调录音参数，通过了才往下做。
 2. **协议层。** `realtime_socket`、`realtime_session` 配单测（假通道：建会话、事件解析、错误不中断、重连回放）。同时给播放插件加 `clear` 和淡出。
-3. **桥接替换。** `QwenRealtimeBridge` 接入三个入口，配单测（打断、注入“听到哪了”、无效轮不触发、工具调用、只取转写模式）。真机验收。
+3. **桥接替换。** `QwenLiveBridge` 接入三个入口，配单测（打断、注入“听到哪了”、无效轮不触发、工具调用、只取转写模式）。真机验收。
 4. **清理。** 删除 `packages/lina_realtime_nui` 及其测试和依赖，跑全量 `flutter test` 和 `dart analyze`。
 
 ## 验收标准
