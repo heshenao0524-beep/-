@@ -263,6 +263,7 @@ void main() {
       'recall_exercise_history',
       'save_body_status',
       'note_today_state',
+      'record_period_status',
       'end_call',
     });
     expect(names.contains('replace_exercise'), isFalse);

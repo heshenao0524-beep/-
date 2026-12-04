@@ -451,6 +451,7 @@ void main() {
         'save_preference',
         'save_body_status',
         'note_today_state',
+        'record_period_status',
         'recall_exercise_history',
         'get_plan',
         'change_preferred_time',

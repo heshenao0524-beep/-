@@ -387,12 +387,13 @@ class SdkPerceptionAdapter {
     }
   }
 
-  /// 规则自带的提示语：只取像中文句子的，英文标识符不能进观察（教练可能念出来）。
+  /// 规则自带的提示语：只取像中文句子的；英文标识符不能进观察。
+  /// 大白话身体调法由 ObservationBuilder.plainActionGuide 配对提供。
   static String? _cueOf(Object? message) {
     final m = '$message'.trim();
     if (m.isEmpty || m == 'null') return null;
     if (!RegExp(r'[\u4e00-\u9fff]').hasMatch(m)) return null;
-    return m.length > 30 ? m.substring(0, 30) : m;
+    return m.length > 36 ? m.substring(0, 36) : m;
   }
 
   /// `side` 可能是 left/right，也可能是 high/low（肘高偏高偏低，不是左右）或空。
@@ -432,6 +433,32 @@ class SdkPerceptionAdapter {
       repIndex: _offset + number,
       side: side,
     );
+  }
+
+  /// 将 SDK 的 [repId] 换算为教练侧对外次数编号（含续做偏移）；未计入次数时返回 null。
+  int? repIndexForSdkRepId(int repId) {
+    final number = _numberFor(repId);
+    if (number == null || number <= _ignoreRepsUpTo) return null;
+    return _offset + number;
+  }
+
+  /// 腕部模型的单次动作裁决：塌腕返回 [FormErrorEvent]；明确观测到正常中立手腕且无塌腕时返回
+  /// [RulePassEvent]，使上次塌腕在本回改正时能立即触发正向肯定；遮挡/未评估返回 null。
+  PerceptionEvent? wristVerdict(
+    int nowMs, {
+    required int repId,
+    bool? left,
+    bool? right,
+    bool normalObserved = false,
+  }) {
+    if (left == true || right == true) {
+      return wristError(nowMs, repId: repId, left: left, right: right);
+    }
+    if (!normalObserved) return null;
+    final number = _numberFor(repId);
+    if (number == null || number <= _ignoreRepsUpTo) return null;
+    if (!_reported.add('pass:$number:塌腕')) return null;
+    return RulePassEvent(nowMs, ruleLabel: '塌腕', repIndex: _offset + number);
   }
 
   /// SDK 规则 id 转成中文描述。观察里不能出现英文标识符，

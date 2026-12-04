@@ -88,6 +88,11 @@ const callTools = <ToolDef>[
     parameters: noteTodayStateParameters,
   ),
   ToolDef(
+    name: 'record_period_status',
+    description: recordPeriodDescription,
+    parameters: recordPeriodParameters,
+  ),
+  ToolDef(
     name: 'end_call',
     description: '他表示知道了、没别的事了，或者你已经说完结束语时调用。调用前先说一句结束语。',
   ),

@@ -2,8 +2,11 @@ import '../utils/lina_log.dart';
 import 'dart:async';
 import 'dart:typed_data';
 
+import '../coach/care_cue_builder.dart';
 import '../coach/coach_runtime.dart' show MicInput, RecordMicInput;
+import '../coach/period_record_store.dart';
 import '../coach/persona_prompts.dart';
+import '../memory/memory_models.dart';
 import '../memory/memory_service.dart';
 import '../memory/profile_loader.dart';
 import '../models/qwen_live_credential.dart';
@@ -76,6 +79,7 @@ class CallSession {
     required ChatInbox inbox,
     required PlanEditor editor,
     ProfileLoader? profileLoader,
+    PeriodRecordStore? periodStore,
     CallBridgeFactory? bridgeFactory,
     MicInput? mic,
     String? trainingTime,
@@ -102,6 +106,7 @@ class CallSession {
       onPhase: onPhase,
       onSafety: onSafety,
       onMissed: onMissed,
+      periodStore: periodStore,
       reconnect: () async {
         final p = activePrompt;
         if (p == null) throw StateError('提示词未就绪');
@@ -123,11 +128,28 @@ class CallSession {
       );
     } catch (_) {}
     MemorySnapshot snap = const MemorySnapshot(firstTimeUser: false);
+    UserMemory? rawMemory;
     try {
       snap = await memory.snapshot();
+      rawMemory = await memory.raw();
     } catch (e) {
       linaLog('call', '读记忆失败：${e.runtimeType}: $e');
     }
+    PeriodStatusSummary? periodSummary;
+    if (profile.gender != '男' && profile.periodTrackingEnabled != false) {
+      try {
+        final store = PeriodRecordStore.forMemory(
+          memory,
+          override: periodStore,
+        );
+        periodSummary = await store.readStatus(memory.userId);
+      } catch (_) {}
+    }
+    final careCues = CareCueBuilder.buildCareCues(
+      rawMemory: rawMemory,
+      profile: profile,
+      periodStatus: periodSummary,
+    );
     linaLog(
       'call',
       '提示词用到的：名字${(profile.nickname ?? '').isEmpty ? '没有' : '有'}，'
@@ -148,6 +170,8 @@ class CallSession {
       todayPlan: resolvedTodayPlan,
       trainingTime: trainingTime,
       reminderFacts: reminderBrief?.facts(),
+      periodStatus: periodSummary?.promptSummary,
+      careCues: careCues,
     );
     activePrompt = prompt;
 

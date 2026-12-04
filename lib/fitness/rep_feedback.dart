@@ -14,6 +14,7 @@ class RepCorrection {
     this.details = const [],
     this.wrist,
     this.repId,
+    this.wristNormalObserved = false,
   });
 
   /// 这条纠错属于 SDK 的第几次动作（SDK 的编号，从 1 开始）。
@@ -22,6 +23,10 @@ class RepCorrection {
   final String summary;
   final List<String> details;
   final WristAlert? wrist;
+
+  /// 本次动作周期内腕部模型明确观测到正常中立手腕且未发生塌腕。
+  /// 遮挡或不可评估时为 false，绝不把“没看见”当成“改好了”。
+  final bool wristNormalObserved;
 
   String? get wristSpeech => switch ((wrist?.left, wrist?.right)) {
     (true, true) => '双腕保持中立',
@@ -43,11 +48,17 @@ class RepFeedback {
   RepFeedback(this.onCorrection);
 
   final void Function(RepCorrection) onCorrection;
-  final _wrists = Queue<({double time, bool left, bool right})>();
+  final _wrists = Queue<({double time, bool left, bool right, bool normal})>();
   _CompletedRep? _pending;
   Timer? _wait;
   int? _lastRepId;
   double? _wristThrough, _closedThrough;
+
+  /// 当前是否正在等待异步腕部模型补齐本次动作末尾的采样（最长 300ms）。
+  bool get isWaiting => _wait != null;
+
+  /// 当前挂起待裁决的 SDK 动作编号。
+  int? get pendingRepId => _pending?.repId;
 
   void observeWrist(double time, WristFeedbackUpdate update) {
     if ((_wristThrough != null && time <= _wristThrough!) ||
@@ -57,10 +68,12 @@ class RepFeedback {
     _wristThrough = time;
     final left = update.left == WristState.dorsiflexion;
     final right = update.right == WristState.dorsiflexion;
-    if (left || right) {
+    final normal =
+        update.left == WristState.normal || update.right == WristState.normal;
+    if (left || right || normal) {
       // The SDK retains at most 4096 processed pose frames for its endpoint windows.
       if (_wrists.length >= 4096) _wrists.removeFirst();
-      _wrists.addLast((time: time, left: left, right: right));
+      _wrists.addLast((time: time, left: left, right: right, normal: normal));
     }
     final pending = _pending;
     if (pending != null && time >= pending.end) flush();
@@ -109,14 +122,16 @@ class RepFeedback {
     if (rep == null) return;
     _pending = null;
     _closedThrough = rep.end;
-    var left = false, right = false;
+    var left = false, right = false, normalSeen = false;
     while (_wrists.isNotEmpty && _wrists.first.time <= rep.end) {
       final sample = _wrists.removeFirst();
       if (sample.time < rep.start) continue;
       left |= sample.left;
       right |= sample.right;
+      normalSeen |= sample.normal;
     }
     final wrist = left || right ? WristAlert(left: left, right: right) : null;
+    final wristNormal = !left && !right && normalSeen;
     final wristText = RepCorrection(wrist: wrist).wristSpeech;
     final corrections = [
       if (wristText != null) (short: wristText, detail: wristText),
@@ -141,6 +156,7 @@ class RepFeedback {
         details: List.unmodifiable(details),
         wrist: wrist,
         repId: rep.repId,
+        wristNormalObserved: wristNormal,
       ),
     );
   }

@@ -1,7 +1,9 @@
 import 'dart:convert';
 
+import '../memory/memory_service.dart';
 import '../memory/memory_store.dart';
 import '../memory/prefs_key_value_store.dart';
+import '../memory/synced_memory_store.dart';
 
 /// 电话里提到的「只限今天」临时状态（如“今天没睡好有点累”“只限今天少报数”）。
 ///
@@ -11,6 +13,23 @@ class TodayCallStateStore {
   TodayCallStateStore({KeyValueStore? store, DateTime Function()? clock})
     : _backingStore = store,
       _clock = clock ?? DateTime.now;
+
+  factory TodayCallStateStore.forMemory(
+    MemoryService memory, {
+    TodayCallStateStore? override,
+    DateTime Function()? clock,
+  }) {
+    if (override != null) return override;
+    if (_testStore != null) return TodayCallStateStore(clock: clock);
+    final s = memory.store;
+    if (s is LocalMemoryStore) {
+      return TodayCallStateStore(store: s.kv, clock: clock);
+    }
+    if (s is SyncedMemoryStore) {
+      return TodayCallStateStore(clock: clock);
+    }
+    return TodayCallStateStore(store: MemoryKeyValueStore(), clock: clock);
+  }
 
   static KeyValueStore? _testStore;
   static void useStoreForTesting(KeyValueStore? store) => _testStore = store;

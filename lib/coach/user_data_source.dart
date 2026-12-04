@@ -17,6 +17,7 @@ import '../models/v1/training_report.dart';
 import '../network/lina_api_client.dart';
 import '../pages/mine/training_profile_store.dart';
 import '../video/training_video_store.dart';
+import 'period_record_store.dart';
 import 'training_records.dart';
 import 'training_journal.dart';
 import 'session_sync.dart';
@@ -132,8 +133,16 @@ class CoachDataSource {
         if (p != null && p.userId.isNotEmpty && p.userId != owner) {
           throw StateError('wrong profile');
         }
+        PeriodStatusSummary? period;
+        if (p != null && p.gender != 'male' && p.periodTrackingEnabled) {
+          period = await PeriodRecordStore().readStatus(owner);
+        }
         return result([
-          if (p != null) (p.toJson()..remove('user_id')),
+          if (p != null)
+            {
+              ...(p.toJson()..remove('user_id')),
+              if (period != null) 'period_status': period.promptSummary,
+            },
         ], 'training_profile');
       case 'preferences':
         final p = await UserPreferencesApi(_client).getMine();

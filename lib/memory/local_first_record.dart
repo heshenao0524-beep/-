@@ -46,6 +46,9 @@ class LocalFirstRecord<T> {
     return remote;
   }
 
+  /// 仅读本机已存副本（不发起网络请求），供首屏快速渲染关怀状态使用。
+  Future<T?> loadLocal() => _readLocal(key());
+
   Future<void> save(T value) async {
     final ownerKey = key();
     await _writeLocal(ownerKey, value);

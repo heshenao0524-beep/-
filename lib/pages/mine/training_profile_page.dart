@@ -2,23 +2,32 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/modal.dart';
+import '../../coach/coach_identity.dart';
+import '../../coach/period_record_store.dart';
 import '../../models/v1/training_profile.dart';
 import '../../utils/ui.dart';
 import 'training_profile_store.dart';
-import '../../coach/coach_identity.dart';
 
 /// 训练资料：维护训练档案（契约 `GET/PUT /api/v1/user/profile`，本机优先）。
 ///
 /// 与账号资料（EditProfilePage）分开：这里只管性别、训练经验、目标、
 /// 伤病、每日可训练时长与经期追踪。视觉上采用柔和渐变底 + 大圆角白卡片。
 class TrainingProfilePage extends StatefulWidget {
-  const TrainingProfilePage({super.key, this.loader, this.saver});
+  const TrainingProfilePage({
+    super.key,
+    this.loader,
+    this.saver,
+    this.periodStore,
+  });
 
   /// 读取训练档案，默认走 [TrainingProfileStore]（本机优先）；测试可注入。
   final Future<TrainingProfile> Function()? loader;
 
   /// 保存训练档案（整份提交），默认走 [TrainingProfileStore]；测试可注入。
   final Future<void> Function(TrainingProfile profile)? saver;
+
+  /// 本机经期状态记录，默认走 [PeriodRecordStore]；测试可注入。
+  final PeriodRecordStore? periodStore;
 
   @override
   State<TrainingProfilePage> createState() => _TrainingProfilePageState();
@@ -37,10 +46,18 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
 
   final _goalController = TextEditingController();
 
+  static const _symptomOptions = ['痛经', '腰酸', '乏力', '小腹坠胀'];
+
   TrainingProfile? _profile;
+  PeriodStatusSummary? _periodStatus;
+  final Set<String> _selectedSymptoms = {};
   bool _loading = true;
   bool _saving = false;
   String? _error;
+
+  PeriodRecordStore? _periodStoreInstance;
+  PeriodRecordStore get _periodStore =>
+      _periodStoreInstance ??= widget.periodStore ?? PeriodRecordStore();
 
   @override
   void initState() {
@@ -68,8 +85,22 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
           _experienceOptions.any((o) => o.$1 == profile.experienceLevel)
           ? profile.experienceLevel
           : 'beginner';
+      PeriodStatusSummary? periodStatus;
+      try {
+        periodStatus = await _periodStore.readStatus(
+          profile.userId.isEmpty ? '_local' : profile.userId,
+        );
+      } catch (_) {}
+      if (!mounted) return;
+      _selectedSymptoms.clear();
+      if (periodStatus?.note != null) {
+        for (final tag in _symptomOptions) {
+          if (periodStatus!.note!.contains(tag)) _selectedSymptoms.add(tag);
+        }
+      }
       setState(() {
         _profile = _copy(profile, experienceLevel: level);
+        _periodStatus = periodStatus;
         _goalController.text = profile.goal;
         _loading = false;
       });
@@ -482,10 +513,163 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
                   ),
                 ],
               ),
+              if (profile.periodTrackingEnabled && profile.gender != 'male') ...[
+                const SizedBox(height: 12),
+                _buildPeriodQuickPanel(profile),
+              ],
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Future<void> _markPeriodStart(TrainingProfile profile) async {
+    final note = _selectedSymptoms.isEmpty
+        ? null
+        : _selectedSymptoms.join('、');
+    final nextProfile = profile.gender.isEmpty
+        ? _copy(profile, gender: 'female', periodTrackingEnabled: true)
+        : _copy(profile, periodTrackingEnabled: true);
+    final summary = await _periodStore.markStart(
+      userId: nextProfile.userId.isEmpty ? '_local' : nextProfile.userId,
+      note: note,
+    );
+    if (!mounted) return;
+    setState(() {
+      _profile = nextProfile;
+      _periodStatus = summary;
+    });
+    Modal.of(context).msgSuccess('已记录：${summary.badgeLabel}，Lumi 带训会温柔照顾你');
+  }
+
+  Future<void> _markPeriodEnd(TrainingProfile profile) async {
+    final summary = await _periodStore.markEnd(
+      userId: profile.userId.isEmpty ? '_local' : profile.userId,
+    );
+    if (!mounted) return;
+    setState(() {
+      _selectedSymptoms.clear();
+      _periodStatus = summary;
+    });
+    Modal.of(context).msgSuccess('已记录经期结束，循序渐进找回状态就好');
+  }
+
+  Widget _buildPeriodQuickPanel(TrainingProfile profile) {
+    final status = _periodStatus;
+    final badge = status?.badgeLabel ?? '当前未在经期';
+    return Container(
+      key: const ValueKey('period-quick-panel'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: _field,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: _line),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                '当前周期状态',
+                style: TextStyle(
+                  color: _body,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: status != null && status.isActive ? _mint : Colors.white,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: status != null && status.isActive
+                        ? _brand.withAlpha(80)
+                        : _line,
+                  ),
+                ),
+                child: Text(
+                  badge,
+                  style: TextStyle(
+                    color: status != null && status.isActive ? _brandInk : _hint,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            '身体感受（可多选，方便 Lumi 调慢训练节奏）',
+            style: TextStyle(color: _hint, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final symptom in _symptomOptions)
+                _ChoiceChip(
+                  label: symptom,
+                  selected: _selectedSymptoms.contains(symptom),
+                  onTap: () => setState(() {
+                    if (!_selectedSymptoms.remove(symptom)) {
+                      _selectedSymptoms.add(symptom);
+                    }
+                  }),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  key: const ValueKey('period-mark-start-btn'),
+                  onPressed: () => _markPeriodStart(profile),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _brandInk,
+                    backgroundColor: Colors.white,
+                    side: BorderSide(color: _brand.withAlpha(90)),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  child: const Text(
+                    '记录今天来姨妈',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton(
+                  key: const ValueKey('period-mark-end-btn'),
+                  onPressed: () => _markPeriodEnd(profile),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: _body,
+                    backgroundColor: Colors.white,
+                    side: const BorderSide(color: _line),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                  ),
+                  child: const Text(
+                    '记录今天已结束',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 

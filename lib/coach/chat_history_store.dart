@@ -1,7 +1,9 @@
 import 'dart:convert';
 
+import '../memory/memory_service.dart';
 import '../memory/memory_store.dart';
 import '../memory/prefs_key_value_store.dart';
+import '../memory/synced_memory_store.dart';
 
 /// 单条持久化的对话消息（仅保留用户与教练的正式消息，不存系统重试提示）。
 class SavedChatEntry {
@@ -87,6 +89,22 @@ class ChatHistoryStore {
     this.maxEntriesPerDay = 80,
   }) : _backingStore = store,
        _clock = clock ?? DateTime.now;
+
+  factory ChatHistoryStore.forMemory(
+    MemoryService memory, {
+    ChatHistoryStore? override,
+    DateTime Function()? clock,
+  }) {
+    if (override != null) return override;
+    final s = memory.store;
+    if (s is LocalMemoryStore) {
+      return ChatHistoryStore(store: s.kv, clock: clock);
+    }
+    if (s is SyncedMemoryStore) {
+      return ChatHistoryStore(clock: clock);
+    }
+    return ChatHistoryStore(store: MemoryKeyValueStore(), clock: clock);
+  }
 
   KeyValueStore? _backingStore;
   final DateTime Function() _clock;

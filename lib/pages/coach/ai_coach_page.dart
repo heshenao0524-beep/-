@@ -25,10 +25,13 @@ import '../../voice/live/audio_sink.dart';
 import '../../voice/live/pcm_player_sink.dart';
 import '../../voice/live/live_chat_client.dart';
 import '../../voice/live/live_bridge.dart';
+import '../../coach/care_cue_builder.dart';
 import '../../coach/chat_history_store.dart';
 import '../../coach/coach_identity.dart';
+import '../../coach/period_record_store.dart';
 import '../../coach/today_call_state_store.dart';
 import '../../coach/user_data_tools.dart';
+import '../mine/training_profile_store.dart';
 
 /// AI 教练：对话式入口，参考商用设计稿的 coach 页面，
 /// 配色与首页一致（深色 Hero + 薄荷绿点缀）。
@@ -45,14 +48,18 @@ class AiCoachPage extends StatefulWidget {
     this.planEditor,
     this.dataTools,
     this.todayState,
+    this.periodStore,
     this.historyStore,
+    this.clock,
   });
 
   /// 改计划用的。默认真实后端；测试传入假的。
   final PlanEditor? planEditor;
   final CoachDataTools? dataTools;
   final TodayCallStateStore? todayState;
+  final PeriodRecordStore? periodStore;
   final ChatHistoryStore? historyStore;
+  final DateTime Function()? clock;
 
   /// 播放 Lumi 语音的地方。默认真实播放；测试传入假的。
   final AudioSink? voiceSink;
@@ -115,7 +122,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
   static const _danger = Lumi.danger;
   static const _mintBg = Lumi.bubbleUser;
 
-  static const _suggestions = ['今天有点累，训练怎么调整？', '换一个在家能练的动作', '帮我看看今天的计划'];
+  HeroCareCopy _heroCare = HeroCareCopy.defaults;
+  DateTime _now() => (widget.clock ?? DateTime.now)();
 
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
@@ -209,7 +217,64 @@ class _AiCoachPageState extends State<AiCoachPage> {
       _loadedNotices = true;
       unawaited(_loadNotices());
       unawaited(_loadTodayHistory());
+      unawaited(_loadHeroCare());
     }
+  }
+
+  Future<void> _loadHeroCare() async {
+    try {
+      final raw = await _mem.raw();
+      UserProfile? profile;
+      if (widget.profileLoader != null) {
+        try {
+          profile = await widget.profileLoader!.load();
+        } catch (_) {}
+      } else {
+        try {
+          final tp = await TrainingProfileStore.loadLocal();
+          if (tp != null) {
+            profile = UserProfile(
+              gender: switch (tp.gender.trim()) {
+                'female' || '女' => '女',
+                'male' || '男' => '男',
+                _ => null,
+              },
+              periodTrackingEnabled: tp.gender == 'male'
+                  ? false
+                  : (tp.gender == 'female' || tp.periodTrackingEnabled
+                        ? tp.periodTrackingEnabled
+                        : null),
+            );
+          }
+        } catch (_) {}
+      }
+      PeriodStatusSummary? period;
+      if (profile?.gender != '男' && profile?.periodTrackingEnabled != false) {
+        try {
+          period = await _periodStore.readStatus(_mem.userId, now: _now());
+        } catch (_) {}
+      }
+      var hasUndoneToday = false;
+      if (widget.planEditor != null) {
+        try {
+          final todayDesc = await _plan.describeToday();
+          hasUndoneToday =
+              todayDesc.isNotEmpty &&
+              todayDesc != '未知' &&
+              !todayDesc.contains('无排期') &&
+              !todayDesc.contains('已完成');
+        } catch (_) {}
+      }
+      if (!mounted) return;
+      final copy = CareCueBuilder.buildHeroGreeting(
+        rawMemory: raw,
+        profile: profile,
+        periodStatus: period,
+        hasUndoneTodayPlan: hasUndoneToday,
+        now: _now(),
+      );
+      setState(() => _heroCare = copy);
+    } catch (_) {}
   }
 
   Future<void> _loadTodayHistory() async {
@@ -269,7 +334,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
             CallPage(mode: CallMode.userInitiated, editor: widget.planEditor),
       ),
     );
-    if (mounted) await _loadNotices();
+    if (mounted) {
+      await _loadNotices();
+      await _loadHeroCare();
+    }
   }
 
   @override
@@ -313,8 +381,12 @@ class _AiCoachPageState extends State<AiCoachPage> {
   Future<Object?> _memoryMark() async {
     try {
       final m = await _mem.raw();
+      final p = await _periodStore.readRecord(_mem.userId);
       return Object.hashAll([
         m.enabled,
+        p?.startDate,
+        p?.endDate,
+        p?.note,
         ...m.preferences.map((n) => n.text),
         ...m.bodyStatus.map((n) => n.text),
         ...m.summaries.map((s) => '${s.at.microsecondsSinceEpoch}${s.text}'),
@@ -336,6 +408,9 @@ class _AiCoachPageState extends State<AiCoachPage> {
     if (_clientData != null && !_clientData!.sameOwner) {
       _dropClient();
       _memorySvc = null;
+      _periodStoreInstance = null;
+      _todayStateInstance = null;
+      _historyInstance = null;
     }
     if (_clientFuture != null) {
       final now = await _memoryMark();
@@ -374,13 +449,27 @@ class _AiCoachPageState extends State<AiCoachPage> {
       );
     } catch (_) {}
     MemorySnapshot memory = const MemorySnapshot(firstTimeUser: false);
+    UserMemory? rawMemory;
     try {
       memory = await _mem.snapshot();
+      rawMemory = await _mem.raw();
     } catch (_) {}
     String todayPlan = '未知';
     try {
       todayPlan = await _plan.describeToday();
     } catch (_) {}
+    PeriodStatusSummary? periodSummary;
+    if (profile.gender != '男' && profile.periodTrackingEnabled != false) {
+      try {
+        periodSummary = await _periodStore.readStatus(_mem.userId, now: _now());
+      } catch (_) {}
+    }
+    final careCues = CareCueBuilder.buildCareCues(
+      rawMemory: rawMemory,
+      profile: profile,
+      periodStatus: periodSummary,
+      now: _now(),
+    );
 
     if (!mounted || !identical(data, _clientData) || !data.sameOwner) {
       throw StateError('会话已变更');
@@ -389,6 +478,9 @@ class _AiCoachPageState extends State<AiCoachPage> {
       profile: profile,
       memory: memory,
       todayPlan: todayPlan,
+      periodStatus: periodSummary?.promptSummary,
+      careCues: careCues,
+      now: _now(),
     );
     final voice = AiCoachPage.clientVoice(coachVoiceDefault);
     final factory = widget.clientFactory;
@@ -440,6 +532,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       {'type': 'function', 'name': t.name, 'description': t.description, 'parameters': t.parameters},
     ...memoryToolSchemas,
     noteTodayStateToolSchema,
+    recordPeriodToolSchema,
     recallExerciseToolSchema,
     ...chatPlanToolSchemas,
   ];
@@ -450,11 +543,27 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   TodayCallStateStore? _todayStateInstance;
   TodayCallStateStore get _todayState =>
-      _todayStateInstance ??= widget.todayState ?? TodayCallStateStore();
+      _todayStateInstance ??= TodayCallStateStore.forMemory(
+        _mem,
+        override: widget.todayState,
+        clock: widget.clock,
+      );
+
+  PeriodRecordStore? _periodStoreInstance;
+  PeriodRecordStore get _periodStore =>
+      _periodStoreInstance ??= PeriodRecordStore.forMemory(
+        _mem,
+        override: widget.periodStore,
+        clock: widget.clock,
+      );
 
   ChatHistoryStore? _historyInstance;
   ChatHistoryStore get _history =>
-      _historyInstance ??= widget.historyStore ?? ChatHistoryStore();
+      _historyInstance ??= ChatHistoryStore.forMemory(
+        _mem,
+        override: widget.historyStore,
+        clock: widget.clock,
+      );
 
   /// 静默预热 Live 连接（录音说话期间或对话进行中点输入框时提前握手，失败静默忽略）。
   void _warmUpSilently() {
@@ -496,6 +605,30 @@ class _AiCoachPageState extends State<AiCoachPage> {
           return {'ok': false, 'reason': '当前无法记录临时状态'};
         }
         return {'ok': true};
+      case 'record_period_status':
+        final action = '${args['action'] ?? ''}'.trim().toLowerCase();
+        if (action != 'start' && action != 'end') {
+          return {'ok': false, 'reason': '未指明经期开始还是结束'};
+        }
+        final PeriodStatusSummary summary;
+        if (action == 'start') {
+          final rawDay = args['day_index'];
+          final dayIndex = rawDay is num
+              ? rawDay.toInt()
+              : (int.tryParse('${rawDay ?? ''}') ?? 1);
+          final note = '${args['note'] ?? ''}'.trim();
+          summary = await _periodStore.markStart(
+            userId: _mem.userId,
+            dayIndex: dayIndex,
+            note: note.isEmpty ? null : note,
+            now: _now(),
+          );
+        } else {
+          summary = await _periodStore.markEnd(userId: _mem.userId, now: _now());
+        }
+        _builtMemoryMark = await _memoryMark();
+        unawaited(_loadHeroCare());
+        return {'ok': true, 'status': summary.badgeLabel};
     }
     final text = '${args['text'] ?? ''}'.trim();
     if (text.isEmpty) return {'ok': false, 'reason': '没有要记的内容'};
@@ -1168,10 +1301,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
             ),
           ),
           const SizedBox(height: 12),
-          const Text(
-            '练之前，先聊聊你的状态。',
+          Text(
+            _heroCare.title,
             textAlign: TextAlign.center,
-            style: TextStyle(
+            style: const TextStyle(
               color: Lumi.ink,
               fontSize: 20,
               fontWeight: FontWeight.w600,
@@ -1180,10 +1313,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
             ),
           ),
           const SizedBox(height: 6),
-          const Text(
-            '计划、动作，或今天的小小疲惫，都可以告诉我。',
+          Text(
+            _heroCare.subtitle,
             textAlign: TextAlign.center,
-            style: TextStyle(
+            style: const TextStyle(
               color: Lumi.inkSecondary,
               fontSize: 12.5,
               height: 1.5,
@@ -1212,7 +1345,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
             ),
           ),
           const SizedBox(height: 10),
-          for (final question in _suggestions) ...[
+          for (final question in _heroCare.suggestions) ...[
             _SuggestionButton(text: question, onTap: () => _send(question)),
             const SizedBox(height: 9),
           ],

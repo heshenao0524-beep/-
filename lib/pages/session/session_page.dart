@@ -304,6 +304,10 @@ class _SessionPageState extends State<SessionPage> {
     _flow.dispose();
     _pauseGate.cancel();
     _retryTimer?.cancel();
+    for (final cancel in List.of(_contextTimeoutCancels)) {
+      cancel();
+    }
+    _contextTimeoutCancels.clear();
     _cancelCountdown();
     if (!(_retryDone?.isCompleted ?? true)) _retryDone!.complete();
     _wrapTimer?.cancel();
@@ -361,16 +365,18 @@ class _SessionPageState extends State<SessionPage> {
       _applyContext(_basicContext()); // 不能串用上一个动作的历史。
       // 给已授权的本动作记忆一个有界窗口，慢档案不阻塞带教，回来也不重播。
       unawaited(
-        _refreshCoachPrompt()
-            .timeout(const Duration(milliseconds: 350), onTimeout: () {})
-            .then((_) {
-              if (!mounted || _loadingDemoFor != i) return;
-              _loadingDemoFor = null;
-              if (_flow.exerciseIndex == i &&
-                  _flow.state == TrainingState.prepareDemo) {
-                _maybeSpeakStage();
-              }
-            }),
+        _boundedContextWait(
+          _refreshCoachPrompt(),
+          const Duration(milliseconds: 350),
+          () {},
+        ).then((_) {
+          if (!mounted || _loadingDemoFor != i) return;
+          _loadingDemoFor = null;
+          if (_flow.exerciseIndex == i &&
+              _flow.state == TrainingState.prepareDemo) {
+            _maybeSpeakStage();
+          }
+        }),
       );
     }
     if (s == TrainingState.prepareReadyCheck) {
@@ -519,6 +525,14 @@ class _SessionPageState extends State<SessionPage> {
     if (c == null || _link.value != CoachLink.ready || _coachMuted) return;
     final exercises = _doneSets.map((d) => d.exerciseIndex).toSet().length;
     final reps = _doneSets.fold<int>(0, (a, d) => a + d.result.reps);
+    final preParts = <String>[
+      if (c.prompt.userReportedState != '无' &&
+          c.prompt.userReportedState.trim().isNotEmpty)
+        c.prompt.userReportedState.trim(),
+      if (c.prompt.periodStatus != '无' &&
+          c.prompt.periodStatus.trim().isNotEmpty)
+        '身体特殊时期',
+    ];
     _farewellPending = true;
     _farewell = c.session
         .sayFarewell(
@@ -526,6 +540,7 @@ class _SessionPageState extends State<SessionPage> {
           sets: _doneSets.length,
           reps: reps,
           early: _finishedEarlyByRequest || !_finishedNormally,
+          preWorkoutState: preParts.isEmpty ? null : preParts.join('、'),
         )
         .catchError((Object _) {})
         .whenComplete(() {
@@ -1520,9 +1535,10 @@ class _SessionPageState extends State<SessionPage> {
     _exerciseUnsupported = false;
     final exerciseIndex = _flow.exerciseIndex;
     final loading = _buildContext();
-    final ctx = await loading.timeout(
+    final ctx = await _boundedContextWait(
+      loading,
       const Duration(milliseconds: 350),
-      onTimeout: _basicContext,
+      _basicContext,
     );
     if (!mounted || exerciseIndex != _flow.exerciseIndex) return;
     CoachRuntime? runtime;
@@ -1585,6 +1601,31 @@ class _SessionPageState extends State<SessionPage> {
   MemoryService get _mem => _memorySvc ??= MemoryProvider.forUser('');
 
   CoachContextLoader? _ctxLoader;
+  final List<void Function()> _contextTimeoutCancels = [];
+
+  /// 带组件销毁感知的有界等待：页面在等待期间退出时立即取消定时器并收口，绝不遗留悬挂定时器。
+  Future<T> _boundedContextWait<T>(
+    Future<T> future,
+    Duration limit,
+    T Function() onTimeout,
+  ) {
+    final done = Completer<T>();
+    late final Timer timer;
+    late final void Function() cancelHook;
+    void finish(T value) {
+      timer.cancel();
+      _contextTimeoutCancels.remove(cancelHook);
+      if (!done.isCompleted) done.complete(value);
+    }
+    cancelHook = () => finish(onTimeout());
+    timer = Timer(limit, () => finish(onTimeout()));
+    _contextTimeoutCancels.add(cancelHook);
+    future.then(
+      finish,
+      onError: (_) => finish(onTimeout()),
+    );
+    return done.future;
+  }
 
   /// 读档案和记忆，合成提示词输入和开场事实。任何一步失败都退回空，训练照常。
   Future<CoachContext> _buildContext() {
@@ -1605,15 +1646,27 @@ class _SessionPageState extends State<SessionPage> {
 
   CoachContext? _currentContext;
 
-  CoachContext _basicContext() => CoachContext.build(
-    profile: UserProfile(nickname: widget.nickname),
-    memory: const MemorySnapshot(firstTimeUser: false),
-    exerciseName: _flow.exercise.name,
-    firstExerciseOfDay: _flow.exerciseIndex == 0,
-    targetReps: _flow.exercise.reps,
-    totalSets: _flow.exercise.sets,
-    partOfDay: partOfDayOf(DateTime.now()),
-  );
+  CoachContext _basicContext() {
+    final base = CoachContext.build(
+      profile: UserProfile(nickname: widget.nickname),
+      memory: const MemorySnapshot(firstTimeUser: false),
+      exerciseName: _flow.exercise.name,
+      firstExerciseOfDay: _flow.exerciseIndex == 0,
+      targetReps: _flow.exercise.reps,
+      totalSets: _flow.exercise.sets,
+      partOfDay: partOfDayOf(DateTime.now()),
+    );
+    final prevPrompt = _currentContext?.prompt;
+    if (prevPrompt == null) return base;
+    // 换动作只清掉上一个动作专属的成长史，同一位学员的伤病、偏好、今日状态与生理期不能被冲掉。
+    return CoachContext(
+      prompt: prevPrompt.copyWith(
+        currentAction: _flow.exercise.name,
+        totalSets: '${_flow.exercise.sets}',
+      ),
+      facts: base.facts,
+    );
+  }
 
   void _applyContext(CoachContext ctx, {bool notifySession = false}) {
     _currentContext = ctx;
@@ -1624,8 +1677,18 @@ class _SessionPageState extends State<SessionPage> {
     c.session.orchestrator.growth = ctx.exerciseGrowth;
     c.session.orchestrator.keyPoints = _keyPointLines(_flow.exercise);
     if (notifySession) {
+      final extras = <String>[
+        if (ctx.prompt.experienceLevel != '无')
+          '经验等级：${ctx.prompt.experienceLevel}',
+        if (ctx.prompt.userReportedState != '无')
+          '今日临时状态：${ctx.prompt.userReportedState}',
+        if (ctx.prompt.periodStatus != '无')
+          '生理期状态：${ctx.prompt.periodStatus}；外放隐私：除非她先提，否则语音只说身体特殊时期',
+      ];
       c.bridge.sendObservation(
-        '当前动作：${ctx.facts.exerciseName}。带教偏好：${ctx.prompt.coachingPreferences}。训练目标：${ctx.prompt.goal}；注意事项：${ctx.prompt.injuryNotes}。以他今天的要求为先，不用念出档案。',
+        '当前动作：${ctx.facts.exerciseName}。带教偏好：${ctx.prompt.coachingPreferences}。'
+        '训练目标：${ctx.prompt.goal}；注意事项：${ctx.prompt.injuryNotes}'
+        '${extras.isEmpty ? '' : '；${extras.join('；')}'}。以他今天的要求为先，不用念出档案。',
         respond: false,
       );
     }

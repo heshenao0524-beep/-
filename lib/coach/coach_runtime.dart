@@ -467,10 +467,39 @@ class CoachRuntime {
     }
   }
 
-  /// 腕部模型判定这一次动作塌腕。和 SDK 的规则纠错走同一条通道进教练。
-  void onWristAlert({required int repId, bool? left, bool? right}) {
+  /// 异步腕部模型尚在拼接本次动作末尾帧时，暂缓提前释放干净报数，避免先夸后报塌腕。
+  void deferForPendingWrist(int repId) {
     if (_perceptionSuspended) return;
-    final e = adapter.wristError(nowMs, repId: repId, left: left, right: right);
+    final repIndex = adapter.repIndexForSdkRepId(repId);
+    if (repIndex != null) {
+      session.orchestrator.deferPeakReleaseForWrist(repIndex);
+    }
+  }
+
+  /// 腕部模型的本次裁决已落定（无论塌腕、中立或遮挡超时），解除顶点等待。
+  void onWristSettled(int repId) {
+    if (_perceptionSuspended) return;
+    final repIndex = adapter.repIndexForSdkRepId(repId);
+    if (repIndex != null) {
+      session.orchestrator.settlePendingWrist(repIndex);
+    }
+  }
+
+  /// 腕部模型判定这一次动作塌腕或确认手腕恢复中立。和 SDK 的规则纠错走同一条通道进教练。
+  void onWristAlert({
+    required int repId,
+    bool? left,
+    bool? right,
+    bool normalObserved = false,
+  }) {
+    if (_perceptionSuspended) return;
+    final e = adapter.wristVerdict(
+      nowMs,
+      repId: repId,
+      left: left,
+      right: right,
+      normalObserved: normalObserved,
+    );
     if (e != null) session.onPerception(e);
   }
 

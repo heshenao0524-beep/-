@@ -533,6 +533,12 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           waitForWrist: _running && _wristToken != null && !_wristUnavailable,
         );
       }
+      final pendingWristRep = _repFeedback.pendingRepId;
+      if (_repFeedback.isWaiting && pendingWristRep != null) {
+        try {
+          _coach?.deferForPendingWrist(pendingWristRep);
+        } catch (_) {}
+      }
 
       // ── 状态文字 ────────────────────────────────────────────────
       _status = _lock?.lost == true
@@ -581,16 +587,22 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     // 塌腕来自腕部模型，不在 SDK 的规则里，要单独交给教练。
     final wrist = correction.wrist;
     final repId = correction.repId;
-    if (wrist != null && repId != null) {
-      try {
-        _coach?.onWristAlert(
-          repId: repId,
-          left: wrist.left,
-          right: wrist.right,
-        );
-      } catch (_) {
-        // 教练出错不能影响纠错显示和计数。
+    if (repId != null) {
+      if (wrist != null || correction.wristNormalObserved) {
+        try {
+          _coach?.onWristAlert(
+            repId: repId,
+            left: wrist?.left,
+            right: wrist?.right,
+            normalObserved: correction.wristNormalObserved,
+          );
+        } catch (_) {
+          // 教练出错不能影响纠错显示和计数。
+        }
       }
+      try {
+        _coach?.onWristSettled(repId);
+      } catch (_) {}
     }
     if (correction.details.isNotEmpty) _scrollToLatestCorrection();
   }

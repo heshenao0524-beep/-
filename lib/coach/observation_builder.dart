@@ -108,8 +108,9 @@ class ObservationBuilder {
   }) =>
       '[观察] 第$setIndex组动作纠错：${errors.map(_correctionFact).join('；')}。\n'
       '${improvement == null ? '' : '$improvement。只说明这一项的改善。\n'}'
-      '[需要回应] 用自己的话像现场教练一样提醒一句。只挑一个最要紧的错误，'
-      '给一个可以马上试的调整办法；不念次数或标记，不猜测侧别或其他问题。';
+      '[需要回应] 用自己的话像现场私教一样提醒一句：先点出专业词让他和训练报告对上号，'
+      '紧跟零基础一秒能懂的日常动作话告诉他手或肩膀往哪放；只挑一个最要紧的错误，'
+      '不念次数或标记，不猜测侧别或其他问题。';
 
   static String _correctionFact(FormErrorEvent e) {
     final side = switch (e.side) {
@@ -118,9 +119,34 @@ class ObservationBuilder {
       _ => '',
     };
     final cue = e.cue;
+    final plain = plainActionGuide(e.errorType);
     return '第${e.repIndex}次出现${e.errorType}${side.isEmpty ? '' : '，$side'}'
+        '${plain == null ? '' : '，白话做法：$plain'}'
         '${cue == null || cue.isEmpty ? '' : '，规则的提示：$cue'}';
   }
+
+  /// 每个动作标签对应的零基础日常身体调法（不含括号或内部词，供教练配着专业词一起说）。
+  static String? plainActionGuide(String errorType) => switch (errorType) {
+    '塌腕' => '手腕挺直，手背跟小臂连成一条直的，别往后弯',
+    '耸肩' => '肩膀放松垂下来，别缩脖子端肩膀',
+    '节奏太快' => '手放回去的时候慢一点，别一下松开甩回去',
+    '手肘抬高' || '手肘高度不对' => '胳膊肘别翘太高，往身体两边靠一靠',
+    '双手不同步' => '左右两只手一起推，一样快，别一前一后',
+    '夹紧不够' => '两只手再往胸前中间靠拢一点，快碰到一起再放开',
+    '打开幅度不够' => '手往两边再张开大一点，别半路就停了',
+    '打开过大' => '往后收到跟肩膀差不多平就行，别往后扯太多',
+    '没推到位' => '手再往前推到底，胳膊差不多伸直再收回来',
+    '没抬到位' => '胳膊再往上抬一点，抬到跟肩膀一样平',
+    '抬得过高' => '抬到跟肩膀差不多平就行，不用抬那么高',
+    '手臂往前举了' => '胳膊往左右两边张开抬，别往胸前举',
+    '身体左右晃' => '身子坐稳别左右晃，后背贴紧椅背',
+    '双肩不平' => '两边肩膀放平，别一高一低',
+    '回位不到位' => '手放回去放到位，再接着做下一次',
+    '手肘弯太多' => '胳膊弯曲角度稳住，别靠折小臂借力',
+    '放得太低' => '往下放到胳膊肘跟肩膀平齐就行，别压太低',
+    '手肘往后送' => '胳膊肘留在身体两侧，别往后撇',
+    _ => null,
+  };
 
   /// 一组结束。
   ///
@@ -284,17 +310,28 @@ class ObservationBuilder {
     required int sets,
     required int reps,
     required bool early,
+    String? preWorkoutState,
   }) {
+    final cleanState = preWorkoutState
+        ?.replaceAll(RegExp(r'[()（）\[\]【】]'), ' ')
+        .trim();
     final b = StringBuffer()
       ..writeln('[观察] 今天的训练全部结束了')
       ..writeln(
         '今天做了$exercises个动作，共$sets组、$reps次'
         '${early ? '，他中途自己决定提前结束' : '，计划的组都做完了'}',
-      )
-      ..write(
-        '[需要回应] 用你自己的话简短、温暖地跟他道个别。不要列清单复述，'
-        '不要编造没给你的事实，别像念报告一样报数字',
       );
+    if (cleanState != null && cleanState.isNotEmpty && sets > 0) {
+      b.writeln(
+        early
+            ? '他今天原本状态是：$cleanState，能动起来已经很好了，让他好好休息别有负担'
+            : '他今天原本状态是：$cleanState，但还是坚持把训练拿下来了，值得真诚夸一句',
+      );
+    }
+    b.write(
+      '[需要回应] 用你自己的话简短、温暖地跟他道个别。不要列清单复述，'
+      '不要编造没给你的事实，别像念报告一样报数字',
+    );
     return b.toString();
   }
 

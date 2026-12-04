@@ -51,32 +51,35 @@ class CueScheduler {
 
     CoachingCue? cue;
     if (last) {
-      cue = const CoachingCue('last', '这是最后一次，收个漂亮的尾');
+      cue = const CoachingCue('last', '这是最后一次，陪他稳稳做完就可以放下来歇了');
     } else if (targetReps >= 6 && repIndex == targetReps - 2) {
-      cue = const CoachingCue('last3', '还剩最后 3 次，稳住节奏别急着赶');
+      cue = const CoachingCue('last3', '还剩最后 3 次，肌肉最酸的时候，像搭子一样陪他稳住节奏做完');
     } else if (recoveredFrom != null) {
-      cue = CoachingCue('fixed', '刚才的「$recoveredFrom」这一次改过来了');
+      cue = CoachingCue('fixed', '刚才的「$recoveredFrom」这一次改过来了，及时具体夸他这一下改对了');
     } else if (pace != null &&
         pace.first > 0 &&
         pace.last > pace.first * 1.4 &&
         _fired.add('pace$repIndex')) {
       cue = CoachingCue(
         'pace',
-        '发力阶段比开头慢了：${_s(pace.first)}秒到${_s(pace.last)}秒，可能开始累了',
+        '发力阶段比开头慢了：${_s(pace.first)}秒到${_s(pace.last)}秒，胳膊可能开始发酸了，共情并陪他稳住，别挑刺',
       );
     } else if (targetReps >= 6 &&
         repIndex == targetReps ~/ 2 &&
         _fired.add('half')) {
-      cue = CoachingCue('half', '这一组过半了（第$repIndex/$targetReps次）');
+      cue = CoachingCue('half', '这一组过半了（第$repIndex/$targetReps次），轻巧托他一把');
     } else if (coverage == ActionCoverage.live &&
         consecutiveCorrect >= 3 &&
         (consecutiveCorrect - 3) % 4 == 0 &&
         _fired.add('good$consecutiveCorrect')) {
-      cue = CoachingCue('good', '已经连续 $consecutiveCorrect 次没有检测到问题');
+      cue = CoachingCue(
+        'good',
+        '已经连续 $consecutiveCorrect 次动作很稳，实在地告诉他动作是对的、就照这个来',
+      );
     } else if (keyPoints.isNotEmpty && repIndex >= 2 && repIndex % 3 == 2) {
       final p = keyPoints[_pointIndex % keyPoints.length];
       _pointIndex++;
-      cue = CoachingCue('point', '动作要领可以提一下：$p');
+      cue = CoachingCue('point', '动作要领可以提一下（用专业词配大白话身体动作说）：$p');
     }
     if (cue != null) _lastCueRep = repIndex;
     return cue;

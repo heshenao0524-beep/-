@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import '../coach/period_record_store.dart';
 import '../coach/persona_prompts.dart';
 import '../coach/today_call_state_store.dart';
 import '../coach/user_data_tools.dart';
@@ -37,12 +38,21 @@ class CallController {
     Future<void> Function(Duration)? delay,
     CoachDataTools? dataTools,
     TodayCallStateStore? todayState,
+    PeriodRecordStore? periodStore,
   }) : _dataTools = dataTools ?? CoachDataTools(),
-       _todayState = todayState ?? TodayCallStateStore(),
+       _todayState = TodayCallStateStore.forMemory(
+         memory,
+         override: todayState,
+       ),
+       _periodStore = PeriodRecordStore.forMemory(
+         memory,
+         override: periodStore,
+       ),
        _delay = delay ?? Future<void>.delayed;
 
   final CoachDataTools _dataTools;
   final TodayCallStateStore _todayState;
+  final PeriodRecordStore _periodStore;
   final Future<void> Function()? reconnect;
   final List<Duration> reconnectBackoff;
   final Future<void> Function(Duration) _delay;
@@ -253,6 +263,32 @@ class CallController {
             if (!_memos.contains(line)) _memos.add(line);
             result = {'ok': true};
             respond = false; // 记账成功不打断对话
+          }
+        case 'record_period_status':
+          final action = '${call.arguments['action'] ?? ''}'.trim().toLowerCase();
+          if (action != 'start' && action != 'end') {
+            result = {'ok': false, 'reason': '未指明开始还是结束'};
+          } else if (action == 'start') {
+            final rawDay = call.arguments['day_index'];
+            final dayIndex = rawDay is num
+                ? rawDay.toInt()
+                : (int.tryParse('${rawDay ?? ''}') ?? 1);
+            final note = '${call.arguments['note'] ?? ''}'.trim();
+            final summary = await _periodStore.markStart(
+              userId: memory.userId,
+              dayIndex: dayIndex,
+              note: note.isEmpty ? null : note,
+            );
+            final line = '生理期记录：已记下${summary.badgeLabel}';
+            if (!_memos.contains(line)) _memos.add(line);
+            result = {'ok': true, 'status': summary.badgeLabel};
+            respond = false;
+          } else {
+            final summary = await _periodStore.markEnd(userId: memory.userId);
+            const line = '生理期记录：已记下经期结束';
+            if (!_memos.contains(line)) _memos.add(line);
+            result = {'ok': true, 'status': summary.badgeLabel};
+            respond = false;
           }
         case 'end_call':
           result = {'ok': true};

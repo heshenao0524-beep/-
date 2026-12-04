@@ -3,6 +3,7 @@ import '../memory/profile_loader.dart';
 import '../utils/lina_log.dart';
 import 'coach_prompts.dart';
 import 'coach_runtime.dart';
+import 'period_record_store.dart';
 import 'today_call_state_store.dart';
 
 /// 时段，用来问好。按现在的时间，不是训练时间。训练、电话说的是同一个 Lumi，
@@ -27,12 +28,14 @@ class CoachContextLoader {
     required this.memory,
     this.profileLoader,
     this.todayStateStore,
+    this.periodStore,
     this.fallbackNickname,
   });
 
   final MemoryService memory;
   final ProfileLoader? profileLoader;
   final TodayCallStateStore? todayStateStore;
+  final PeriodRecordStore? periodStore;
   final String? fallbackNickname;
 
   UserProfile? _profile;
@@ -63,12 +66,27 @@ class CoachContextLoader {
     final currentNow = now ?? DateTime.now();
     String? todayState;
     try {
-      todayState = await (todayStateStore ?? TodayCallStateStore()).read(
-        memory.userId,
-        now: currentNow,
+      final store = TodayCallStateStore.forMemory(
+        memory,
+        override: todayStateStore,
       );
+      todayState = await store.read(memory.userId, now: currentNow);
     } catch (_) {
       todayState = null;
+    }
+    String? periodStatus;
+    final profile = _profile!;
+    if (profile.gender != '男' && profile.periodTrackingEnabled != false) {
+      try {
+        final store = PeriodRecordStore.forMemory(
+          memory,
+          override: periodStore,
+        );
+        final summary = await store.readStatus(memory.userId, now: currentNow);
+        periodStatus = summary?.promptSummary;
+      } catch (_) {
+        periodStatus = null;
+      }
     }
     linaLog(
       'session',
@@ -78,7 +96,7 @@ class CoachContextLoader {
           '这个动作${snap.thisExerciseGrowth == null ? '没练过' : '：${snap.thisExerciseGrowth}'}',
     );
     return CoachContext.build(
-      profile: _profile!,
+      profile: profile,
       memory: snap,
       exerciseName: exerciseName,
       firstExerciseOfDay: firstExerciseOfDay,
@@ -86,6 +104,7 @@ class CoachContextLoader {
       totalSets: totalSets,
       partOfDay: partOfDayOf(currentNow),
       userReportedState: todayState,
+      periodStatus: periodStatus,
     );
   }
 }
@@ -116,9 +135,14 @@ class CoachContext {
     required String partOfDay,
     String? todayBodyPart,
     String? userReportedState,
+    String? periodStatus,
   }) {
     // 静态提示词只填场次/动作级背景事实；组次、逐次计次、连续对错等瞬态进度
     // 全部经 Live 动态观察与静默背景实时同步，不在静态模板里维护。
+    final resolvedPeriod =
+        profile.gender == '男' || profile.periodTrackingEnabled == false
+        ? '无'
+        : (periodStatus ?? '无');
     return CoachContext(
       exerciseGrowth: memory.thisExerciseGrowth,
       prompt: TrainingPromptInput(
@@ -128,6 +152,8 @@ class CoachContext {
         goal: profile.goal ?? '无',
         experienceLevel: profile.level ?? '无',
         injuryNotes: profile.injuries.isEmpty ? '无' : profile.injuries.join('、'),
+        gender: profile.gender ?? '无',
+        periodStatus: resolvedPeriod,
         userReportedState: userReportedState ?? '无',
         currentAction: exerciseName,
         totalSets: '$totalSets',

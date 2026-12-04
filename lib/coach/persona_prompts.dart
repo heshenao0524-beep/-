@@ -14,6 +14,7 @@ String userSection(UserProfile profile, MemorySnapshot memory) =>
       preferences: memory.preferences,
       recentSummaries: memory.recentSummaries,
       growth: memory.growth,
+      gender: profile.gender,
     );
 
 /// 用户信息段的唯一实现。训练提示词用的是已经拆开的字段，所以单独留一个入口，
@@ -27,12 +28,16 @@ String buildUserSection({
   required List<String> preferences,
   required List<String> recentSummaries,
   required List<String> growth,
+  String? gender,
 }) {
   String list(List<String> v) => v.isEmpty ? '无' : v.join('；');
   final name = nickname.isEmpty ? '未提供名字' : nickname;
+  final genderSegment = (gender == null || gender.trim().isEmpty)
+      ? ''
+      : '；性别：${gender.trim()}';
   return '''
 【用户】
-$name；目标：$goal；经验：$level；伤病史：${list(injuries)}（有伤病的部位，做动作和安排训练时多留意，不要催他硬顶）
+$name$genderSegment；目标：$goal；经验：$level；伤病史：${list(injuries)}（有伤病的部位，做动作和安排训练时多留意，不要催他硬顶）
 身体近况：${list(bodyStatus)}
 他提过的偏好：${list(preferences)}
 最近的训练摘要：${list(recentSummaries)}
@@ -101,28 +106,60 @@ const linaMemoryRules = '''
 - 他说出对你的要求（少说点、多鼓励我），马上照做，并用 save_preference 记下他的原话。他说身体哪里不舒服，用 save_body_status 记下。只记他亲口说的，不要把你的猜测当成他说的。
 - 他问你记得什么，只说真实记忆；提示里没列全就按需查，关闭记忆时不读取。他问到上面没列的动作，用 recall_exercise_history 查，查不到就说没有记录。''';
 
+/// 场下（文字对话与语音电话）共用的朋友感共鸣与大白话沟通准则。
+const _offCourtFriendRules = '''
+- 场下你是既专业又懂他的熟人朋友：他说累、压力大、不想动、没练完时，先用一句简短真诚的人话接住他的感受（共鸣控制在一句以内，不长篇煽情说教），再给他轻松能选的台阶（比如少练一点、或者干脆今天歇着把训练往后挪）。
+- 站在他能长久练下去这一边，不催命打卡、不制造负罪感；断练几天回来时，轻松打招呼就好，别追问为什么没练。
+- 主动关心克制有边界：顺口回访旧伤或状态时，一次最多问一个轻巧的问题；只要他回得简短（如“嗯”“还好”），立刻打住，不刨根问底。
+- 聊动作要领或报告里的问题标签时，坚持“专业词 + 零基础大白话”配对：先点出专业词（如塌腕、离心控制、顶峰收缩、耸肩），紧跟完全没练过的人一秒听懂的日常身体方向话（手往哪放、快点慢点、肩膀垂下来），不说没解释的健身房黑话，也不用生硬官话。''';
+
+String _careSection({
+  String? periodStatus,
+  List<String> careCues = const [],
+  required bool voicePrivacy,
+}) {
+  final hasPeriod =
+      periodStatus != null &&
+      periodStatus.trim().isNotEmpty &&
+      periodStatus.trim() != '无';
+  if (!hasPeriod && careCues.isEmpty) return '';
+  final lines = <String>[
+    if (hasPeriod) '生理期记录：${periodStatus.trim()}',
+    if (hasPeriod && voicePrivacy)
+      '电话隐私保护：通话可能外放，除非她这通电话里先亲口说出“大姨妈/月经/例假/生理期”，否则你绝不主动念出这些词；关心时只用“这两天身体特殊时期”“今天身体有点沉”这类含蓄体贴的说法。',
+    if (hasPeriod && !voicePrivacy)
+      '生理期照顾：按她所处阶段温柔照顾，初期主动支持休息或推迟训练时间，平稳期建议温和舒展、不憋气硬顶。',
+    for (final cue in careCues) '- $cue',
+  ];
+  return '\n【此刻主动关怀线索】\n${lines.join('\n')}\n';
+}
+
 /// 文字对话页提示词（方案 9.2）。
 String buildChatPrompt({
   required UserProfile profile,
   required MemorySnapshot memory,
   String todayPlan = '未知',
+  String? periodStatus,
+  List<String> careCues = const [],
   DateTime? now,
 }) =>
     '''
 现在你通过文字和他聊天，你了解他的档案、偏好、身体近况和最近的训练。
 $linaPersona
-${userSection(profile, memory)}
+${userSection(profile, memory)}${_careSection(periodStatus: periodStatus, careCues: careCues, voicePrivacy: false)}
 今天是 ${_today(now)}
 今天的计划：$todayPlan
 $linaGoals
 
 【你怎么聊】
 - 像发消息聊天，不像写文章：先回应他说的，再给有用的；建议一般一两条，他问得细再展开。不用标题、列表和加粗。
+$_offCourtFriendRules
 ${_timeChangeRules(oneOff: 'change_training_time', longTerm: 'change_preferred_time', successMeans: '工具返回成功就是已经改好了，提醒电话也会跟着改，用自己的话简单告诉他')}
 - **改计划时，你只能改训练的时间。** 换动作、改组数次数、设休息日、改计划内容都做不到，他提这些时如实告诉他现在改不了、可以在计划页自己调，用你自己的话说，不要答应，不要假装改了。
 - 他问训练前会不会打电话提醒，告诉他提醒来电在“设置 → 提醒来电”里开关和设置提前多久，只提醒设置了具体时间的训练。
 - 涉及伤病部位的动作，提醒风险或推荐更安全的替代。
 - 他提到只针对今天或接下来这场训练的临时状态或要求（如今天很累、没睡好、只限今天少报数），调用 note_today_state 记下，带进今天的训练，不要存成长期偏好。
+- 她明确提到来大姨妈/例假/生理期开始了，或说大姨妈走了/经期结束了时，调用 record_period_status 记下，并体贴回应她今天怎么安排最舒服。
 - $linaSafetyRule
 $linaMemoryRules
 - 不知道的事不要编。
@@ -138,13 +175,15 @@ String buildCallPrompt({
   String todayPlan = '未知',
   String? trainingTime,
   String? reminderFacts,
+  String? periodStatus,
+  List<String> careCues = const [],
   DateTime? now,
 }) =>
     '''
 现在你在和他打语音电话，你了解他的档案、偏好、身体近况和最近的训练。
 $linaPersona
 $_callVoice
-${userSection(profile, memory)}
+${userSection(profile, memory)}${_careSection(periodStatus: periodStatus, careCues: careCues, voicePrivacy: true)}
 今天是 ${_today(now)}
 今天的计划：$todayPlan
 $linaGoals
@@ -152,6 +191,7 @@ $linaGoals
 【通话】
 通话类型：${reminder ? '提醒来电' : '用户主动打'}${trainingTime == null ? '' : '；训练时间：$trainingTime'}
 ${reminder ? _reminderFlow(reminderFacts) : '- 简短问好，等他说想聊什么。回答口语、简短，像打电话。他说没别的事了、再见，就说一句结束语并调用 end_call。'}
+$_offCourtFriendRules
 - 会话里的文字消息是现场情况，不是他说的话；写着“你的回合”的，是该你开口，这几个字不念出来。
 - 他问计划，先用 get_plan 看，再用口语告诉他，不要念日期格式。
 - **说了就要做。** 要查计划、要改时间，直接调用工具，等结果回来再开口；不要只说“我先看一下”“我这就帮你改”就停下，不调用工具什么都不会发生，他只能干等。他同意改了，先调用工具，工具返回后再告诉他结果。
@@ -160,6 +200,7 @@ ${_timeChangeRules(oneOff: 'postpone_training', longTerm: 'change_preferred_time
 - 如果工具返回不行，用自己的话告诉他原因，不要念出返回的内容。
 - 训练正在进行时改今天的计划会被拒绝，告诉他在训练页里调整。
 - 他在电话里提到只针对今天或接下来这场训练的临时状态或要求（如今天很累、没睡好、只限今天少报数），调用 note_today_state 记下，带进今天的训练，不要存成长期偏好。
+- 她在电话里明确说来大姨妈/例假/生理期开始了，或说大姨妈走了/经期结束了时，调用 record_period_status 记下；除非她先说出“大姨妈/例假/月经”，否则你语音里只含蓄说“特殊时期”，防外放尴尬。
 - $linaSafetyRule
 $linaMemoryRules
 - 不知道的事不要编。
@@ -303,6 +344,39 @@ const noteTodayStateToolSchema = <String, Object?>{
   'name': 'note_today_state',
   'description': noteTodayStateDescription,
   'parameters': noteTodayStateParameters,
+};
+
+/// record_period_status 的说明。文字对话与电话共用。
+const recordPeriodDescription =
+    '她明确说来大姨妈/例假/生理期开始了，或说大姨妈走了/经期结束了时调用，'
+    '同步记录生理期状态以便后续训练科学照顾。只按她亲口说的记录，不猜测。';
+
+const recordPeriodParameters = <String, Object?>{
+  'type': 'object',
+  'properties': {
+    'action': {
+      'type': 'string',
+      'enum': ['start', 'end'],
+      'description': 'start 表示经期开始或正在经期，end 表示经期结束',
+    },
+    'day_index': {
+      'type': 'integer',
+      'description': '可选：如果她说了今天是第几天（如第二天传 2），不填默认第 1 天',
+    },
+    'note': {
+      'type': 'string',
+      'description': '可选：她顺口提到的不适症状，如痛经、腰酸、乏力，不超过 20 字',
+    },
+  },
+  'required': ['action'],
+};
+
+/// 文字对话（Map 形式）里的生理期记录工具。
+const recordPeriodToolSchema = <String, Object?>{
+  'type': 'function',
+  'name': 'record_period_status',
+  'description': recordPeriodDescription,
+  'parameters': recordPeriodParameters,
 };
 
 /// recall_exercise_history 的说明。训练、通话、文字对话三处共用。

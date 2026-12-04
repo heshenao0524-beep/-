@@ -466,6 +466,7 @@ class CoachSession {
     required int sets,
     required int reps,
     required bool early,
+    String? preWorkoutState,
     Duration timeout = const Duration(seconds: 8),
   }) async {
     if (_farewellSent || _safetyActive) return;
@@ -480,6 +481,7 @@ class CoachSession {
         sets: sets,
         reps: reps,
         early: early,
+        preWorkoutState: preWorkoutState,
       ),
       respond: true,
       priority: ObservationPriority.high,

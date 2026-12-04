@@ -25,6 +25,8 @@ class LocalMemoryStore implements MemoryStore {
 
   final KeyValueStore _kv;
 
+  KeyValueStore get kv => _kv;
+
   static String _key(String userId) => 'lina_memory_v1_$userId';
 
   @override

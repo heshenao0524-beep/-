@@ -25,5 +25,8 @@ class TrainingProfileStore {
   /// Unlike the editor, the coach must not present a default profile as user input.
   static Future<TrainingProfile?> loadRecorded() => _record.load(requireSource: true);
 
+  /// 仅读本机缓存的训练档案，不触发网络。
+  static Future<TrainingProfile?> loadLocal() => _record.loadLocal();
+
   static Future<void> save(TrainingProfile profile) => _record.save(profile);
 }

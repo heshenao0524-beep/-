@@ -68,6 +68,12 @@ class Orchestrator {
   /// 等待同一项后续正式 PASS 的问题和次数。
   final Map<String, int> _lastIssueRep = {};
 
+  /// 在顶点播报前就已确认改正的项（repIndex -> ruleLabel），供 CueScheduler 走 fixed 正向反馈。
+  final Map<int, String> _recoveredByRep = {};
+
+  /// 正在等待异步腕部模型（最长 300ms）补齐裁决的次数，避免先夸“没错”紧接着报塌腕。
+  final Set<int> _wristPendingReps = {};
+
   /// 用户明确说「我没犯这个错」的那些问题。这一组里不再提，只记着他不认。
   final Set<String> _disputed = {};
 
@@ -141,6 +147,7 @@ class Orchestrator {
     }
     _consecutiveCorrect = 0;
     _lastIssueRep.clear();
+    _recoveredByRep.clear();
     _latestEvent = null;
     _disputed.clear();
     _cues.reset();
@@ -153,6 +160,8 @@ class Orchestrator {
     _holdTimer = null;
     _heldPeak = null;
     _heldImprovements.clear();
+    _recoveredByRep.clear();
+    _wristPendingReps.clear();
     _pendingCorrections.clear();
     _lastSubmittedCorrections = const [];
   }
@@ -184,6 +193,11 @@ class Orchestrator {
           // SDK 的正式判定和结束事件常在同一帧。合进那一次的观察，
           // 免得刚告诉她“改正了”，下一条普通报数又指示她“别再提”。
           _heldImprovements.add(fact);
+          return;
+        }
+        if (e.repIndex > repCount) {
+          // 改正信号早于该次顶点到达：记下交给本次 CueScheduler 的 recoveredFrom 正反馈。
+          _recoveredByRep[e.repIndex] = e.ruleLabel;
           return;
         }
         _latestEvent = fact;
@@ -347,11 +361,28 @@ class Orchestrator {
     return fact;
   }
 
+  /// 异步腕部模型尚未给出本次裁决时暂缓释放顶点观察（仍受 verdictWait 总超时兜底）。
+  void deferPeakReleaseForWrist(int repIndex) {
+    if (_heldPeak?.repIndex == repIndex) {
+      _wristPendingReps.add(repIndex);
+    }
+  }
+
+  /// 异步腕部模型裁决已到达（或 300ms 超时排空），恢复本次顶点观察的正常释放。
+  void settlePendingWrist(int repIndex) {
+    if (_wristPendingReps.remove(repIndex)) {
+      _finishVerdictBatch(repIndex);
+    }
+  }
+
   void _finishVerdictBatch(int repIndex) {
+    if (_wristPendingReps.contains(repIndex)) return;
     final held = _heldPeak;
     if (held == null || held.repIndex != repIndex) return;
     scheduleMicrotask(() {
-      if (identical(held, _heldPeak)) _releaseHeldPeak();
+      if (!_wristPendingReps.contains(repIndex) && identical(held, _heldPeak)) {
+        _releaseHeldPeak();
+      }
     });
   }
 
@@ -395,16 +426,19 @@ class Orchestrator {
 
   /// 非纠错轮次只交代进度和带教要点。
   void _announcePeak(RepPhaseEvent e, {String? improvement}) {
+    final recovered = _recoveredByRep.remove(e.repIndex);
     final cue = improvement == null && config.cuesEnabled
         ? _cues.next(
             repIndex: e.repIndex,
             targetReps: targetReps,
             consecutiveCorrect: _consecutiveCorrect,
             coverage: coverage,
+            recoveredFrom: recovered,
             pace: stats.paceSeconds,
             keyPoints: keyPoints,
           )
         : null;
+    final highlight = improvement != null || cue?.kind == 'fixed';
     bridge.sendObservation(
       builder.peak(
         setIndex: setIndex,
@@ -418,12 +452,20 @@ class Orchestrator {
         growth: growth,
       ),
       respond: true,
-      priority: improvement != null ? ObservationPriority.coaching : ObservationPriority.normal,
-      maxOutputTokens: improvement != null ? config.errorReplyTokens : cue == null
+      priority: highlight
+          ? ObservationPriority.coaching
+          : ObservationPriority.normal,
+      maxOutputTokens: highlight
+          ? config.errorReplyTokens
+          : cue == null
           ? config.maxSetReplyTokens
           : config.cueReplyTokens,
       expiresAt: _clock().add(
-        improvement != null ? config.errorObservationTtl : cue == null ? config.peakObservationTtl : config.cueObservationTtl,
+        highlight
+            ? config.errorObservationTtl
+            : cue == null
+            ? config.peakObservationTtl
+            : config.cueObservationTtl,
       ),
     );
   }
