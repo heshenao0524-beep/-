@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/lumi_design.dart';
+
 import 'session_theme.dart';
 
 /// 强制暂停页（forcedPause）。连续错误达硬阈值由代码强制进入，或用户主动暂停。
@@ -90,7 +92,7 @@ class ForcedPausePage extends StatelessWidget {
                           '训练已暂停',
                           style: TextStyle(
                             fontSize: 26,
-                            fontWeight: FontWeight.w900,
+                            fontWeight: FontWeight.w700,
                             color: SessionColors.ink,
                           ),
                         ),
@@ -141,9 +143,17 @@ class ForcedPausePage extends StatelessWidget {
                   const SizedBox(height: 12),
                   Row(
                     children: [
-                      Expanded(child: _secondary('跳过这个动作', Icons.skip_next, onSkip)),
+                      Expanded(
+                        child: _secondary('跳过这个动作', Icons.skip_next, onSkip),
+                      ),
                       const SizedBox(width: 12),
-                      Expanded(child: _secondary('结束训练', Icons.stop_circle_outlined, onEnd)),
+                      Expanded(
+                        child: _secondary(
+                          '结束训练',
+                          Icons.stop_circle_outlined,
+                          onEnd,
+                        ),
+                      ),
                     ],
                   ),
                 ],
@@ -183,7 +193,7 @@ class ForcedPausePage extends StatelessWidget {
                 '本组主要问题',
                 style: TextStyle(
                   fontSize: 18,
-                  fontWeight: FontWeight.w900,
+                  fontWeight: FontWeight.w700,
                   color: SessionColors.ink,
                 ),
               ),
@@ -224,8 +234,8 @@ class ForcedPausePage extends StatelessWidget {
                 key: const ValueKey('forced-progress'),
                 style: const TextStyle(
                   fontSize: 20,
-                  fontWeight: FontWeight.w900,
-                  color: Color(0xFF7A5424),
+                  fontWeight: FontWeight.w700,
+                  color: Lumi.warm,
                 ),
               ),
               const Spacer(),
@@ -244,7 +254,7 @@ class ForcedPausePage extends StatelessWidget {
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
       color: SessionColors.mint,
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(Lumi.radiusLg),
     ),
     child: Row(
       children: [
@@ -265,36 +275,37 @@ class ForcedPausePage extends StatelessWidget {
     ),
   );
 
-  Widget _secondary(String title, IconData icon, VoidCallback onTap) => Material(
-    color: Colors.transparent,
-    child: InkWell(
-      borderRadius: BorderRadius.circular(22),
-      onTap: onTap,
-      child: Ink(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(22),
-          border: Border.all(color: SessionColors.line),
-        ),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 18, color: SessionColors.ink),
-            const SizedBox(width: 8),
-            Flexible(
-              child: Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w800,
-                  color: SessionColors.ink,
-                ),
-              ),
+  Widget _secondary(String title, IconData icon, VoidCallback onTap) =>
+      Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(Lumi.radiusLg),
+          onTap: onTap,
+          child: Ink(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(Lumi.radiusLg),
+              border: Border.all(color: SessionColors.line),
             ),
-          ],
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 18, color: SessionColors.ink),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w700,
+                      color: SessionColors.ink,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
-    ),
-  );
+      );
 }

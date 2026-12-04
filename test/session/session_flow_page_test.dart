@@ -16,7 +16,7 @@ import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -31,7 +31,7 @@ class Obs {
   final bool respond;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   bool acknowledgePage = true;
@@ -989,7 +989,7 @@ void main() {
     expect(find.text('完成训练'), findsOneWidget);
     await t.tap(find.text('完成训练'));
     await t.pump();
-    expect(find.text('今天的训练完成了'), findsOneWidget);
+    expect(find.text('本次训练已结束'), findsOneWidget);
     expect(find.text('共 2 组，累计 22 次'), findsOneWidget);
     // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
     await t.pump(const Duration(seconds: 9));
@@ -1419,7 +1419,7 @@ void main() {
       await t.pump();
       await t.tap(find.byKey(const ValueKey('finish-confirm')));
       await t.pumpAndSettle();
-      expect(find.text('今天的训练完成了'), findsOneWidget);
+      expect(find.text('本次训练已结束'), findsOneWidget);
       expect(find.text('共 1 组，累计 9 次'), findsOneWidget);
       await t.pump(const Duration(seconds: 9));
     });
@@ -1715,7 +1715,7 @@ void main() {
         isFalse,
         reason: '道别由 sayFarewell 说，不再另回一句',
       );
-      expect(find.text('今天的训练完成了'), findsOneWidget);
+      expect(find.text('本次训练已结束'), findsOneWidget);
       // 道别的等待计时器：让它走完，避免测试结束时还有挂起的计时器。
       await t.pump(const Duration(seconds: 9));
     });
@@ -1774,7 +1774,7 @@ void main() {
       await pumpAsync(t);
       call('end_session');
       await pumpAsync(t);
-      expect(find.text('今天的训练完成了'), findsOneWidget);
+      expect(find.text('本次训练已结束'), findsOneWidget);
       expect(
         find.text('共 1 组，累计 9 次'),
         findsOneWidget,

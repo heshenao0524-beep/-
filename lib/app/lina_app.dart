@@ -7,6 +7,7 @@ import '../pages/splash/splash_page.dart';
 import 'app_config.dart';
 import 'app_navigator.dart';
 import 'app_session.dart';
+import 'lumi_design.dart';
 
 class LiNaMobileApp extends StatefulWidget {
   const LiNaMobileApp({super.key});
@@ -79,7 +80,6 @@ class _LiNaMobileAppState extends State<LiNaMobileApp> {
 
   @override
   Widget build(BuildContext context) {
-    const seed = Color(0xFF246BFE);
 
     return AppSessionScope(
       session: _session,
@@ -96,74 +96,7 @@ class _LiNaMobileAppState extends State<LiNaMobileApp> {
         ],
         supportedLocales: const [Locale('zh', 'CN'), Locale('en', 'US')],
         locale: const Locale('zh', 'CN'),
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: seed),
-          scaffoldBackgroundColor: const Color(0xFFF4F7FB),
-          visualDensity: VisualDensity.standard,
-          appBarTheme: const AppBarTheme(
-            centerTitle: true,
-            elevation: 0,
-            scrolledUnderElevation: 0,
-            backgroundColor: Color(0xFFF4F7FB),
-            foregroundColor: Color(0xFF172033),
-            titleTextStyle: TextStyle(
-              color: Color(0xFF172033),
-              fontSize: 17,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          cardTheme: CardThemeData(
-            color: Colors.white,
-            elevation: 0.6,
-            shadowColor: const Color(0x1A1B365D),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
-          filledButtonTheme: FilledButtonThemeData(
-            style: FilledButton.styleFrom(
-              minimumSize: const Size.fromHeight(50),
-              backgroundColor: seed,
-              foregroundColor: Colors.white,
-              textStyle: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-              ),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
-            ),
-          ),
-          inputDecorationTheme: InputDecorationTheme(
-            filled: true,
-            fillColor: Colors.white,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16),
-              borderSide: BorderSide.none,
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16),
-              borderSide: const BorderSide(color: Color(0xFFE4EAF3)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(16),
-              borderSide: const BorderSide(color: seed, width: 1.4),
-            ),
-          ),
-          navigationBarTheme: NavigationBarThemeData(
-            backgroundColor: Colors.white,
-            indicatorColor: const Color(0xFFE9F1FF),
-            labelTextStyle: WidgetStateProperty.resolveWith(
-              (states) => TextStyle(
-                fontSize: 12,
-                fontWeight: states.contains(WidgetState.selected)
-                    ? FontWeight.w700
-                    : FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
+        theme: Lumi.theme(),
         home: const SplashPage(),
       ),
     );

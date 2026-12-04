@@ -7,12 +7,13 @@ import 'package:flutter_lina/call/call_controller.dart';
 import 'package:flutter_lina/call/call_models.dart';
 import 'package:flutter_lina/call/chat_inbox.dart';
 import 'package:flutter_lina/call/plan_editor.dart';
+import 'package:flutter_lina/coach/today_call_state_store.dart';
 import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class Obs {
@@ -21,7 +22,7 @@ class Obs {
   final bool respond;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast(sync: true);
   final observations = <Obs>[];
   final results = <String, Map<String, Object?>>{};
@@ -743,4 +744,51 @@ void main() {
     await flush();
     expect(bridge.results['c-replace_exercise']!['ok'], false);
   });
+
+  test(
+    'transient disconnect reconnects while keeping pending plan and call memos',
+    () async {
+      var reconnected = 0;
+      final c = CallController(
+        bridge: bridge,
+        mode: CallMode.userInitiated,
+        editor: PlanEditor(api: api),
+        inbox: inbox,
+        memory: memory,
+        callId: 'c-rec',
+        todayState: TodayCallStateStore(store: kv),
+        reconnectBackoff: const [Duration.zero],
+        delay: (_) => Future<void>.value(),
+        reconnect: () async {
+          reconnected++;
+        },
+      )..start()..markConnected();
+
+      final n = DateTime.now();
+      bridge.emit(
+        ToolCallEvent(
+          tool('postpone_training', {
+            'new_time': fmt(DateTime(n.year, n.month, n.day, 23, 30)),
+          }),
+        ),
+      );
+      bridge.emit(
+        ToolCallEvent(tool('note_today_state', {'text': '昨晚没睡好今天少报数'})),
+      );
+      await flush();
+
+      bridge.emit(const Disconnected('glitch'));
+      await flush();
+      expect(reconnected, 1);
+      expect(c.phase, CallPhase.active, reason: '闪断重连成功不挂断');
+
+      await c.hangUp();
+      final notices = await inbox.all();
+      expect(notices.map((e) => e.kind), [
+        InboxNotice.planChanged,
+        InboxNotice.callMemo,
+      ]);
+      expect(notices.last.lines, ['今日状态：昨晚没睡好今天少报数']);
+    },
+  );
 }

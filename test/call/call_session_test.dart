@@ -14,9 +14,9 @@ import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../voice/fake_transport.dart';
@@ -28,7 +28,7 @@ class Obs {
   final int? maxTokens;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast(sync: true);
   final observations = <Obs>[];
   final mic = <Uint8List>[];
@@ -100,13 +100,15 @@ class StubProfile implements ProfileLoader {
 }
 
 class FakeSchedule extends ScheduleApi {
-  FakeSchedule() : super(LiNaApiClient(baseUrl: 'http://localhost'));
+  FakeSchedule([this.rows = const []])
+    : super(LiNaApiClient(baseUrl: 'http://localhost'));
+  final List<UserPlanSchedule> rows;
   @override
   Future<List<UserPlanSchedule>> listMine({
     DateTime? beginDate,
     DateTime? endDate,
     String? status,
-  }) async => [];
+  }) async => rows;
 }
 
 void main() {
@@ -209,6 +211,33 @@ void main() {
     await s.dispose();
   });
 
+  test('omitting todayPlan resolves today schedule from PlanEditor', () async {
+    final fixedNow = DateTime(2026, 11, 27, 10);
+    final s = await CallSession.start(
+      mode: CallMode.userInitiated,
+      callId: 'c2',
+      memory: memory,
+      inbox: inbox,
+      editor: PlanEditor(
+        api: FakeSchedule([
+          UserPlanSchedule(
+            id: 3,
+            planTemplateId: 8,
+            scheduledDate: DateTime(2026, 11, 27, 20, 0),
+            planName: '背部塑形',
+            estMinutes: 40,
+          ),
+        ]),
+        now: () => fixedNow,
+      ),
+      profileLoader: StubProfile(),
+      bridgeFactory: () => bridge,
+      mic: mic,
+    );
+    expect(bridge.prompt, contains('今天的计划：20:00 背部塑形（约40分钟）'));
+    await s.dispose();
+  });
+
   test('the prompt is honest that only postponing works', () async {
     final s = await start(CallMode.userInitiated);
     expect(bridge.prompt, contains('只能改训练的时间'));
@@ -222,12 +251,18 @@ void main() {
     final s = await start(CallMode.userInitiated);
     final names = bridge.tools!.map((t) => t.name).toSet();
     expect(names, {
+      'query_schedule_plan',
+      'query_training_records',
+      'query_user_profile',
+      'query_memories_and_settings',
+      'record_body_metrics',
       'get_plan',
       'postpone_training',
       'change_preferred_time',
       'save_preference',
       'recall_exercise_history',
       'save_body_status',
+      'note_today_state',
       'end_call',
     });
     expect(names.contains('replace_exercise'), isFalse);
@@ -330,7 +365,7 @@ void main() {
     expect(await inbox.all(), isEmpty);
   });
   group('speaker and echo', () {
-    test('a real call lets the server judge turns and transcribes in Chinese', () async {
+    test('a real call uses Live duplex and client delegation', () async {
       final transport = FakeTransport();
       final b = CallSession.realBridge(
         transportFactory: transportFor(transport),
@@ -339,16 +374,15 @@ void main() {
       );
       await b.connect(systemPrompt: 'p', tools: const []);
       final session = transport.sentOf('session.update').single['session'] as Map;
-      // 回声消除交给系统（录音配置见 RecordMicInput.config），轮次由服务端裁决。
-      expect(session['turn_detection'], {'type': 'smart_turn_v2'});
-      expect(session['input_audio_transcription'], {'language': 'zh'});
+      expect(session['turn_detection'], {'type': 'duplex'});
+      expect(session['delegation'], {'type': 'client'});
       await b.close();
     });
 
     test('switching speaker/earpiece keeps the call running', () async {
       // 全双工下外放/听筒都随时可以打断她，切换只改路由，不改会话。
       final transport = FakeTransport();
-      final real = QwenRealtimeBridge(
+      final real = QwenLiveBridge(
         transportFactory: transportFor(transport),
         audioSink: _NullSink(),
         credentialFetch: stubCredential,

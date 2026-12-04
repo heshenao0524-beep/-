@@ -15,6 +15,7 @@ import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
 import '../../memory/prefs_key_value_store.dart';
 import '../../coach/coach_identity.dart';
+import '../../app/lumi_design.dart';
 
 /// 电话页：用户主动打（对话页的电话按钮）和提醒来电共用同一个页面。
 ///
@@ -298,7 +299,8 @@ class _CallPageState extends State<CallPage> {
     return switch (_phase) {
       CallPhase.connecting =>
         widget.mode == CallMode.reminder ? '来电中…' : '正在拨号…',
-      CallPhase.active => _muted ? '你已静音，$coachDisplayName 听不到你' : _clock(_elapsed),
+      CallPhase.active =>
+        _muted ? '你已静音，$coachDisplayName 听不到你' : _clock(_elapsed),
       CallPhase.ending => '马上挂电话了…',
       CallPhase.ended => '通话已结束',
     };
@@ -322,7 +324,7 @@ class _CallPageState extends State<CallPage> {
         unawaited(_hangUpThenLeave());
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0B1424),
+        backgroundColor: Lumi.darkCanvas,
         body: AnnotatedRegion<SystemUiOverlayStyle>(
           value: SystemUiOverlayStyle.light.copyWith(
             statusBarColor: Colors.transparent,
@@ -332,16 +334,17 @@ class _CallPageState extends State<CallPage> {
               padding: const EdgeInsets.symmetric(horizontal: 24),
               child: Column(
                 children: [
-                  const SizedBox(height: 56),
+                  const SizedBox(height: 40),
                   _avatar(),
                   const SizedBox(height: 22),
                   const Text(
                     coachDisplayName,
                     key: ValueKey('call-name'),
                     style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 28,
-                      fontWeight: FontWeight.w800,
+                      color: Lumi.darkInk,
+                      fontSize: 26,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -349,10 +352,10 @@ class _CallPageState extends State<CallPage> {
                     _statusText,
                     key: const ValueKey('call-status'),
                     style: TextStyle(
-                      color: _failure != null
-                          ? Colors.orangeAccent
-                          : Colors.white70,
-                      fontSize: 16,
+                      color: _failure != null ? Lumi.warm : Lumi.darkAccent,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      fontFeatures: Lumi.numFontFeatures,
                     ),
                   ),
                   if (_safetyNote != null) ...[
@@ -361,13 +364,13 @@ class _CallPageState extends State<CallPage> {
                       key: const ValueKey('call-safety'),
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: const Color(0x33FF9800),
-                        borderRadius: BorderRadius.circular(16),
+                        color: const Color(0x33D96B27),
+                        borderRadius: BorderRadius.circular(Lumi.radiusMd),
                       ),
                       child: Text(
                         _safetyNote!,
                         style: const TextStyle(
-                          color: Colors.orangeAccent,
+                          color: Color(0xFFFFB27F),
                           height: 1.4,
                         ),
                       ),
@@ -385,22 +388,32 @@ class _CallPageState extends State<CallPage> {
     );
   }
 
-  Widget _avatar() => Container(
-    width: 132,
-    height: 132,
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      gradient: const RadialGradient(
-        center: Alignment(-0.3, -0.4),
-        colors: [Color(0xFFE3F59A), Color(0xFF9BCB3C), Color(0xFF5E9B2A)],
-        stops: [0, 0.6, 1],
-      ),
-      boxShadow: [
-        BoxShadow(
-          color: const Color(0xFF9BCB3C).withValues(alpha: 0.35),
-          blurRadius: 40,
-          spreadRadius: 4,
-        ),
+  /// 通话状态对应的姿态：接通后认真听；静音 / 刚连上时活动一下；挂断中打气。
+  String get _mascotPose => switch (_phase) {
+    CallPhase.active => _muted ? 'curl' : 'listen',
+    CallPhase.ending => 'press',
+    CallPhase.ended => 'curl',
+    _ => 'press',
+  };
+
+  Widget _avatar() => SizedBox(
+    width: 220,
+    height: 220,
+    child: Stack(
+      alignment: Alignment.center,
+      children: [
+        for (final d in const [210.0, 176.0])
+          Container(
+            width: d,
+            height: d,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: Lumi.darkAccent.withValues(alpha: 0.22),
+              ),
+            ),
+          ),
+        LumiMedallion(pose: _mascotPose, size: 150, dark: true),
       ],
     ),
   );
@@ -415,14 +428,14 @@ class _CallPageState extends State<CallPage> {
           icon: _muted ? Icons.mic_off : Icons.mic,
           label: _muted ? '取消静音' : '静音',
           onTap: canAct ? _toggleMute : null,
-          color: Colors.white24,
+          color: const Color(0x2EFFFFFF),
         ),
         _round(
           key: const ValueKey('call-hangup'),
           icon: Icons.call_end,
           label: '挂断',
           onTap: _hangUp,
-          color: const Color(0xFFE53935),
+          color: Lumi.danger,
           big: true,
         ),
         _round(
@@ -430,7 +443,7 @@ class _CallPageState extends State<CallPage> {
           icon: _speaker ? Icons.volume_up_rounded : Icons.phone_in_talk,
           label: _speaker ? '外放' : '听筒',
           onTap: canAct ? _toggleSpeaker : null,
-          color: _speaker ? Colors.white38 : Colors.white24,
+          color: _speaker ? const Color(0x47FFFFFF) : const Color(0x2EFFFFFF),
         ),
       ],
     );
@@ -477,7 +490,7 @@ class _CallPageState extends State<CallPage> {
         const SizedBox(height: 8),
         Text(
           label,
-          style: const TextStyle(color: Colors.white70, fontSize: 13),
+          style: const TextStyle(color: Lumi.darkInkSoft, fontSize: 13),
         ),
       ],
     );
@@ -494,8 +507,9 @@ class _CallPageState extends State<CallPage> {
             width: double.infinity,
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(18),
+              color: Lumi.darkSurface,
+              border: Border.all(color: Lumi.darkBorder),
+              borderRadius: BorderRadius.circular(Lumi.radiusMd),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -503,8 +517,8 @@ class _CallPageState extends State<CallPage> {
                 const Text(
                   '这通电话里，我们改了计划',
                   style: TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w700,
+                    color: Lumi.darkInk,
+                    fontWeight: FontWeight.w600,
                     fontSize: 15,
                   ),
                 ),
@@ -516,7 +530,9 @@ class _CallPageState extends State<CallPage> {
                       r.ok ? r.change.summary : '没改成：${r.change.summary}',
                       key: ValueKey('call-change-${r.change.scheduleId}'),
                       style: TextStyle(
-                        color: r.ok ? Colors.white70 : Colors.orangeAccent,
+                        color: r.ok
+                            ? Lumi.darkInkSoft
+                            : const Color(0xFFFFB27F),
                         height: 1.4,
                       ),
                     ),
@@ -524,7 +540,7 @@ class _CallPageState extends State<CallPage> {
                 const SizedBox(height: 4),
                 const Text(
                   '详情我已经发到和 $coachDisplayName 的对话里了',
-                  style: TextStyle(color: Colors.white38, fontSize: 12),
+                  style: TextStyle(color: Lumi.darkInkSoft, fontSize: 12),
                 ),
               ],
             ),

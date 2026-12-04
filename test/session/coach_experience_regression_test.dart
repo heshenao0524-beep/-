@@ -25,9 +25,9 @@ import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/session/live_overlay.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -87,7 +87,7 @@ void main() {
       required OpeningFacts facts,
       required ValueNotifier<CoachLink> link,
       TrainingStateMachine? machine,
-      RealtimeBridge? bridgeOverride,
+      LiveBridge? bridgeOverride,
       void Function()? tone,
       MicInput? mic,
     }) async {
@@ -246,12 +246,12 @@ void main() {
     expect(bridge.rollovers, 1);
     expect(bridge.prompt, contains('次动作乙'));
     expect(bridge.prompt, isNot(contains('首动作甲')));
-    expect(bridge.prompt, contains('1/5'));
+    expect(bridge.prompt, contains('计划组数：5'));
   });
 
   test('桥接层自行重连也使用换动作后的实时提示词', () async {
     final first = FakeTransport(), next = FakeTransport();
-    final bridge = QwenRealtimeBridge(
+    final bridge = QwenLiveBridge(
       transportFactory: transportChain(first, next),
       audioSink: _Sink(),
       credentialFetch: stubCredential,
@@ -333,13 +333,13 @@ void main() {
   group('真实桥接 + 可控服务事件', () {
     late FakeTransport transport;
     late _Sink sink;
-    late QwenRealtimeBridge bridge;
+    late QwenLiveBridge bridge;
     late List<BridgeEvent> events;
     setUp(() async {
       transport = FakeTransport();
       sink = _Sink();
       events = [];
-      bridge = QwenRealtimeBridge(
+      bridge = QwenLiveBridge(
         transportFactory: transportFor(transport),
         audioSink: sink,
         credentialFetch: stubCredential,
@@ -374,85 +374,48 @@ void main() {
         targetReps: 12,
         totalSets: 3,
       );
-      transport.replyAudio('这组准备好了吗？', Uint8List(480), responseId: 'question');
-      await drain();
+      transport.voice('这组准备好了吗？', 100);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(sink.frames, 1);
-      void start(String id) =>
-          transport.emit('input_audio_buffer.speech_started', {'item_id': id});
-      void stop(String id, {bool invalid = false}) => transport.emit(
-        'input_audio_buffer.speech_stopped',
-        {'item_id': id, if (invalid) 'reason': 'turn_invalid'},
-      );
-      void heard(String id, String text) => transport.emit(
-        'conversation.item.input_audio_transcription.completed',
-        {'item_id': id, 'transcript': text},
-      );
-      // 真实问题的顺序：用户说完，自发语音先于用户转写到达。
-      start('a');
-      stop('a');
-      transport.replyAudio(
-        '好嘞，我这边开始倒数了。',
-        Uint8List(480),
-        responseId: 'bad_ack',
-      );
-      heard('a', '准备好了。');
-      await drain();
+
+      // 用户说准备好，模型在未获工具确认前自发抢答：音频被静音，但本轮输入进入语义确认。
+      transport.input('准备好了。', 1000);
+      transport.voice('好嘞，我这边开始倒数了。', 1100);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(sink.frames, 1);
       expect(
         events.whereType<CoachTranscript>().any(
-          (e) => e.responseId == 'bad_ack',
+          (e) => e.text.contains('开始倒数'),
         ),
         isFalse,
       );
       expect(decisions, hasLength(1));
+
       // 半路改口；旧语义结果回来不得生效。
-      start('b');
-      heard('b', '等等，还没调好。');
-      await drain();
+      transport.input('等等，还没调好。', 2000);
+      transport.voice('好。', 2100);
       decisions.first.complete(ReadyDecision.confirm);
-      stop('b');
-      await drain();
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(starts, 0);
-      decisions.last.complete(ReadyDecision.converse);
-      await drain();
-      transport.replyAudio('不着急。', Uint8List(480), responseId: 'reply');
-      await drain();
-      expect(sink.frames, 2);
-      start('c');
-      heard('c', '好了');
-      stop('c', invalid: true);
-      transport.emit(
-        'conversation.item.ambient_audio_transcription.completed',
-        {'transcript': '好了'},
-      );
-      await drain();
       expect(decisions, hasLength(2));
-      start('d');
-      stop('d');
-      heard('d', '要连线吗？');
-      await drain();
       decisions.last.complete(ReadyDecision.converse);
       await drain();
-      transport.replyAudio('不用连线。', Uint8List(480), responseId: 'answer');
-      await drain();
-      expect(starts, 0);
-      start('e');
-      stop('e');
-      heard('e', '听不清楚的输入');
-      await drain();
-      decisions.last.completeError(TimeoutException('offline'));
-      await drain();
+      transport.voice('不着急，慢慢调。', 3000);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(sink.frames, 2);
+
+      // 无模型接话的残缺转写触发 live_unconfirmed，重新询问且不开始。
+      transport.input('听不清', 4000);
+      await Future<void>.delayed(const Duration(milliseconds: 2150));
       expect(unclear, 1);
       expect(starts, 0);
-      transport.replyAudio('现在可以开始了吗？', Uint8List(480), responseId: 'retry');
-      await drain();
-      start('f');
-      stop('f');
-      heard('d', '过期转写');
-      heard('f', '咱们来吧');
-      heard('f', '咱们来吧');
-      await drain();
-      expect(decisions, hasLength(5));
+      transport.voice('现在可以开始了吗？', 6300);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+
+      // 明确确认后进入倒数状态。
+      transport.input('咱们来吧', 7200);
+      transport.voice('好。', 7300);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       decisions.last.complete(ReadyDecision.confirm);
       await drain();
       expect(starts, 1);
@@ -479,14 +442,7 @@ void main() {
       );
       addTearDown(session.dispose);
       final verdicts = <(int, String)>[];
-      List<String> context() => [
-        for (final msg in transport.sentOf('conversation.item.create'))
-          if (msg['item'] case {
-            'role': 'user',
-            'content': [{'text': final String text}],
-          })
-            text,
-      ];
+      List<String> context() => transport.prompts;
       Future<void> feed(int start, int end) async {
         for (var i = start; i <= end; i++) {
           final row = sdk.update(chestPressPose(i));
@@ -513,10 +469,10 @@ void main() {
         isTrue,
       );
       expect(context().where((s) => s.contains('通过了检查')), isEmpty);
-      expect(transport.sentOf('response.create'), hasLength(1));
+      expect(transport.prompts, hasLength(1));
       // 只验证桥把服务端音频交给播放端，不把模拟回复当成千问听感。
-      transport.replyAudio('下一下试试两手一起推出。', Uint8List(480), responseId: 'rep1');
-      await drain();
+      transport.voice('下一下试试两手一起推出。', 100);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(sink.frames, 1);
       await feed(341, 625);
       expect(verdicts, [(1, 'FAIL'), (2, 'PASS')]);
@@ -535,43 +491,42 @@ void main() {
         ),
         hasLength(1),
       );
-      expect(transport.sentOf('response.create'), hasLength(2));
-      transport.replyAudio('这一下，两手同步了。', Uint8List(480), responseId: 'rep2');
-      await drain();
+      expect(transport.prompts, hasLength(2));
+      transport.voice('这一下，两手同步了。', 1000);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(sink.frames, 2);
     });
 
-    test('用户开口时纠错只写入上下文，不抢用户的回合', () async {
-      transport.emit('input_audio_buffer.speech_started');
+    test('用户开口时纠错只写入背景，不抢用户的回合', () async {
+      transport.input('我想问一下', 100);
       await drain();
       bridge.sendObservation(
         '第3次双手不同步',
         respond: true,
         priority: ObservationPriority.coaching,
       );
+      await drain();
       expect(
-        transport.sentOf('conversation.item.create').last.toString(),
+        (transport.sentOf('session.update').last['session'] as Map)['instructions'],
         contains('第3次双手不同步'),
       );
-      expect(transport.sentOf('response.create'), isEmpty);
-      transport.emit('input_audio_buffer.speech_stopped');
-      await drain();
+      expect(transport.prompts, isEmpty);
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       bridge.sendObservation(
         '第4次双手仍不同步',
         respond: true,
         priority: ObservationPriority.coaching,
       );
-      expect(transport.sentOf('response.create'), hasLength(1));
+      expect(transport.prompts, hasLength(1));
     });
+
     test('暂停清掉排队的旧组提示，不打断他正在听的解释', () async {
       bridge.sendObservation(
         '回答用户的问题',
         respond: true,
         priority: ObservationPriority.high,
       );
-      transport.emit('response.created', {
-        'response': {'id': 'answer'},
-      });
+      transport.voice('我给你解释一下动作轨迹。', 100);
       await drain();
       bridge.sendObservation(
         '第2次提醒',
@@ -579,63 +534,45 @@ void main() {
         priority: ObservationPriority.coaching,
       );
       bridge.discardTrainingCues();
-      transport.emit('response.done', {
-        'response': {'id': 'answer', 'status': 'completed'},
-      });
-      await drain();
-      expect(transport.sentOf('response.cancel'), isEmpty);
-      expect(transport.sentOf('response.create'), hasLength(1));
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      expect(transport.prompts, hasLength(1));
     });
-    test('失败且无首包：发独立失败事件，不伪装成正常回复或念错误', () async {
+
+    test('无下行输出超时：发独立失败事件，不伪装成正常回复或念错误', () async {
       bridge.sendObservation(
         '演示开场',
         respond: true,
         priority: ObservationPriority.high,
       );
-      transport.emit('response.created', {
-        'response': {'id': 'intro'},
-      });
-      transport.emit('response.done', {
-        'response': {
-          'id': 'intro',
-          'status': 'failed',
-          'status_details': {
-            'error': {'message': 'synthetic failure'},
-          },
-        },
-      });
-      await drain();
-      expect(transport.sentOf('response.create'), hasLength(1));
+      await Future<void>.delayed(const Duration(milliseconds: 7100));
+      expect(transport.prompts, hasLength(1));
       expect(sink.frames, 0);
       expect(events.whereType<CoachReplyFailed>(), hasLength(1));
       expect(events.whereType<CoachTranscript>(), isEmpty);
     });
+
     test('服务错误不是教练字幕，也不进播放器', () async {
-      transport.replyAudio('生成失败，请稍后重试。', Uint8List(480));
+      transport.voice('生成失败，请稍后重试。', 100);
       await drain();
       expect(events.whereType<CoachTranscript>(), isEmpty);
       expect(sink.frames, 0);
       expect(events.whereType<LeakDetected>(), hasLength(1));
     });
+
     test('音频早于日志字幕：在首段检查窗口内连同音频一起丢弃', () async {
-      transport.emit('response.created', {
-        'response': {'id': 'r1'},
-      });
-      transport.emit('response.audio.delta', {
-        'response_id': 'r1',
-        'delta': base64Encode(Uint8List(480)),
+      transport.emit('session.output_audio.delta', {
+        'delta': base64Encode(signalPcm(480)),
+        'start_ms': 0,
+        'end_ms': 10,
       });
       await drain();
       expect(sink.frames, 0);
-      transport.emit('response.audio_transcript.delta', {
-        'response_id': 'r1',
-        'delta': '[观察] 系统日志',
-      });
+      transport.subtitle('[观察] 系统日志', 0);
       await drain();
       expect(events.whereType<LeakDetected>(), hasLength(1));
       expect(sink.frames, 0);
-      expect(transport.sentOf('response.cancel'), hasLength(1));
     });
+
     test('两帧报同错、上一句超过4秒：第二次仍然有效，得到一次真实的音频交付', () async {
       final o = Orchestrator(
         bridge: bridge,
@@ -646,9 +583,7 @@ void main() {
         respond: true,
         priority: ObservationPriority.high,
       );
-      transport.emit('response.created', {
-        'response': {'id': 'other'},
-      });
+      transport.voice('正在讲上一句要领', 100);
       await drain();
       final adapter = SdkPerceptionAdapter(
         effortPhase: 'PUSHING',
@@ -677,24 +612,20 @@ void main() {
       badRep(1);
       await Future<void>.delayed(const Duration(milliseconds: 1100));
       badRep(2);
-      // 第二次在 3.2 秒冷却内，第一条在 4 秒有效期内一直没等到上一句话结束。
-      await Future<void>.delayed(const Duration(milliseconds: 3100));
-      transport.emit('response.done', {
-        'response': {'id': 'other', 'status': 'completed'},
-      });
-      await drain();
+      // 保持上一句仍在持续输出，直到第一条超过 4 秒有效期、第二条仍在有效期内。
+      for (var i = 0; i < 6; i++) {
+        transport.subtitle('。', 200 + i * 400);
+        await Future<void>.delayed(const Duration(milliseconds: 420));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 650));
       expect(o.stats.errors['双手不同步']!.count, 2);
-      expect(transport.sentOf('response.create'), hasLength(2));
-      transport.replyAudio(
-        '下一下，让两手一起推。',
-        Uint8List(480),
-        responseId: 'correction',
-      );
+      expect(transport.prompts, hasLength(2));
+      transport.voice('下一下，让两手一起推。', 4000);
       await drain();
       expect(sink.frames, 1);
       badRep(3);
       expect(
-        transport.sentOf('response.create'),
+        transport.prompts,
         hasLength(2),
         reason: '已经开始播放的同错不连环催',
       );

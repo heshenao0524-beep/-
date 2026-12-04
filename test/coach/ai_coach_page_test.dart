@@ -9,11 +9,11 @@ import 'package:flutter_lina/api/business/schedule_api.dart';
 import 'package:flutter_lina/call/chat_inbox.dart';
 import 'package:flutter_lina/call/plan_editor.dart';
 import 'package:flutter_lina/call/plan_tools.dart';
-import 'package:flutter_lina/models/qwen_realtime_credential.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/live_chat_client.dart';
 import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
@@ -23,14 +23,24 @@ import 'package:flutter_lina/pages/coach/ai_coach_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../voice/fake_transport.dart';
+import '../support/coach_data_fixture.dart';
+import '../call/call_controller_test.dart' as phone show FakeBridge, flush;
+import 'package:flutter_lina/call/call_controller.dart';
+import 'package:flutter_lina/coach/chat_history_store.dart';
+import 'package:flutter_lina/coach/today_call_state_store.dart';
+import 'package:flutter_lina/coach/user_data_tools.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 /// 收到文字提问就像真服务一样回一句“好的”。
 class _AutoReplyTransport extends FakeTransport {
   @override
   void send(String json) {
     super.send(json);
-    if ((jsonDecode(json) as Map)['type'] != 'response.create') return;
-    scheduleMicrotask(() => replyText('好的'));
+    final msg = jsonDecode(json) as Map;
+    if (msg['type'] != 'session.item.create') return;
+    final item = msg['item'] as Map?;
+    if (item?['type'] != 'message') return;
+    scheduleMicrotask(() => voice('好的'));
   }
 }
 
@@ -41,19 +51,24 @@ class _ErrorTransport extends FakeTransport {
   @override
   void send(String json) {
     super.send(json);
-    if ((jsonDecode(json) as Map)['type'] != 'response.create' || _failed) {
+    final msg = jsonDecode(json) as Map;
+    if (msg['type'] != 'session.item.create') return;
+    final item = msg['item'] as Map?;
+    if (item?['type'] != 'message') return;
+    if (!_failed) {
+      _failed = true;
+      scheduleMicrotask(
+        () => emit('error', {
+          'error': {
+            'type': 'invalid_request_error',
+            'code': 'invalid_api_key',
+            'message': 'invalid api key',
+          },
+        }),
+      );
       return;
     }
-    _failed = true;
-    scheduleMicrotask(
-      () => emit('error', {
-        'error': {
-          'type': 'invalid_request_error',
-          'code': 'invalid_api_key',
-          'message': 'invalid api key',
-        },
-      }),
-    );
+    scheduleMicrotask(() => voice('好的'));
   }
 }
 
@@ -117,7 +132,7 @@ void main() {
   var clientsBuilt = 0;
 
   /// 设了它，客户端每次建连取凭证都走它（用来模拟没网、第二次才成功）。
-  late Future<QwenRealtimeCredential> Function({bool forceRefresh})
+  late Future<QwenLiveCredential> Function({bool forceRefresh})
   fetchCredential;
   String? capturedInstructions;
   String? capturedVoice;
@@ -152,13 +167,13 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('flutter_tts'), null);
   });
 
-  RealtimeChatClient buildClient({
+  LiveChatClient buildClient({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
     onToolCall,
     String? voice,
-  }) => RealtimeChatClient(
+  }) => LiveChatClient(
     instructions: instructions,
     tools: tools,
     onToolCall: onToolCall,
@@ -171,7 +186,13 @@ void main() {
     credentialFetch: fetchCredential,
   );
 
-  Future<void> open(WidgetTester t, {UserProfile? profile}) async {
+  Future<void> open(
+    WidgetTester t, {
+    UserProfile? profile,
+    CoachDataTools? dataTools,
+    TodayCallStateStore? todayState,
+    ChatHistoryStore? historyStore,
+  }) async {
     t.view.physicalSize = const Size(900, 2400);
     t.view.devicePixelRatio = 2.0;
     addTearDown(() {
@@ -181,6 +202,9 @@ void main() {
     await t.pumpWidget(
       MaterialApp(
         home: AiCoachPage(
+          dataTools: dataTools,
+          todayState: todayState ?? TodayCallStateStore(store: kv),
+          historyStore: historyStore ?? ChatHistoryStore(store: kv),
           memory: memory,
           inbox: ChatInbox(store: kv, userId: 'u1'),
           profileLoader: StubProfile(profile ?? const UserProfile()),
@@ -222,9 +246,9 @@ void main() {
     }
     for (var i = 0; i < 20; i++) {
       await t.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
-      await t.pump();
+      await t.pump(const Duration(milliseconds: 50));
     }
   }
 
@@ -279,6 +303,27 @@ void main() {
       expect(reminder, contains('不提“系统”“日志”“工具”'));
     },
   );
+
+  testWidgets('body data saved by chat is visible on both outgoing and reminder calls', (t) async {
+    final fixture = CoachDataFixture();
+    await open(t, dataTools:fixture.session());
+    await send(t, '帮我记今天体重六十八公斤');
+    await t.runAsync(() async {
+      final saved = await toolHandler!('record_body_metrics', {'weight_kg':68});
+      expect(saved['status'],'saved');
+      for (final mode in CallMode.values) {
+        final b=phone.FakeBridge();
+        final c=CallController(bridge:b,mode:mode,editor:PlanEditor(api:schedules),
+          inbox:ChatInbox(store:kv,userId:'u1'),memory:memory,callId:'phone',dataTools:fixture.session())..start()..markConnected();
+        try {
+          b.controller.add(const ToolCallEvent(ToolCall(callId:'read',name:'query_user_profile',arguments:{'topic':'body_metrics'})));
+          await phone.flush();
+          expect((b.results['read']!['items'] as List).single['weight_kg'],68);
+          expect(b.replies['read'],true);
+        } finally {await c.dispose(); await b.controller.close();}
+      }
+    });
+  });
 
   group('the chat coach uses the same voice setting as training and calls', () {
     test('an empty or default setting means no voice is specified', () {
@@ -398,13 +443,79 @@ void main() {
       expect(capturedInstructions, contains('组中少说点'));
       expect(capturedInstructions, contains('最近膝盖不舒服'));
       expect(capturedTools!.map((e) => e['name']), [
+        'query_schedule_plan',
+        'query_training_records',
+        'query_user_profile',
+        'query_memories_and_settings',
+        'record_body_metrics',
         'save_preference',
         'save_body_status',
+        'note_today_state',
         'recall_exercise_history',
         'get_plan',
         'change_preferred_time',
         'change_training_time',
       ]);
+    },
+  );
+
+  testWidgets(
+    'today schedule and note_today_state flow from chat without polluting permanent memory',
+    (t) async {
+      final todayAt = DateTime(now.year, now.month, now.day, 19, 30);
+      schedules.rows = [
+        UserPlanSchedule(
+          id: 9,
+          planTemplateId: 3,
+          scheduledDate: todayAt,
+          planName: '胸肩力量',
+          estMinutes: 45,
+        ),
+      ];
+      final todayStore = TodayCallStateStore(store: kv);
+      await memory.setEnabled(false);
+      await open(t, todayState: todayStore);
+      await send(t, '今天有点困，少报点数');
+      expect(capturedInstructions, contains('今天的计划：19:30 胸肩力量（约45分钟）'));
+
+      final res = await t.runAsync(
+        () => toolHandler!('note_today_state', {'text': '今天有点困，少报点数'}),
+      );
+      expect(res, {'ok': true});
+      expect(await todayStore.read('u1'), '今天有点困，少报点数');
+      await send(t, '好的');
+      expect(clientsBuilt, 1, reason: '写当天临时状态不应重建聊天会话');
+      await memory.setEnabled(true);
+      expect(await memory.entries(), isEmpty, reason: '当天临时状态不写入长期记忆');
+    },
+  );
+
+  testWidgets(
+    'streaming subtitle updates the coach bubble before settle and rolls back on mid-stream drop',
+    (t) async {
+      makeTransport = FakeTransport.new;
+      await open(t);
+      await t.enterText(find.byType(TextField), '怎么热身');
+      await t.pump();
+      await t.tap(find.byIcon(Icons.arrow_upward_rounded).first);
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await t.pump();
+
+      // 第一段流式字幕到达时，不等 550ms 静默判定即展示气泡并收起“正在想…”
+      transports.single.subtitle('先做肩绕环');
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await t.pump();
+      expect(find.text('先做肩绕环'), findsOneWidget);
+      expect(find.textContaining('正在想'), findsNothing);
+
+      // 中途断连：半截流式气泡应回滚，只保留系统重试提示
+      transports.single.drop();
+      for (var i = 0; i < 10; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+        await t.pump(const Duration(milliseconds: 20));
+      }
+      expect(find.text('先做肩绕环'), findsNothing);
+      expect(find.byKey(const ValueKey('chat-system-notice')), findsOneWidget);
     },
   );
 
@@ -859,9 +970,9 @@ void main() {
       Future<void> settle(WidgetTester t) async {
         for (var i = 0; i < 20; i++) {
           await t.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+            () => Future<void>.delayed(const Duration(milliseconds: 5)),
           );
-          await t.pump();
+          await t.pump(const Duration(milliseconds: 50));
         }
       }
 
@@ -1023,13 +1134,36 @@ void main() {
     testWidgets('a typed message does not speak', (t) async {
       await open(t);
       await send(t, '你好');
-      expect(sink.written, isEmpty);
-      expect(
-        transports.single.sentOf('input_audio_buffer.append'),
-        isEmpty,
-        reason: '文字提问不上传音频',
-      );
+      expect(sink.written, isEmpty, reason: '文字提问即使收到下行音频也不外放');
+      expect(transports.single.prompts, ['你好']);
     });
+  });
+
+  testWidgets('today chat history is persisted, restored and viewable in sheet', (
+    t,
+  ) async {
+    final store = ChatHistoryStore(store: kv);
+    await open(t, historyStore: store);
+    await send(t, '今天练完拉伸什么');
+    expect((await store.loadToday('u1')).length, 2);
+
+    // 重新挂载新页面：自动恢复当天的对话气泡，且打开历史面板能查看并清空。
+    await t.pumpWidget(const SizedBox.shrink());
+    await t.pump();
+    await open(t, historyStore: store);
+    for (var i = 0; i < 4; i++) {
+      await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await t.pump();
+    }
+    expect(find.text('今天练完拉伸什么'), findsOneWidget);
+
+    await t.tap(find.byTooltip('历史对话'));
+    await t.pumpAndSettle();
+    expect(find.text('历史对话'), findsOneWidget);
+    expect(find.text('清空记录'), findsOneWidget);
+    await t.tap(find.text('清空记录'));
+    await t.pumpAndSettle();
+    expect(await store.listAll('u1'), isEmpty);
   });
 }
 

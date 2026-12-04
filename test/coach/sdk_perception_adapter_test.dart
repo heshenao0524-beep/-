@@ -1,6 +1,6 @@
 import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/sdk_perception_adapter.dart';
-import 'package:flutter_lina/voice/realtime/leak_detector.dart';
+import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Map<String, dynamic> frame({

@@ -3,6 +3,7 @@ import '../memory/profile_loader.dart';
 import '../utils/lina_log.dart';
 import 'coach_prompts.dart';
 import 'coach_runtime.dart';
+import 'today_call_state_store.dart';
 
 /// 时段，用来问好。按现在的时间，不是训练时间。训练、电话说的是同一个 Lumi，
 /// 同一时刻问好的说法也要一样，所以只留这一份。
@@ -25,11 +26,13 @@ class CoachContextLoader {
   CoachContextLoader({
     required this.memory,
     this.profileLoader,
+    this.todayStateStore,
     this.fallbackNickname,
   });
 
   final MemoryService memory;
   final ProfileLoader? profileLoader;
+  final TodayCallStateStore? todayStateStore;
   final String? fallbackNickname;
 
   UserProfile? _profile;
@@ -57,6 +60,16 @@ class CoachContextLoader {
     } catch (_) {
       snap = const MemorySnapshot(firstTimeUser: false);
     }
+    final currentNow = now ?? DateTime.now();
+    String? todayState;
+    try {
+      todayState = await (todayStateStore ?? TodayCallStateStore()).read(
+        memory.userId,
+        now: currentNow,
+      );
+    } catch (_) {
+      todayState = null;
+    }
     linaLog(
       'session',
       '记忆：${snap.enabled ? '开' : '关'}，偏好 ${snap.preferences.length} 条，'
@@ -71,7 +84,8 @@ class CoachContextLoader {
       firstExerciseOfDay: firstExerciseOfDay,
       targetReps: targetReps,
       totalSets: totalSets,
-      partOfDay: partOfDayOf(now ?? DateTime.now()),
+      partOfDay: partOfDayOf(currentNow),
+      userReportedState: todayState,
     );
   }
 }
@@ -101,10 +115,10 @@ class CoachContext {
     required int totalSets,
     required String partOfDay,
     String? todayBodyPart,
+    String? userReportedState,
   }) {
-    // 模板变量只填拿得到的事实：档案里没有性别、生理期，电话状态也没有
-    // 现成字段，一律保持“无”，不编造。实时进度变量由运行时在每次构建
-    // 提示词时用编排器的数据覆盖（见 CoachRuntime.promptNow）。
+    // 静态提示词只填场次/动作级背景事实；组次、逐次计次、连续对错等瞬态进度
+    // 全部经 Live 动态观察与静默背景实时同步，不在静态模板里维护。
     return CoachContext(
       exerciseGrowth: memory.thisExerciseGrowth,
       prompt: TrainingPromptInput(
@@ -114,13 +128,9 @@ class CoachContext {
         goal: profile.goal ?? '无',
         experienceLevel: profile.level ?? '无',
         injuryNotes: profile.injuries.isEmpty ? '无' : profile.injuries.join('、'),
+        userReportedState: userReportedState ?? '无',
         currentAction: exerciseName,
-        currentSet: '1',
         totalSets: '$totalSets',
-        currentRep: '0',
-        consecutiveCorrect: '0',
-        consecutiveErrors: '0',
-        stageHint: '正在看动作演示，未开始检测',
       ),
       facts: OpeningFacts(
         exerciseName: exerciseName,

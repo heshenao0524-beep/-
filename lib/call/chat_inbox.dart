@@ -17,6 +17,9 @@ class InboxNotice {
   /// 通话改了计划。
   static const planChanged = 'plan_changed';
 
+  /// 通话中记下的身体状况或今日临时状态备忘。
+  static const callMemo = 'call_memo';
+
   /// 提醒来电没接。
   static const missedCall = 'missed_call';
 
@@ -183,6 +186,27 @@ class ChatInbox {
       text: text,
       at: _now(),
       lines: lines,
+    );
+    await add(n);
+    return n;
+  }
+
+  /// 通话挂断后：如果电话里记录了身体不适或今日临时状态，留一张备忘卡片。无记录则不写。
+  Future<InboxNotice?> recordCallMemos(
+    List<String> memos, {
+    required String callId,
+  }) async {
+    final cleaned = [
+      for (final m in memos)
+        if (m.trim().isNotEmpty) m.trim(),
+    ];
+    if (cleaned.isEmpty) return null;
+    final n = InboxNotice(
+      id: 'memo-$callId',
+      kind: InboxNotice.callMemo,
+      text: '刚才电话里你提到的情况，我已经记下了',
+      at: _now(),
+      lines: cleaned,
     );
     await add(n);
     return n;

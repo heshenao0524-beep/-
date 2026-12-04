@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/connection_supervisor.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Future<void> pump() => Future<void>.delayed(Duration.zero);

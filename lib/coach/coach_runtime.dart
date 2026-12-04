@@ -5,9 +5,9 @@ import 'package:flutter/foundation.dart' show ValueNotifier, defaultTargetPlatfo
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
-import '../voice/realtime/qwen_realtime_bridge.dart';
-import '../voice/realtime/pcm_player_sink.dart';
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/qwen_live_bridge.dart';
+import '../voice/live/pcm_player_sink.dart';
+import '../voice/live/live_bridge.dart';
 import '../voice/training_speech.dart';
 import 'coach_config.dart';
 import 'coach_link.dart';
@@ -127,7 +127,7 @@ typedef CoachStarter =
       required TrainingPromptInput prompt,
       required OpeningFacts facts,
       required ValueNotifier<CoachLink> link,
-      RealtimeBridge? bridgeOverride,
+      LiveBridge? bridgeOverride,
       void Function()? tone,
       MicInput? mic,
       TrainingStateMachine? machine,
@@ -154,7 +154,7 @@ class CoachRuntime {
   /// 重连才不会拿开场时的旧数据。
   TrainingPromptInput prompt;
 
-  final RealtimeBridge bridge;
+  final LiveBridge bridge;
   final CoachSession session;
   final TrainingStateMachine machine;
   final CoachConfig config;
@@ -236,7 +236,7 @@ class CoachRuntime {
     required TrainingPromptInput prompt,
     required OpeningFacts facts,
     required ValueNotifier<CoachLink> link,
-    RealtimeBridge? bridgeOverride,
+    LiveBridge? bridgeOverride,
     void Function()? tone,
     MicInput? mic,
     TrainingStateMachine? machine,
@@ -261,7 +261,7 @@ class CoachRuntime {
       final stateMachine = machine ?? TrainingStateMachine();
       final bridge =
           bridgeOverride ??
-          QwenRealtimeBridge(
+          QwenLiveBridge(
             audioSink: PcmPlayerSink(voiceCommunication: true),
           );
       cleanups.add(bridge.close);
@@ -276,7 +276,7 @@ class CoachRuntime {
         orchestrator: orchestrator,
         config: cfg,
         decideReady: decideReady,
-        readyVerifier: decideReady == null && bridge is QwenRealtimeBridge
+        readyVerifier: decideReady == null && bridge is QwenLiveBridge
             ? ReadyTurnVerifier()
             : null,
       );
@@ -299,30 +299,19 @@ class CoachRuntime {
         config: cfg,
         localSpeech: speech,
       );
-      // 每次构建（连接、重连 rollover）都用编排器的实时进度填模板变量，
-      // 缺省填“无”，不编造。
-      String promptNow() {
-        final o = runtime.session.orchestrator;
-        return buildTrainingPrompt(
-          runtime.prompt.copyWith(
-            currentAction: runtime.prompt.currentAction == '无'
-                ? runtime.facts.exerciseName
-                : runtime.prompt.currentAction,
-            currentSet: '${o.setIndex}',
-            totalSets: runtime.prompt.totalSets == '无'
-                ? '${runtime.facts.totalSets}'
-                : runtime.prompt.totalSets,
-            currentRep: '${o.repCount}',
-            consecutiveCorrect: '${o.consecutiveCorrect}',
-            consecutiveErrors: '${runtime.session.consecutiveErrors}',
-            stageHint: o.stageHint,
-            latestEvent: o.latestEvent ?? '无',
-            recentDialogueSummary: o.recentDialogueSummary ?? '无',
-          ),
-        );
-      }
+      // 静态提示词只放本场稳定的档案与当前动作/总组数；瞬态进度经 Live 动态观察同步。
+      String promptNow() => buildTrainingPrompt(
+        runtime.prompt.copyWith(
+          currentAction: runtime.prompt.currentAction == '无'
+              ? runtime.facts.exerciseName
+              : runtime.prompt.currentAction,
+          totalSets: runtime.prompt.totalSets == '无'
+              ? '${runtime.facts.totalSets}'
+              : runtime.prompt.totalSets,
+        ),
+      );
 
-      if (bridge is QwenRealtimeBridge) {
+      if (bridge is QwenLiveBridge) {
         bridge.currentInstructions = promptNow;
         bridge.onLiveTask = (_) async {
           final o = session.orchestrator;
@@ -388,14 +377,22 @@ class CoachRuntime {
     HapticFeedback.mediumImpact();
   }
 
-  /// 重连后：告诉教练从当前进度接着说，不补说过时的内容。
+  /// 重连后：把当前瞬态阶段和进度同步给 Live，不补说过时的内容。
   void _resumeAfterReconnect() {
     final s = machine.state;
-    if (s == TrainingState.prepareReadyCheck) return; // 页面负责重新询问。
+    final o = session.orchestrator;
+    if (s == TrainingState.prepareReadyCheck) {
+      bridge.sendObservation(
+        '[观察] 当前进度：第${o.setIndex}组，${o.stageHint}',
+        respond: false,
+      );
+      return; // 页面负责重新询问。
+    }
     final guiding = s == TrainingState.guiding;
+    final latest = guiding && o.latestEvent != null ? '，最近一次检测：${o.latestEvent}' : '';
     bridge.sendObservation(
       '[观察] 刚才网络断了一下，现在恢复了。当前进度：'
-      '${guiding ? '第${session.orchestrator.setIndex}组，已经做了${session.orchestrator.repCount}次，他正在做，下一次还没到，这一轮不用报数' : '他在休息或准备'}。'
+      '${guiding ? '第${o.setIndex}组，已经做了${o.repCount}次（连续正确${o.consecutiveCorrect}次，连续错误${session.consecutiveErrors}次$latest），他正在做，下一次还没到，这一轮不用报数' : o.stageHint}。'
       '断线期间的报数和提醒已经过去了，不要补说，也不用解释断线\n'
       '[需要回应] 该你开口了',
       respond: s.coachMaySpeakUnprompted,
@@ -437,6 +434,15 @@ class CoachRuntime {
     adapter.reset(startFrom: startFrom);
     session.startSet(targetReps: targetReps, continuing: startFrom > 0);
     session.orchestrator.repCount = startFrom;
+    final o = session.orchestrator;
+    final total = prompt.totalSets == '无'
+        ? '${facts.totalSets}'
+        : prompt.totalSets;
+    bridge.sendObservation(
+      '[观察] 当前进入第${o.setIndex}/$total组，目标$targetReps次'
+      '${startFrom > 0 ? '，从第$startFrom次续做' : ''}。${o.stageHint}',
+      respond: false,
+    );
     // 续做起点进快照（强制暂停后“再试”接着做）。
     SessionSync.forMachine(
       machine,
@@ -479,7 +485,7 @@ class CoachRuntime {
   /// 状态机每次切换都会重设收音模式，会把静音覆盖掉。
   void setCoachMuted(bool muted) {
     final b = bridge;
-    if (b is! QwenRealtimeBridge) return;
+    if (b is! QwenLiveBridge) return;
     b.setOutputMuted(muted);
   }
 

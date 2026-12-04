@@ -25,6 +25,9 @@ class PlanEditor {
       _preferredOverride ?? PreferredTimeApi.instance;
   final DateTime Function() _now;
 
+  /// 当前时钟（供 [PlanTools] 等复用同一测试时钟）。
+  DateTime now() => _now();
+
   /// 教练能做的事（写进工具说明，也用来拒绝做不到的请求）。
   /// - postpone：只改某一天的这一次训练。
   /// - preferred_time：长期改训练时间：偏好时间改掉，之后没练的排期都挪到这个时刻。

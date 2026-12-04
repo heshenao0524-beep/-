@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:record/record.dart';
@@ -20,11 +21,14 @@ import '../../memory/memory_service.dart';
 import '../../memory/prefs_key_value_store.dart';
 import '../../memory/profile_loader.dart';
 import '../call/call_page.dart';
-import '../../voice/realtime/audio_sink.dart';
-import '../../voice/realtime/pcm_player_sink.dart';
-import '../../voice/realtime/realtime_chat_client.dart';
-import '../../voice/realtime/realtime_bridge.dart';
+import '../../voice/live/audio_sink.dart';
+import '../../voice/live/pcm_player_sink.dart';
+import '../../voice/live/live_chat_client.dart';
+import '../../voice/live/live_bridge.dart';
+import '../../coach/chat_history_store.dart';
 import '../../coach/coach_identity.dart';
+import '../../coach/today_call_state_store.dart';
+import '../../coach/user_data_tools.dart';
 
 /// AI 教练：对话式入口，参考商用设计稿的 coach 页面，
 /// 配色与首页一致（深色 Hero + 薄荷绿点缀）。
@@ -39,10 +43,16 @@ class AiCoachPage extends StatefulWidget {
     this.callBuilder,
     this.voiceSink,
     this.planEditor,
+    this.dataTools,
+    this.todayState,
+    this.historyStore,
   });
 
   /// 改计划用的。默认真实后端；测试传入假的。
   final PlanEditor? planEditor;
+  final CoachDataTools? dataTools;
+  final TodayCallStateStore? todayState;
+  final ChatHistoryStore? historyStore;
 
   /// 播放 Lumi 语音的地方。默认真实播放；测试传入假的。
   final AudioSink? voiceSink;
@@ -60,7 +70,7 @@ class AiCoachPage extends StatefulWidget {
   final ProfileLoader? profileLoader;
 
   /// 创建对话客户端。默认连真实服务；测试传入假的。
-  final RealtimeChatClient Function({
+  final LiveChatClient Function({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
@@ -97,27 +107,20 @@ class _ChatMessage {
 }
 
 class _AiCoachPageState extends State<AiCoachPage> {
-  static const _bg = Color(0xFFF4F7FB);
-  static const _ink = Color(0xFF0E1726);
-  static const _hint = Color(0xFF97A5BB);
-  static const _line = Color(0xFFE6EBF3);
-  static const _brand = Color(0xFF00C48C);
-  static const _brandInk = Color(0xFF00A87A);
-  static const _danger = Color(0xFFF2495C);
-  static const _mintBg = Color(0xFFDDF6EC);
-  static const _heroGradient = LinearGradient(
-    colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-    stops: [0, 0.58, 1],
-    begin: Alignment(-0.2, -1),
-    end: Alignment(0.2, 1),
-  );
+  static const _bg = Lumi.canvas;
+  static const _ink = Lumi.ink;
+  static const _hint = Lumi.inkMuted;
+  static const _brand = Lumi.accent;
+  static const _brandInk = Lumi.skyTintInk;
+  static const _danger = Lumi.danger;
+  static const _mintBg = Lumi.bubbleUser;
 
   static const _suggestions = ['今天有点累，训练怎么调整？', '换一个在家能练的动作', '帮我看看今天的计划'];
 
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
-  RealtimeChatClient? _clientInstance;
-  Future<RealtimeChatClient>? _clientFuture;
+  LiveChatClient? _clientInstance;
+  Future<LiveChatClient>? _clientFuture;
   AudioSink? _sinkInstance;
 
   /// 语音提问的回复用 Lumi 本人的声音（千问，和训练、电话同一个音色）。
@@ -140,9 +143,14 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _micSub;
-  BytesBuilder _pcm = BytesBuilder();
+  BytesBuilder _pcm = BytesBuilder(copy: false);
+  StreamingAudioTurn? _voiceTurn;
+  void Function(String)? _voiceDeltaSink;
+  void Function(String)? _voiceUserTranscriptSink;
+  int _voiceRecordGen = 0;
 
   bool _sending = false;
+  bool _streaming = false;
   bool _recording = false;
 
   bool get _hasConversation => _messages.isNotEmpty;
@@ -163,13 +171,64 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   bool _loadedNotices = false;
 
+  // ── Lumi 吉祥物姿态：空闲时每 8.4 秒轮换，录音时认真听，发出消息后短暂打气 ──
+  static const _idlePoses = ['curl', 'lateral', 'press', 'listen'];
+  int _poseIdx = 0;
+  bool _cheering = false;
+  Timer? _poseTimer;
+  Timer? _cheerTimer;
+
+  String get _mascotPose {
+    if (_recording) return 'listen';
+    if (_cheering) return 'cheer';
+    return _idlePoses[_poseIdx % _idlePoses.length];
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _poseTimer = Timer.periodic(const Duration(milliseconds: 8400), (_) {
+      if (!mounted || _recording || _cheering) return;
+      setState(() => _poseIdx = (_poseIdx + 1) % _idlePoses.length);
+    });
+  }
+
+  /// 用户发出消息后让 Lumi 打气约 3.8 秒。
+  void _cheerBriefly() {
+    _cheerTimer?.cancel();
+    if (mounted) setState(() => _cheering = true);
+    _cheerTimer = Timer(const Duration(milliseconds: 3800), () {
+      if (mounted) setState(() => _cheering = false);
+    });
+  }
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_loadedNotices) {
       _loadedNotices = true;
       unawaited(_loadNotices());
+      unawaited(_loadTodayHistory());
     }
+  }
+
+  Future<void> _loadTodayHistory() async {
+    try {
+      final entries = await _history.loadToday(_mem.userId);
+      if (!mounted || entries.isEmpty || _messages.isNotEmpty || _sending) {
+        return;
+      }
+      setState(() {
+        for (final e in entries) {
+          _messages.add(
+            _ChatMessage(
+              role: e.role == 'coach' ? _ChatRole.coach : _ChatRole.user,
+              text: e.text,
+            ),
+          );
+        }
+      });
+    } catch (_) {}
   }
 
   Future<void> _loadNotices() async {
@@ -207,7 +266,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       MaterialPageRoute<void>(
         builder: (ctx) =>
             widget.callBuilder?.call(ctx, CallMode.userInitiated) ??
-            const CallPage(mode: CallMode.userInitiated),
+            CallPage(mode: CallMode.userInitiated, editor: widget.planEditor),
       ),
     );
     if (mounted) await _loadNotices();
@@ -215,6 +274,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   @override
   void dispose() {
+    _poseTimer?.cancel();
+    _cheerTimer?.cancel();
+    _voiceTurn?.cancel();
+    _voiceTurn = null;
     unawaited(_micSub?.cancel());
     unawaited(_recorder?.dispose());
     unawaited(_clientInstance?.dispose() ?? Future<void>.value());
@@ -268,7 +331,12 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 取客户端。没有就新建：先读档案和记忆，拼好提示词，再连千问。
   /// 已有的客户端，如果记忆在外面被改过（训练、通话写了新摘要），丢掉重建，
   /// 让教练带着最新的记忆说话。档案或记忆读取失败只是少一部分信息，聊天照常。
-  Future<RealtimeChatClient> _getClient() async {
+  CoachDataTools? _clientData;
+  Future<LiveChatClient> _getClient() async {
+    if (_clientData != null && !_clientData!.sameOwner) {
+      _dropClient();
+      _memorySvc = null;
+    }
     if (_clientFuture != null) {
       final now = await _memoryMark();
       final built = _builtMemoryMark;
@@ -280,8 +348,19 @@ class _AiCoachPageState extends State<AiCoachPage> {
     return _clientFuture ??= _buildClient();
   }
 
-  Future<RealtimeChatClient> _buildClient() async {
+  Future<LiveChatClient> _buildClient() async {
     // context 只能在第一个 await 之前用，所以先取名字再读别的。
+    final data = widget.dataTools ?? CoachDataTools();
+    _clientData = data;
+    Future<Map<String, Object?>> dispatch(String name, Map<String, Object?> args) async {
+      if (!mounted || !identical(data, _clientData) || !data.sameOwner) {
+        return {'ok': false, 'status': 'unavailable', 'reason': '会话已变更'};
+      }
+      if (CoachDataTools.handles(name)) {
+        return data.handle(name, args, active: () => mounted && identical(data, _clientData));
+      }
+      return _onToolCall(name, args);
+    }
     String? fallback;
     try {
       fallback = AppSessionScope.of(context).name;
@@ -298,23 +377,43 @@ class _AiCoachPageState extends State<AiCoachPage> {
     try {
       memory = await _mem.snapshot();
     } catch (_) {}
+    String todayPlan = '未知';
+    try {
+      todayPlan = await _plan.describeToday();
+    } catch (_) {}
 
-    final prompt = buildChatPrompt(profile: profile, memory: memory);
+    if (!mounted || !identical(data, _clientData) || !data.sameOwner) {
+      throw StateError('会话已变更');
+    }
+    final prompt = buildChatPrompt(
+      profile: profile,
+      memory: memory,
+      todayPlan: todayPlan,
+    );
     final voice = AiCoachPage.clientVoice(coachVoiceDefault);
     final factory = widget.clientFactory;
     final client = factory != null
         ? factory(
             instructions: prompt,
             tools: _chatTools,
-            onToolCall: _onToolCall,
+            onToolCall: dispatch,
             voice: voice,
           )
-        : RealtimeChatClient(
+        : LiveChatClient(
             instructions: prompt,
             tools: _chatTools,
-            onToolCall: _onToolCall,
+            onToolCall: dispatch,
             voice: coachVoiceDefault,
           );
+    if (memory.enabled && _messages.isNotEmpty) {
+      client.seedHistory([
+        for (final m in _messages)
+          if (m.role == _ChatRole.user)
+            (role: 'user', text: m.text)
+          else if (m.role == _ChatRole.coach)
+            (role: 'assistant', text: m.text),
+      ]);
+    }
     _clientInstance = client;
     return client;
   }
@@ -322,6 +421,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 丢掉当前客户端，下一次发送会新建会话（重新读档案和记忆）。
   /// 只在连接已断或超时后才用：普通的服务端错误不该把对话上下文一起丢掉。
   void _dropClient() {
+    _clientData = null;
     final old = _clientInstance;
     _clientInstance = null;
     _clientFuture = null;
@@ -335,13 +435,38 @@ class _AiCoachPageState extends State<AiCoachPage> {
   }
 
   /// 教练要求记住偏好或身体状况。写本地记忆；记忆关闭时会被忽略。
-  static const _chatTools = [
+  static final _chatTools = [
+    for (final t in coachDataTools)
+      {'type': 'function', 'name': t.name, 'description': t.description, 'parameters': t.parameters},
     ...memoryToolSchemas,
+    noteTodayStateToolSchema,
     recallExerciseToolSchema,
     ...chatPlanToolSchemas,
   ];
 
-  late final PlanTools _plan = PlanTools(widget.planEditor ?? PlanEditor());
+  PlanTools? _planInstance;
+  PlanTools get _plan =>
+      _planInstance ??= PlanTools(widget.planEditor ?? PlanEditor());
+
+  TodayCallStateStore? _todayStateInstance;
+  TodayCallStateStore get _todayState =>
+      _todayStateInstance ??= widget.todayState ?? TodayCallStateStore();
+
+  ChatHistoryStore? _historyInstance;
+  ChatHistoryStore get _history =>
+      _historyInstance ??= widget.historyStore ?? ChatHistoryStore();
+
+  /// 静默预热 Live 连接（录音说话期间或对话进行中点输入框时提前握手，失败静默忽略）。
+  void _warmUpSilently() {
+    if (_sending || !mounted) return;
+    unawaited(() async {
+      try {
+        final client = await _getClient();
+        if (!mounted) return;
+        await client.warmUp();
+      } catch (_) {}
+    }());
+  }
 
   Future<Map<String, Object?>> _onToolCall(
     String name,
@@ -362,6 +487,15 @@ class _AiCoachPageState extends State<AiCoachPage> {
         return _changePreferredTime(args);
       case 'recall_exercise_history':
         return recallExerciseResult(_mem.exerciseHistory, args);
+      case 'note_today_state':
+        final stateText = '${args['text'] ?? ''}'.trim();
+        if (stateText.isEmpty) {
+          return {'ok': false, 'reason': '没有要记的内容'};
+        }
+        if (!await _todayState.save(userId: _mem.userId, text: stateText)) {
+          return {'ok': false, 'reason': '当前无法记录临时状态'};
+        }
+        return {'ok': true};
     }
     final text = '${args['text'] ?? ''}'.trim();
     if (text.isEmpty) return {'ok': false, 'reason': '没有要记的内容'};
@@ -453,22 +587,61 @@ class _AiCoachPageState extends State<AiCoachPage> {
       if (preset == null) _input.clear();
     });
     _scrollToBottom();
+    _cheerBriefly();
+
+    int? streamingIndex;
+    void onDelta(String partial) {
+      if (!mounted) return;
+      final shown = _plain(partial);
+      if (shown.isEmpty) return;
+      setState(() {
+        if (streamingIndex == null) {
+          streamingIndex = _messages.length;
+          _messages.add(_ChatMessage(role: _ChatRole.coach, text: shown));
+          _streaming = true;
+        } else if (streamingIndex! < _messages.length) {
+          _messages[streamingIndex!] = _ChatMessage(
+            role: _ChatRole.coach,
+            text: shown,
+          );
+        }
+      });
+      _scrollToBottom();
+    }
 
     try {
       final client = await _getClient();
-      final reply = await client.askText(text);
+      final reply = await client.askText(text, onTextDelta: onDelta);
       // 只记长度不记内容：用来确认这条消息真的走了模型。
       linaLog('chat', '教练回复 ${reply.length} 字');
       if (!mounted) return;
+      final finalShown = _plain(reply);
       setState(() {
-        _messages.add(_ChatMessage(role: _ChatRole.coach, text: _plain(reply)));
+        if (streamingIndex != null && streamingIndex! < _messages.length) {
+          _messages[streamingIndex!] = _ChatMessage(
+            role: _ChatRole.coach,
+            text: finalShown,
+          );
+        } else {
+          _messages.add(_ChatMessage(role: _ChatRole.coach, text: finalShown));
+        }
       });
+      unawaited(
+        _history.appendTurn(
+          userId: _mem.userId,
+          userText: text,
+          coachText: finalShown,
+        ),
+      );
     } catch (e) {
       // 失败时不能用本地话术顶替教练：只告诉用户没发出去，由他决定重试。
       linaLog('chat', '文字提问失败：${e.runtimeType}: $e');
       if (_shouldDropClient(e)) _dropClient();
       if (!mounted) return;
       setState(() {
+        if (streamingIndex != null && streamingIndex! < _messages.length) {
+          _messages.removeAt(streamingIndex!);
+        }
         _messages.add(
           _ChatMessage(
             role: _ChatRole.system,
@@ -478,7 +651,12 @@ class _AiCoachPageState extends State<AiCoachPage> {
         );
       });
     } finally {
-      if (mounted) setState(() => _sending = false);
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _streaming = false;
+        });
+      }
       _scrollToBottom();
     }
   }
@@ -511,9 +689,36 @@ class _AiCoachPageState extends State<AiCoachPage> {
           numChannels: 1,
         ),
       );
-      _pcm = BytesBuilder();
-      _micSub = stream.listen(_pcm.add);
+      _pcm = BytesBuilder(copy: false);
+      _voiceDeltaSink = null;
+      _voiceUserTranscriptSink = null;
+      _voiceTurn?.cancel();
+      _voiceTurn = null;
+      final recGen = ++_voiceRecordGen;
+      _micSub = stream.listen((chunk) {
+        final turn = _voiceTurn;
+        if (turn != null) {
+          turn.addAudio(chunk);
+        } else {
+          _pcm.add(chunk);
+        }
+      });
       if (mounted) setState(() => _recording = true);
+      // 录音开始同步建连并开启边录边推回合，消除松手后的 1x 倍速重放等待。
+      unawaited(() async {
+        try {
+          final client = await _getClient();
+          if (!mounted || !_recording || recGen != _voiceRecordGen) return;
+          final turn = client.startAudioTurn(
+            speak: _playVoice,
+            onTextDelta: (partial) => _voiceDeltaSink?.call(partial),
+            onUserTranscript: (heard) => _voiceUserTranscriptSink?.call(heard),
+          );
+          final pending = _pcm.takeBytes();
+          if (pending.isNotEmpty) turn.addAudio(pending);
+          _voiceTurn = turn;
+        } catch (_) {}
+      }());
     } catch (error) {
       _showComingSoon('麦克风没打开：$error');
     }
@@ -521,6 +726,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   Future<void> _stopRecording() async {
     if (!_recording) return;
+    _voiceRecordGen++;
     setState(() => _recording = false);
 
     await _micSub?.cancel();
@@ -531,39 +737,115 @@ class _AiCoachPageState extends State<AiCoachPage> {
       // 停止录音失败也继续尝试发送已收到的数据。
     }
 
-    final pcm = _pcm.takeBytes();
-    if (pcm.length < 6400) {
+    final turn = _voiceTurn;
+    _voiceTurn = null;
+    final leftover = _pcm.takeBytes();
+    if (turn != null && leftover.isNotEmpty) {
+      turn.addAudio(leftover);
+    }
+    final totalBytes = turn != null ? turn.recordedBytes : leftover.length;
+    if (totalBytes < 6400) {
+      turn?.cancel();
       _showComingSoon('说话时间太短，再试一次');
       return;
     }
-    await _sendVoice(pcm);
+    await _sendVoice(leftover, streamingTurn: turn, totalBytes: totalBytes);
   }
 
-  Future<void> _sendVoice(Uint8List pcm) async {
+  Future<void> _sendVoice(
+    Uint8List fallbackPcm, {
+    StreamingAudioTurn? streamingTurn,
+    int? totalBytes,
+  }) async {
+    late int userMsgIndex;
+    var userLabel = '🎤 语音提问';
     setState(() {
-      _messages.add(const _ChatMessage(role: _ChatRole.user, text: '🎤 语音提问'));
+      userMsgIndex = _messages.length;
+      _messages.add(_ChatMessage(role: _ChatRole.user, text: userLabel));
       _sending = true;
     });
     _scrollToBottom();
+    _cheerBriefly();
+
+    int? streamingIndex;
+    void onDelta(String partial) {
+      if (!mounted) return;
+      final shown = _plain(partial);
+      if (shown.isEmpty) return;
+      setState(() {
+        if (streamingIndex == null) {
+          streamingIndex = _messages.length;
+          _messages.add(_ChatMessage(role: _ChatRole.coach, text: shown));
+          _streaming = true;
+        } else if (streamingIndex! < _messages.length) {
+          _messages[streamingIndex!] = _ChatMessage(
+            role: _ChatRole.coach,
+            text: shown,
+          );
+        }
+      });
+      _scrollToBottom();
+    }
+
+    _voiceDeltaSink = onDelta;
+    _voiceUserTranscriptSink = (heard) {
+      if (!mounted || heard.isEmpty || userMsgIndex >= _messages.length) return;
+      userLabel = '🎤 $heard';
+      setState(() {
+        _messages[userMsgIndex] = _ChatMessage(
+          role: _ChatRole.user,
+          text: userLabel,
+        );
+      });
+    };
 
     try {
-      final client = await _getClient();
       // 语音提问：回复边生成边用 Lumi 的声音播出来。
       _stopVoice();
-      linaLog('chat', '语音提问：录到 ${pcm.length ~/ 32} 毫秒');
-      final reply = await client.askAudio(pcm, speak: _playVoice);
+      final bytes = totalBytes ?? fallbackPcm.length;
+      linaLog('chat', '语音提问：录到 ${bytes ~/ 32} 毫秒');
+      final String reply;
+      if (streamingTurn != null) {
+        reply = await streamingTurn.finish();
+      } else {
+        final client = await _getClient();
+        reply = await client.askAudio(
+          fallbackPcm,
+          speak: _playVoice,
+          onTextDelta: onDelta,
+        );
+      }
       linaLog('chat', '教练回复 ${reply.length} 字');
       if (!mounted) return;
+      final finalShown = _plain(reply);
       setState(() {
-        _messages.add(_ChatMessage(role: _ChatRole.coach, text: _plain(reply)));
+        if (streamingIndex != null && streamingIndex! < _messages.length) {
+          _messages[streamingIndex!] = _ChatMessage(
+            role: _ChatRole.coach,
+            text: finalShown,
+          );
+        } else {
+          _messages.add(_ChatMessage(role: _ChatRole.coach, text: finalShown));
+        }
       });
+      unawaited(
+        _history.appendTurn(
+          userId: _mem.userId,
+          userText: userLabel,
+          coachText: finalShown,
+        ),
+      );
     } catch (e) {
+      streamingTurn?.cancel();
       linaLog('chat', '语音提问失败：${e.runtimeType}: $e');
       // 失败前可能已经播出了半句回复，先停掉。
       _stopVoice();
       if (_shouldDropClient(e)) _dropClient();
       if (!mounted) return;
       setState(() {
+        if (streamingIndex != null && streamingIndex! < _messages.length) {
+          _messages.removeAt(streamingIndex!);
+        }
         _messages.add(
           const _ChatMessage(
             role: _ChatRole.system,
@@ -572,7 +854,14 @@ class _AiCoachPageState extends State<AiCoachPage> {
         );
       });
     } finally {
-      if (mounted) setState(() => _sending = false);
+      _voiceDeltaSink = null;
+      _voiceUserTranscriptSink = null;
+      if (mounted) {
+        setState(() {
+          _sending = false;
+          _streaming = false;
+        });
+      }
       _scrollToBottom();
     }
   }
@@ -603,6 +892,169 @@ class _AiCoachPageState extends State<AiCoachPage> {
     });
   }
 
+  Future<void> _showHistorySheet() async {
+    FocusScope.of(context).unfocus();
+    final archives = await _history.listAll(_mem.userId);
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Lumi.canvas,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return DraggableScrollableSheet(
+          expand: false,
+          initialChildSize: 0.65,
+          minChildSize: 0.4,
+          maxChildSize: 0.9,
+          builder: (ctx, scrollCtrl) {
+            return Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      const Text(
+                        '历史对话',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                          color: Lumi.ink,
+                        ),
+                      ),
+                      const Spacer(),
+                      if (_messages.isNotEmpty && !_sending && !_recording)
+                        TextButton(
+                          onPressed: () {
+                            Navigator.of(ctx).pop();
+                            setState(_messages.clear);
+                            _dropClient();
+                          },
+                          child: const Text('开启新对话'),
+                        ),
+                      if (archives.isNotEmpty)
+                        TextButton(
+                          onPressed: () async {
+                            await _history.clearAll(_mem.userId);
+                            if (mounted) {
+                              setState(_messages.clear);
+                              _dropClient();
+                            }
+                            if (ctx.mounted) Navigator.of(ctx).pop();
+                          },
+                          child: const Text(
+                            '清空记录',
+                            style: TextStyle(color: _danger),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Lumi.hairline),
+                Expanded(
+                  child: archives.isEmpty
+                      ? const Center(
+                          child: Padding(
+                            padding: EdgeInsets.all(28),
+                            child: Text(
+                              '还没有保存的历史对话，先和 Lumi 聊两句吧',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: _hint, fontSize: 13),
+                            ),
+                          ),
+                        )
+                      : ListView.builder(
+                          controller: scrollCtrl,
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                          itemCount: archives.length,
+                          itemBuilder: (_, idx) {
+                            final day = archives[idx];
+                            final isToday = day.dateKey == _history.todayKey;
+                            return Container(
+                              margin: const EdgeInsets.only(bottom: 12),
+                              decoration: BoxDecoration(
+                                color: Lumi.surface,
+                                borderRadius: BorderRadius.circular(
+                                  Lumi.radiusMd,
+                                ),
+                                border: Border.all(color: Lumi.hairline),
+                              ),
+                              child: ExpansionTile(
+                                initiallyExpanded: idx == 0,
+                                shape: const Border(),
+                                collapsedShape: const Border(),
+                                title: Text(
+                                  isToday ? '今天（${day.dateKey}）' : day.dateKey,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Lumi.ink,
+                                  ),
+                                ),
+                                subtitle: Text(
+                                  day.entries.last.text,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Lumi.inkSecondary,
+                                  ),
+                                ),
+                                childrenPadding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  0,
+                                  14,
+                                  12,
+                                ),
+                                children: [
+                                  for (final item in day.entries)
+                                    Padding(
+                                      padding: const EdgeInsets.only(top: 8),
+                                      child: Row(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            item.role == 'coach'
+                                                ? '$coachDisplayName：'
+                                                : '我：',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                              color: item.role == 'coach'
+                                                  ? _brandInk
+                                                  : Lumi.ink,
+                                            ),
+                                          ),
+                                          Expanded(
+                                            child: Text(
+                                              item.text,
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                color: Lumi.ink,
+                                                height: 1.5,
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
   void _showComingSoon(String message) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -621,7 +1073,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       backgroundColor: _bg,
       resizeToAvoidBottomInset: true,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -642,11 +1094,14 @@ class _AiCoachPageState extends State<AiCoachPage> {
         14,
         MediaQuery.paddingOf(context).top + 6,
         14,
-        22,
+        14,
       ),
       decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(26)),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Lumi.skyTint, Lumi.canvas],
+        ),
       ),
       child: Column(
         children: [
@@ -665,9 +1120,9 @@ class _AiCoachPageState extends State<AiCoachPage> {
                   coachDisplayName,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
+                    color: Lumi.ink,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -680,31 +1135,57 @@ class _AiCoachPageState extends State<AiCoachPage> {
               _HeroIconButton(
                 icon: Icons.history_rounded,
                 tooltip: '历史对话',
-                onTap: () => _showComingSoon('历史对话还在做，过阵子就有'),
+                onTap: _showHistorySheet,
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          const _CoachOrb(),
-          const SizedBox(height: 13),
+          const SizedBox(height: 10),
+          LumiMedallion(pose: _mascotPose, size: 120),
+          Transform.translate(
+            offset: const Offset(0, -12),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: Lumi.hairline),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x140F1C34),
+                    blurRadius: 14,
+                    offset: Offset(0, 4),
+                  ),
+                ],
+              ),
+              child: const Text(
+                'Lumi',
+                style: TextStyle(
+                  color: Lumi.ink,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
           const Text(
             '练之前，先聊聊你的状态。',
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 21,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.4,
+              color: Lumi.ink,
+              fontSize: 20,
+              fontWeight: FontWeight.w600,
+              letterSpacing: -0.3,
               height: 1.3,
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 6),
           const Text(
             '计划、动作，或今天的小小疲惫，都可以告诉我。',
             textAlign: TextAlign.center,
             style: TextStyle(
-              color: Color(0xB3FFFFFF),
-              fontSize: 11.5,
+              color: Lumi.inkSecondary,
+              fontSize: 12.5,
               height: 1.5,
             ),
           ),
@@ -757,7 +1238,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
                 ? () => _retry(message)
                 : null,
           ),
-        if (_sending) const _TypingBubble(),
+        if (_sending && !_streaming) const _TypingBubble(),
       ],
     );
   }
@@ -765,8 +1246,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
   Widget _buildComposer(BuildContext context) {
     return Container(
       decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: _line)),
+        color: Lumi.surface,
+        border: Border(top: BorderSide(color: Lumi.hairline)),
       ),
       child: SafeArea(
         top: false,
@@ -781,12 +1262,10 @@ class _AiCoachPageState extends State<AiCoachPage> {
                 onPressed: _sending ? null : _toggleRecording,
                 icon: Icon(
                   _recording ? Icons.stop_rounded : Icons.mic_none_rounded,
-                  color: _recording ? Colors.white : _brandInk,
+                  color: _recording ? Colors.white : Lumi.ink,
                 ),
                 style: IconButton.styleFrom(
-                  backgroundColor: _recording
-                      ? _danger
-                      : const Color(0xFFE8F9F3),
+                  backgroundColor: _recording ? _danger : Lumi.subtle,
                   fixedSize: const Size(40, 40),
                 ),
               ),
@@ -798,28 +1277,34 @@ class _AiCoachPageState extends State<AiCoachPage> {
                   minLines: 1,
                   maxLines: 4,
                   textInputAction: TextInputAction.send,
+                  onTap: () {
+                    if (_messages.isNotEmpty &&
+                        _messages.last.role == _ChatRole.coach) {
+                      _warmUpSilently();
+                    }
+                  },
                   onSubmitted: (_) => _send(),
                   style: const TextStyle(fontSize: 13, color: _ink),
                   decoration: InputDecoration(
                     hintText: '和 $coachDisplayName 说点什么…',
                     hintStyle: const TextStyle(color: _hint, fontSize: 13),
                     filled: true,
-                    fillColor: const Color(0xFFF4F7FB),
+                    fillColor: Lumi.subtle,
                     isDense: true,
                     contentPadding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 11,
                     ),
                     border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(22),
+                      borderRadius: BorderRadius.circular(Lumi.radiusPill),
                       borderSide: BorderSide.none,
                     ),
                     enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(22),
+                      borderRadius: BorderRadius.circular(Lumi.radiusPill),
                       borderSide: BorderSide.none,
                     ),
                     focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(22),
+                      borderRadius: BorderRadius.circular(Lumi.radiusPill),
                       borderSide: const BorderSide(color: _brand, width: 1.2),
                     ),
                   ),
@@ -827,7 +1312,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
               ),
               const SizedBox(width: 8),
               Material(
-                color: (_sending || _recording) ? _hint : _brand,
+                color: (_sending || _recording) ? _hint : Lumi.ctaBottom,
                 shape: const CircleBorder(),
                 child: InkWell(
                   onTap: (_sending || _recording) ? null : _send,
@@ -867,48 +1352,12 @@ class _HeroIconButton extends StatelessWidget {
     return IconButton(
       onPressed: onTap,
       tooltip: tooltip,
-      icon: Icon(icon, size: 19, color: Colors.white),
+      icon: Icon(icon, size: 19, color: Lumi.ink),
       style: IconButton.styleFrom(
         fixedSize: const Size(38, 38),
-        backgroundColor: const Color(0x14FFFFFF),
-        side: const BorderSide(color: Color(0x33FFFFFF)),
+        backgroundColor: Lumi.surface,
+        side: const BorderSide(color: Lumi.hairline),
         shape: const CircleBorder(),
-      ),
-    );
-  }
-}
-
-class _CoachOrb extends StatelessWidget {
-  const _CoachOrb();
-
-  @override
-  Widget build(BuildContext context) {
-    return Transform.rotate(
-      angle: -8 * 3.1415926 / 180,
-      child: Container(
-        width: 62,
-        height: 62,
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(21),
-          gradient: const LinearGradient(
-            begin: Alignment(-0.6, -0.7),
-            end: Alignment(0.8, 0.9),
-            colors: [Color(0xFFE8F9F3), Color(0xFF00C48C)],
-          ),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x6600C48C),
-              blurRadius: 24,
-              offset: Offset(0, 10),
-              spreadRadius: -8,
-            ),
-          ],
-        ),
-        child: const Icon(
-          Icons.auto_awesome_rounded,
-          size: 30,
-          color: Color(0xFF0B3B2E),
-        ),
       ),
     );
   }
@@ -923,11 +1372,13 @@ class _SuggestionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Material(
-      color: Colors.white,
+      color: Lumi.surface,
       clipBehavior: Clip.antiAlias,
+      elevation: 0,
+      shadowColor: const Color(0x10163266),
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(14),
-        side: const BorderSide(color: _AiCoachPageState._line),
+        borderRadius: BorderRadius.circular(Lumi.radiusMd),
+        side: const BorderSide(color: Lumi.hairline),
       ),
       child: InkWell(
         onTap: onTap,
@@ -1006,9 +1457,9 @@ class _MessageBubble extends StatelessWidget {
           decoration: const BoxDecoration(
             color: _AiCoachPageState._mintBg,
             borderRadius: BorderRadius.only(
-              topLeft: Radius.circular(14),
-              topRight: Radius.circular(14),
-              bottomLeft: Radius.circular(14),
+              topLeft: Radius.circular(18),
+              topRight: Radius.circular(18),
+              bottomLeft: Radius.circular(18),
               bottomRight: Radius.circular(4),
             ),
           ),
@@ -1029,34 +1480,20 @@ class _MessageBubble extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              gradient: const LinearGradient(
-                colors: [Color(0xFFE8F9F3), Color(0xFF00C48C)],
-              ),
-            ),
-            child: const Icon(
-              Icons.auto_awesome_rounded,
-              size: 15,
-              color: Color(0xFF0B3B2E),
-            ),
-          ),
+          const LumiAvatar(size: 28),
           const SizedBox(width: 8),
           Flexible(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: Lumi.surface,
                 borderRadius: const BorderRadius.only(
                   topLeft: Radius.circular(4),
-                  topRight: Radius.circular(14),
-                  bottomLeft: Radius.circular(14),
-                  bottomRight: Radius.circular(14),
+                  topRight: Radius.circular(18),
+                  bottomLeft: Radius.circular(18),
+                  bottomRight: Radius.circular(18),
                 ),
-                border: Border.all(color: _AiCoachPageState._line),
+                border: Border.all(color: Lumi.hairline),
               ),
               child: Text(
                 message.text,
@@ -1083,28 +1520,14 @@ class _TypingBubble extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 12),
       child: Row(
         children: [
-          Container(
-            width: 28,
-            height: 28,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              gradient: const LinearGradient(
-                colors: [Color(0xFFE8F9F3), Color(0xFF00C48C)],
-              ),
-            ),
-            child: const Icon(
-              Icons.auto_awesome_rounded,
-              size: 15,
-              color: Color(0xFF0B3B2E),
-            ),
-          ),
+          const LumiAvatar(size: 28),
           const SizedBox(width: 8),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 10),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: _AiCoachPageState._line),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Lumi.hairline),
             ),
             child: const Row(
               mainAxisSize: MainAxisSize.min,
@@ -1160,8 +1583,8 @@ class _NoticeCard extends StatelessWidget {
       margin: const EdgeInsets.only(bottom: 14),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: missed ? const Color(0xFFFFF4E5) : const Color(0xFFE8F5EE),
-        borderRadius: BorderRadius.circular(16),
+        color: missed ? Lumi.warmSoft : Lumi.skyTint,
+        borderRadius: BorderRadius.circular(Lumi.radiusMd),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1173,9 +1596,7 @@ class _NoticeCard extends StatelessWidget {
                     ? Icons.phone_missed_rounded
                     : Icons.phone_in_talk_rounded,
                 size: 16,
-                color: missed
-                    ? const Color(0xFFB26A00)
-                    : const Color(0xFF00A87A),
+                color: missed ? Lumi.warm : Lumi.skyTintInk,
               ),
               const SizedBox(width: 6),
               Text(
@@ -1183,26 +1604,20 @@ class _NoticeCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: missed
-                      ? const Color(0xFFB26A00)
-                      : const Color(0xFF00A87A),
+                  color: missed ? Lumi.warm : Lumi.skyTintInk,
                 ),
               ),
               const Spacer(),
               Text(
                 _time(notice.at),
-                style: const TextStyle(fontSize: 11, color: Color(0xFF97A5BB)),
+                style: const TextStyle(fontSize: 11, color: Lumi.inkMuted),
               ),
             ],
           ),
           const SizedBox(height: 8),
           Text(
             notice.text,
-            style: const TextStyle(
-              fontSize: 14,
-              color: Color(0xFF0E1726),
-              height: 1.4,
-            ),
+            style: const TextStyle(fontSize: 14, color: Lumi.ink, height: 1.4),
           ),
           for (final line in notice.lines)
             Padding(
@@ -1211,7 +1626,7 @@ class _NoticeCard extends StatelessWidget {
                 line,
                 style: const TextStyle(
                   fontSize: 13,
-                  color: Color(0xFF5A6B85),
+                  color: Lumi.inkSecondary,
                   height: 1.4,
                 ),
               ),

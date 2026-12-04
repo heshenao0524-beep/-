@@ -6,17 +6,18 @@ import '../coach/coach_runtime.dart' show MicInput, RecordMicInput;
 import '../coach/persona_prompts.dart';
 import '../memory/memory_service.dart';
 import '../memory/profile_loader.dart';
-import '../models/qwen_realtime_credential.dart';
-import '../voice/realtime/audio_sink.dart';
-import '../voice/realtime/qwen_realtime_bridge.dart';
-import '../voice/realtime/pcm_player_sink.dart';
-import '../voice/realtime/realtime_bridge.dart';
-import '../voice/realtime/realtime_socket.dart';
+import '../models/qwen_live_credential.dart';
+import '../voice/live/audio_sink.dart';
+import '../voice/live/qwen_live_bridge.dart';
+import '../voice/live/pcm_player_sink.dart';
+import '../voice/live/live_bridge.dart';
+import '../voice/live/live_socket.dart';
 import 'call_controller.dart';
 import 'call_models.dart';
 import 'call_tools.dart';
 import 'chat_inbox.dart';
 import 'plan_editor.dart';
+import 'plan_tools.dart';
 import 'reminder_brief.dart';
 
 /// 提醒来电接通后触发 Lumi 开口的那条观察。
@@ -30,7 +31,7 @@ String reminderOpening(ReminderBrief? brief) {
 }
 
 /// 创建桥接层的函数，测试可替换。
-typedef CallBridgeFactory = RealtimeBridge Function();
+typedef CallBridgeFactory = LiveBridge Function();
 
 /// 一次通话的运行时：建立语音连接、接麦克风、把控制器接上去。
 ///
@@ -45,12 +46,12 @@ class CallSession {
 
   /// 真实通话用的语音桥（直连千问，轮次和打断由服务端裁决）。
   /// 单独拿出来，测试能注入假通道与假凭证。
-  static QwenRealtimeBridge realBridge({
+  static QwenLiveBridge realBridge({
     TransportFactory? transportFactory,
     AudioSink? sink,
-    Future<QwenRealtimeCredential> Function({bool forceRefresh})?
+    Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-  }) => QwenRealtimeBridge(
+  }) => QwenLiveBridge(
     transportFactory: transportFactory,
     audioSink: sink ?? PcmPlayerSink(voiceCommunication: true),
     credentialFetch: credentialFetch,
@@ -58,7 +59,7 @@ class CallSession {
   );
 
   final CallController controller;
-  final RealtimeBridge bridge;
+  final LiveBridge bridge;
   final MicInput mic;
   final CallMode mode;
 
@@ -88,6 +89,7 @@ class CallSession {
     String? fallbackNickname,
   }) async {
     final bridge = bridgeFactory != null ? bridgeFactory() : realBridge();
+    String? activePrompt;
     final controller = CallController(
       bridge: bridge,
       mode: mode,
@@ -100,6 +102,11 @@ class CallSession {
       onPhase: onPhase,
       onSafety: onSafety,
       onMissed: onMissed,
+      reconnect: () async {
+        final p = activePrompt;
+        if (p == null) throw StateError('提示词未就绪');
+        await bridge.rollover(p);
+      },
     )..start();
     final session = CallSession._(
       controller: controller,
@@ -129,14 +136,20 @@ class CallSession {
           '记忆${snap.enabled ? '开' : '关'}',
     );
 
+    final resolvedTodayPlan =
+        (todayPlan != null && todayPlan.trim().isNotEmpty)
+        ? todayPlan
+        : await PlanTools(editor).describeToday();
+
     final prompt = buildCallPrompt(
       profile: profile,
       memory: snap,
       reminder: mode == CallMode.reminder,
-      todayPlan: todayPlan ?? '未知',
+      todayPlan: resolvedTodayPlan,
       trainingTime: trainingTime,
       reminderFacts: reminderBrief?.facts(),
     );
+    activePrompt = prompt;
 
     linaLog('call', '开始连接：${mode.name}');
     try {

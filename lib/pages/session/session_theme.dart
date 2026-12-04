@@ -1,45 +1,37 @@
 import 'package:flutter/material.dart';
 
+import '../../app/lumi_design.dart';
+
 /// AI 实时训练四个页面共用的颜色和小组件，对应设计稿。
 class SessionColors {
   const SessionColors._();
 
-  static const page = Color(0xFFF6F8F2);
-  static const ink = Color(0xFF14301F);
-  static const inkSoft = Color(0xFF6D7B70);
-  static const forest = Color(0xFF1B4332);
-  static const forestSoft = Color(0xFF3D5A4C);
-  static const mint = Color(0xFFE8F0DF);
-  static const line = Color(0xFFE5EADD);
-  static const lime = Color(0xFFD4F56D);
-  static const limeDeep = Color(0xFFBFE84A);
-  static const warn = Color(0xFFB07A3C);
-  static const warnBg = Color(0xFFFCEBD7);
-  static const warnSoft = Color(0xFFF7EEE6);
-  static const darkStage = Color(0xFF1A2B22);
+  static const page = Lumi.canvas;
+  static const ink = Lumi.ink;
+  static const inkSoft = Lumi.inkSecondary;
+  static const forest = Lumi.ctaBottom;
+  static const forestSoft = Lumi.inkSecondary;
+  static const mint = Lumi.skyTint;
+  static const line = Lumi.hairline;
+  // 暗色舞台上的强调色（原 lime）= 天蓝
+  static const lime = Lumi.darkAccent;
+  static const limeDeep = Lumi.accent;
+  static const warn = Lumi.warm;
+  static const warnBg = Lumi.warmSoft;
+  static const warnSoft = Lumi.warmSoft;
+  static const darkStage = Lumi.darkCanvas;
 }
 
-/// 渐变球：教练头像。
+/// 教练头像（Lumi 形象）。
 class CoachOrb extends StatelessWidget {
   const CoachOrb({super.key, this.size = 48});
   final double size;
 
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    decoration: const BoxDecoration(
-      shape: BoxShape.circle,
-      gradient: RadialGradient(
-        center: Alignment(-0.3, -0.4),
-        colors: [Color(0xFFE3F59A), Color(0xFF9BCB3C), Color(0xFF5E9B2A)],
-        stops: [0, 0.6, 1],
-      ),
-    ),
-  );
+  Widget build(BuildContext context) => LumiAvatar(size: size);
 }
 
-/// 荧光黄绿的主按钮，带箭头或图标。
+/// 主按钮：深色渐变胶囊（原型 .btn-primary），带箭头或图标。
 class LimeButton extends StatelessWidget {
   const LimeButton({
     super.key,
@@ -60,58 +52,52 @@ class LimeButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final active = enabled && onPressed != null;
     return Opacity(
-      opacity: active ? 1 : 0.5,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(22),
-          onTap: active ? onPressed : null,
-          child: Ink(
-            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 18),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(22),
-              gradient: const LinearGradient(
-                colors: [SessionColors.limeDeep, SessionColors.lime],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: SessionColors.limeDeep.withValues(alpha: 0.35),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        style: const TextStyle(
-                          color: SessionColors.ink,
-                          fontSize: 17,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      if (subtitle != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            subtitle!,
-                            style: const TextStyle(
-                              color: SessionColors.forestSoft,
-                              fontSize: 11,
-                            ),
+      opacity: active ? 1 : 0.45,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: Lumi.ctaGradient,
+          borderRadius: BorderRadius.circular(Lumi.radiusPill),
+          boxShadow: active ? Lumi.shadowCta : null,
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(Lumi.radiusPill),
+            onTap: active ? onPressed : null,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: const TextStyle(
+                            color: Lumi.ctaInk,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
-                    ],
+                        if (subtitle != null)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 2),
+                            child: Text(
+                              subtitle!,
+                              style: const TextStyle(
+                                color: Color(0xB3FFFFFF),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
-                ),
-                Icon(icon, color: SessionColors.ink),
-              ],
+                  Icon(icon, color: Lumi.ctaInk, size: 20),
+                ],
+              ),
             ),
           ),
         ),
@@ -127,7 +113,7 @@ class SessionCard extends StatelessWidget {
     required this.child,
     this.padding = const EdgeInsets.all(16),
     this.color = Colors.white,
-    this.borderColor = SessionColors.line,
+    this.borderColor = Lumi.hairline,
   });
 
   final Widget child;
@@ -139,11 +125,10 @@ class SessionCard extends StatelessWidget {
   Widget build(BuildContext context) => Container(
     width: double.infinity,
     padding: padding,
-    decoration: BoxDecoration(
+    decoration: Lumi.cardDecoration(
       color: color,
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(color: borderColor),
-    ),
+      radius: Lumi.radiusMd,
+    ).copyWith(border: Border.all(color: borderColor)),
     child: child,
   );
 }
@@ -167,9 +152,9 @@ class RoundIconButton extends StatelessWidget {
   Widget build(BuildContext context) => Tooltip(
     message: tooltip ?? '',
     child: Material(
-      color: dark ? Colors.white.withValues(alpha: 0.12) : Colors.white,
+      color: dark ? Lumi.darkSurface : Lumi.surface,
       shape: CircleBorder(
-        side: BorderSide(color: dark ? Colors.white24 : SessionColors.line),
+        side: BorderSide(color: dark ? Lumi.darkBorder : Lumi.border),
       ),
       child: InkWell(
         customBorder: const CircleBorder(),
@@ -177,11 +162,7 @@ class RoundIconButton extends StatelessWidget {
         child: SizedBox(
           width: 46,
           height: 46,
-          child: Icon(
-            icon,
-            size: 20,
-            color: dark ? Colors.white : SessionColors.ink,
-          ),
+          child: Icon(icon, size: 20, color: dark ? Lumi.darkInk : Lumi.ink),
         ),
       ),
     ),

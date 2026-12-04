@@ -1,5 +1,5 @@
 import 'package:flutter_lina/coach/ready_turn.dart';
-import 'package:flutter_lina/voice/realtime/realtime_chat_client.dart';
+import 'package:flutter_lina/voice/live/live_chat_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../voice/fake_transport.dart';
@@ -13,7 +13,7 @@ void main() {
       createClient: () {
         final socket = FakeTransport();
         sockets.add(socket);
-        return RealtimeChatClient(
+        return LiveChatClient(
           instructions: '只作语义判定',
           tools: const [],
           onToolCall: (_, _) async => {},
@@ -33,17 +33,15 @@ void main() {
     await tick();
     final s = sockets.single;
     expect(s.sentOf('session.update'), hasLength(1));
-    expect(s.sentOf('conversation.item.create'), hasLength(1));
-    expect(s.sentOf('response.create'), hasLength(1));
-    s.replyText('同意');
+    expect(s.sentOf('session.item.create'), hasLength(1));
+    s.subtitle('{"判定":"同意"}');
     expect(await first, ReadyDecision.confirm);
     expect(s.closed, isTrue);
     verifier.prime();
     await tick();
     expect(sockets, hasLength(2));
-    expect(sockets.last.sentOf('conversation.item.create'), isEmpty);
-    expect(sockets.last.sentOf('response.create'), isEmpty);
-    expect(sockets.last.sentOf('input_audio_buffer.append'), isEmpty);
+    expect(sockets.last.sentOf('session.item.create'), isEmpty);
+    expect(sockets.last.sentOf('session.input_audio.append'), isEmpty);
     verifier.reset();
     await tick();
     expect(sockets.last.closed, isTrue);
@@ -57,8 +55,8 @@ void main() {
     await failed;
     final next = verifier.decide('我说的是他准备好了', '准备好了吗？');
     await tick();
-    sockets.first.replyText('同意');
-    sockets.last.replyText('对话');
+    sockets.first.subtitle('{"判定":"同意"}');
+    sockets.last.subtitle('{"判定":"对话"}');
     expect(await next, ReadyDecision.converse);
     expect(sockets.every((s) => s.closed), isTrue);
   });

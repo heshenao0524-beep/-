@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/lumi_design.dart';
+
 import '../../coach/coach_link.dart';
 import 'session_theme.dart';
 import '../../coach/coach_identity.dart';
@@ -104,7 +106,7 @@ class LiveOverlay extends StatelessWidget {
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 18,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
@@ -137,7 +139,7 @@ class LiveOverlay extends StatelessWidget {
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 64,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w700,
                         fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
@@ -169,10 +171,7 @@ class LiveOverlay extends StatelessWidget {
                   Text(
                     '同类错误连续 $consecutiveErrors 次',
                     key: const ValueKey('live-consecutive'),
-                    style: const TextStyle(
-                      color: Colors.orangeAccent,
-                      fontSize: 12,
-                    ),
+                    style: const TextStyle(color: Lumi.warm, fontSize: 12),
                   ),
                 ],
               ],
@@ -211,7 +210,7 @@ class LiveOverlay extends StatelessWidget {
           key: const ValueKey('live-set'),
           style: const TextStyle(
             color: Colors.white,
-            fontWeight: FontWeight.w800,
+            fontWeight: FontWeight.w700,
             fontSize: 14,
           ),
         ),
@@ -240,15 +239,18 @@ class LiveOverlay extends StatelessWidget {
   Widget _linkChip() {
     final label = switch (link) {
       CoachLink.microphoneUnavailable => '麦克风不可用',
-      CoachLink.ready => muted ? '$coachDisplayName 已静音' : '$coachDisplayName 在线',
+      CoachLink.ready =>
+        muted ? '$coachDisplayName 已静音' : '$coachDisplayName 在线',
       CoachLink.connecting => '$coachDisplayName 连接中…',
       CoachLink.reconnecting => '网络较差，重连中',
       CoachLink.unavailable =>
-        exerciseUnsupported ? kExerciseUnsupportedLabel : '$coachDisplayName 不在线',
+        exerciseUnsupported
+            ? kExerciseUnsupportedLabel
+            : '$coachDisplayName 不在线',
       CoachLink.idle => '',
     };
     if (label.isEmpty) return const SizedBox.shrink();
-    final color = link.isWarning ? Colors.orangeAccent : SessionColors.lime;
+    final color = link.isWarning ? Lumi.warm : SessionColors.lime;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -292,9 +294,9 @@ class LiveOverlay extends StatelessWidget {
     padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
     decoration: BoxDecoration(
       color: Colors.black.withValues(alpha: 0.45),
-      borderRadius: BorderRadius.circular(22),
+      borderRadius: BorderRadius.circular(Lumi.radiusLg),
       border: Border.all(
-        color: (statusOk ? SessionColors.lime : Colors.orangeAccent).withValues(
+        color: (statusOk ? SessionColors.lime : Lumi.warm).withValues(
           alpha: 0.5,
         ),
       ),
@@ -305,14 +307,14 @@ class LiveOverlay extends StatelessWidget {
         Icon(
           statusOk ? Icons.check : Icons.warning_amber_rounded,
           size: 16,
-          color: statusOk ? SessionColors.lime : Colors.orangeAccent,
+          color: statusOk ? SessionColors.lime : Lumi.warm,
         ),
         const SizedBox(width: 8),
         Text(
           status!,
           key: const ValueKey('live-status'),
           style: TextStyle(
-            color: statusOk ? SessionColors.lime : Colors.orangeAccent,
+            color: statusOk ? SessionColors.lime : Lumi.warm,
             fontSize: 14,
             fontWeight: FontWeight.w700,
           ),

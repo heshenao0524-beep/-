@@ -11,7 +11,7 @@ import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,7 +22,7 @@ class Obs {
   final bool respond;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   final toolResults = <String, Map<String, Object?>>{};

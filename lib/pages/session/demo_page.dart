@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../coach/session_plan.dart';
@@ -110,7 +112,7 @@ class _DemoPageState extends State<DemoPage> {
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 18,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: SessionColors.ink,
                       ),
                     ),
@@ -178,7 +180,7 @@ class _DemoPageState extends State<DemoPage> {
                 widget.coachName,
                 style: const TextStyle(
                   fontSize: 16,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w700,
                   color: SessionColors.ink,
                 ),
               ),
@@ -237,7 +239,7 @@ class _DemoPageState extends State<DemoPage> {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [Color(0xFFD7E0D0), Color(0xFFB9C7B3)],
+                  colors: [Lumi.subtle, Lumi.subtleHover],
                 ),
               ),
             ),
@@ -312,7 +314,7 @@ class _DemoPageState extends State<DemoPage> {
               key: const ValueKey('demo-title'),
               style: const TextStyle(
                 fontSize: 28,
-                fontWeight: FontWeight.w900,
+                fontWeight: FontWeight.w700,
                 color: SessionColors.ink,
               ),
             ),
@@ -367,7 +369,7 @@ class _DemoPageState extends State<DemoPage> {
                     child: Text(
                       '${i + 1}',
                       style: const TextStyle(
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: SessionColors.forestSoft,
                       ),
                     ),
@@ -381,7 +383,7 @@ class _DemoPageState extends State<DemoPage> {
                           ex.keyPoints[i].title,
                           style: const TextStyle(
                             fontSize: 16,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w700,
                             color: SessionColors.ink,
                           ),
                         ),

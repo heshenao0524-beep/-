@@ -11,7 +11,7 @@ import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -447,7 +447,7 @@ void main() {
     await pumpAsync(t);
     call('end_session');
     await pumpAsync(t);
-    expect(find.text('今天的训练完成了'), findsOneWidget);
+    expect(find.text('本次训练已结束'), findsOneWidget);
     expect(farewells(), hasLength(1));
     expect(farewells().single.text, contains('提前结束'));
 

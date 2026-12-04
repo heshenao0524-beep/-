@@ -2,40 +2,35 @@ import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// 训练提示词逐字使用《Prompt 最终整合版》模板，变量由编排器填入。
-/// 这里保证：变量真的填进去了、缺省填“无”不编造、模板的关键约束还在。
+/// 训练提示词承载本场稳定的用户档案、今日通话临时状态与当前动作总组数；
+/// 逐次计数与瞬态状态统一走 Live 动态观察与静默背景，不在静态模板维护。
 void main() {
-  test('prompt carries the profile and live progress variables', () {
+  test('prompt carries stable profile, today call state, and action plan', () {
     final p = buildTrainingPrompt(
       const TrainingPromptInput(
         gender: '男',
         goal: '减脂',
+        coachingPreferences: '组中少报数',
         experienceLevel: '新手',
         injuryNotes: '左肩旧伤',
-        userReportedState: '最近膝盖不舒服',
+        userReportedState: '今天只睡了五小时有点累',
         currentAction: '蝴蝶机夹胸',
-        currentSet: '2',
         totalSets: '3',
-        currentRep: '7',
-        consecutiveCorrect: '3',
-        consecutiveErrors: '0',
-        stageHint: '正在做这一组，检测进行中',
-        latestEvent: '第7次出现塌腕（右手）',
-        recentDialogueSummary: '六，手腕立住',
       ),
     );
     expect(p, contains('性别：男'));
     expect(p, contains('训练目标：减脂'));
+    expect(p, contains('带教偏好：组中少报数'));
     expect(p, contains('经验等级：新手'));
     expect(p, contains('伤病注意：左肩旧伤'));
-    expect(p, contains('用户提到：最近膝盖不舒服'));
+    expect(p, contains('用户提到：今天只睡了五小时有点累'));
     expect(p, contains('动作：蝴蝶机夹胸'));
-    expect(p, contains('第 2/3 组，第 7 次'));
-    expect(p, contains('连续正确：3'));
-    expect(p, contains('连续错误：0'));
-    expect(p, contains('阶段倾向：正在做这一组，检测进行中'));
-    expect(p, contains('第7次出现塌腕（右手）'));
-    expect(p, contains('六，手腕立住'));
+    expect(p, contains('计划组数：3'));
+    // 瞬态计次和连续对错不在静态模板里维护。
+    expect(p, isNot(contains('连续正确：')));
+    expect(p, isNot(contains('连续错误：')));
+    expect(p, isNot(contains('【最新事件】')));
+    expect(p, isNot(contains('【最近对话摘要】')));
   });
 
   test('missing values are marked 无, not invented', () {
@@ -44,6 +39,7 @@ void main() {
     expect(p, contains('训练目标：无'));
     expect(p, contains('伤病注意：无'));
     expect(p, contains('动作：无'));
+    expect(p, contains('计划组数：无'));
     expect(p, contains('用户提到：无'));
     // 空白字符串也按“无”处理。
     final blank = buildTrainingPrompt(const TrainingPromptInput(goal: '  '));
@@ -58,11 +54,11 @@ void main() {
 
   test('copyWith overrides only the given fields', () {
     const base = TrainingPromptInput(goal: '减脂', currentAction: '夹胸');
-    final next = base.copyWith(currentRep: '5', latestEvent: '第5次完成');
+    final next = base.copyWith(totalSets: '5', userReportedState: '今天有点累');
     expect(next.goal, '减脂');
     expect(next.currentAction, '夹胸');
-    expect(next.currentRep, '5');
-    expect(next.latestEvent, '第5次完成');
+    expect(next.totalSets, '5');
+    expect(next.userReportedState, '今天有点累');
   });
 
   group('the template keeps its hard rules', () {
@@ -109,15 +105,11 @@ void main() {
     });
 
     test('observations inform coaching without forcing her to interrupt', () {
-      // 有错误：这是她该做的事，不是「说不说由你定」。
       expect(p, contains('最新观察要求你回应「动作纠错」'));
       expect(p, contains('他在提问就先接话'));
-      // 有带教提示：像私教那样带一句，夸要基于真实数据。
       expect(p, contains('带教提示'));
       expect(p, contains('基于提示里的真实数据'));
-      // 没有形态检测的动作不能说「标准」。
       expect(p, contains('没有形态检测'));
-      // 既没有错误也没有提示：才由她定，不说就不说。
       expect(p, contains('既没有错误、也没有带教提示'));
       expect(p, contains('不说就什么都不输出'));
       expect(p, contains('每组最多 1 次'));

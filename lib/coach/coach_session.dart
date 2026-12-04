@@ -1,7 +1,9 @@
 import 'dart:async';
 
+import 'user_data_tools.dart';
+
 import '../utils/lina_log.dart';
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/live_bridge.dart';
 import 'coach_config.dart';
 import 'orchestrator.dart';
 import 'perception_event.dart';
@@ -29,8 +31,36 @@ class CoachSession {
     this.onStateChanged,
     DecideReady? decideReady,
     this.readyVerifier,
-  }) : decideReady = decideReady ?? readyVerifier?.decide,
+    CoachDataTools? dataTools,
+  }) : _dataTools = dataTools ?? CoachDataTools(),
+       decideReady = decideReady ?? readyVerifier?.decide,
        _awake = screenAwake ?? ScreenAwake() {
+    _releaseData = SessionSync.observeCoach(
+      machine,
+      _dataTools.owner,
+      () => {
+        'stage': machine.state.name,
+        if (machine.state == TrainingState.guiding ||
+            machine.state == TrainingState.forcedPause) ...{
+          'set': orchestrator.setIndex,
+          'reps': orchestrator.repCount,
+          'exercise_weight_kg': ?orchestrator.weightKg,
+          'correction_paused':
+              _correctionSuspended ||
+              _safetyActive ||
+              !machine.state.detectionAllowed ||
+              (isRecognitionPaused?.call() ?? false),
+          'set_observations': [
+            for (final e in orchestrator.stats.errors.entries)
+              {
+                'label': e.key,
+                'count': e.value.count,
+                'disputed': e.value.disputed,
+              },
+          ],
+        },
+      },
+    );
     _events = bridge.events.listen(_onBridgeEvent);
     machine.addListener(_onTransition);
 
@@ -66,7 +96,10 @@ class CoachSession {
     onStateChanged?.call(to);
   }
 
-  final RealtimeBridge bridge;
+  final CoachDataTools _dataTools;
+  int _dataEpoch = 0;
+  late final void Function() _releaseData;
+  final LiveBridge bridge;
   final TrainingStateMachine machine;
   final Orchestrator orchestrator;
   final CoachConfig config;
@@ -103,23 +136,36 @@ class CoachSession {
     } catch (_) {
       decision = ReadyDecision.unclear;
     }
-    if (_readyTurn != turn || machine.state != TrainingState.prepareReadyCheck || _safetyActive) return;
+    if (_readyTurn != turn ||
+        machine.state != TrainingState.prepareReadyCheck ||
+        _safetyActive) {
+      return;
+    }
     onReadyChecking?.call(false);
-    linaLog('coach', '准备回合语义判定：${decision.name}，耗时${latency.elapsedMilliseconds}ms');
+    linaLog(
+      'coach',
+      '准备回合语义判定：${decision.name}，耗时${latency.elapsedMilliseconds}ms',
+    );
     switch (decision) {
       case ReadyDecision.confirm:
         onReadyConfirmed?.call(); // 页面仍复核收音、播放与阶段；由页面启动倒计时。
-        if (machine.state != TrainingState.prepareCountdown) onReadyUnclear?.call();
+        if (machine.state != TrainingState.prepareCountdown) {
+          onReadyUnclear?.call();
+        }
       case ReadyDecision.converse:
         bridge.sendObservation(
           '[观察] 仍在组前，尚未开始倒数。用户刚才说：“$text”。\n'
           '[需要回应] 接住他的问题或让他安心调整。不要声称已经开始或替他倒数。',
-          respond: true, priority: ObservationPriority.high,
+          respond: true,
+          priority: ObservationPriority.high,
         );
       case ReadyDecision.unclear:
         onReadyUnclear?.call();
-        bridge.sendObservation('[观察] 还没有确认开始。请自然地再问他这组准备好了吗；不倒数。',
-            respond: true, priority: ObservationPriority.high);
+        bridge.sendObservation(
+          '[观察] 还没有确认开始。请自然地再问他这组准备好了吗；不倒数。',
+          respond: true,
+          priority: ObservationPriority.high,
+        );
     }
   }
 
@@ -178,8 +224,16 @@ class CoachSession {
       return;
     }
     final before = orchestrator.droppedFormErrors;
+    final newlyEvaluated =
+        e is RulePassEvent &&
+        !orchestrator.stats.evaluatedReps.contains(e.repIndex);
     final repsBefore = orchestrator.repCount;
     orchestrator.onPerception(e);
+    if (e is RulePassEvent &&
+        newlyEvaluated &&
+        orchestrator.stats.evaluatedReps.contains(e.repIndex)) {
+      _sync?.reportEvent('rep_evaluated', {'rep': e.repIndex});
+    }
     if (e is FormErrorEvent && orchestrator.droppedFormErrors == before) {
       _errorReps.add(e.repIndex);
       onErrorRecorded?.call(e.errorType, e.repIndex);
@@ -264,10 +318,7 @@ class CoachSession {
       _forcePauseTriggered = true;
       _sync?.reportEvent('forced_pause', {'consecutive_errors': run});
       bridge.sendObservation(
-        orchestrator.builder.forcedPause(
-          consecutive: run,
-          main: _mainError(),
-        ),
+        orchestrator.builder.forcedPause(consecutive: run, main: _mainError()),
         respond: true,
         priority: ObservationPriority.high,
         maxOutputTokens: 60,
@@ -276,10 +327,7 @@ class CoachSession {
     } else if (run >= config.warningErrors && !_warnedThisRun) {
       _warnedThisRun = true;
       bridge.sendObservation(
-        orchestrator.builder.errorWarning(
-          consecutive: run,
-          main: _mainError(),
-        ),
+        orchestrator.builder.errorWarning(consecutive: run, main: _mainError()),
         respond: true,
         priority: ObservationPriority.high,
         maxOutputTokens: 60,
@@ -332,7 +380,10 @@ class CoachSession {
       priority: ObservationPriority.high,
       maxOutputTokens: 90,
       onPlaybackStart: (_) {
-        if (epoch != _readyEpoch || machine.state != TrainingState.prepareReadyCheck) return;
+        if (epoch != _readyEpoch ||
+            machine.state != TrainingState.prepareReadyCheck) {
+          return;
+        }
         _readyPromptPlayed = true;
         onPlaybackStart?.call();
       },
@@ -361,7 +412,9 @@ class CoachSession {
       respond: true,
       priority: ObservationPriority.high,
       // 不用小额输出 token 上限截断动作名；自然句长由演示阶段目标决定。
-      onPlaybackStart: onPlaybackStart == null ? null : (_) => onPlaybackStart(),
+      onPlaybackStart: onPlaybackStart == null
+          ? null
+          : (_) => onPlaybackStart(),
     );
   }
 
@@ -377,7 +430,9 @@ class CoachSession {
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 60,
-      onPlaybackStart: onPlaybackStart == null ? null : (_) => onPlaybackStart(),
+      onPlaybackStart: onPlaybackStart == null
+          ? null
+          : (_) => onPlaybackStart(),
     );
   }
 
@@ -471,7 +526,7 @@ class CoachSession {
   void endSet({bool clean = false, int? reps}) {
     orchestrator.endSet(clean: clean, reps: reps);
     if (machine.state == TrainingState.guiding) {
-      _sync?.reportEvent('set_end', {'reps': orchestrator.repCount});
+      // The flow, not the voice wrap-up, emits the single authoritative set_committed event.
       _pushProgress();
     }
   }
@@ -560,7 +615,10 @@ class CoachSession {
     final last = _lastAwaySpeechAt;
     final speak = last == null || now.difference(last) >= _awayCooldown;
     if (speak) _lastAwaySpeechAt = now;
-    linaLog('coach', '他离开画面（第${orchestrator.repCount}次之后），${speak ? '提醒他' : '冷却内只记事实'}');
+    linaLog(
+      'coach',
+      '他离开画面（第${orchestrator.repCount}次之后），${speak ? '提醒他' : '冷却内只记事实'}',
+    );
     bridge.sendObservation(
       '[观察] 镜头里看不到他了（第${orchestrator.repCount}次之后），这一组还没结束，计数停着\n'
       '[需要回应] 该你开口了',
@@ -650,12 +708,17 @@ class CoachSession {
   void _onBridgeEvent(BridgeEvent e) {
     switch (e) {
       case ReadyInputUnclear():
-        if (_acceptReadyTranscript && _readyPromptPlayed && !_safetyActive &&
+        if (_acceptReadyTranscript &&
+            _readyPromptPlayed &&
+            !_safetyActive &&
             machine.state == TrainingState.prepareReadyCheck) {
           _acceptReadyTranscript = false;
           onReadyUnclear?.call();
-          bridge.sendObservation('还没有听清他是否要开始。请自然地再问一次，不倒数。',
-              respond: true, priority: ObservationPriority.high);
+          bridge.sendObservation(
+            '还没有听清他是否要开始。请自然地再问一次，不倒数。',
+            respond: true,
+            priority: ObservationPriority.high,
+          );
         }
       case UserSpeechStart():
         _toolHandledThisTurn = false;
@@ -699,8 +762,10 @@ class CoachSession {
         if (_listenMode == ListenMode.readyTurn) _lastReadyCoach = e.text;
         orchestrator.noteCoachUtterance(e.text);
       case ReconnectStarted():
+        _dataEpoch++;
         invalidateReadyTurn();
       case Disconnected():
+        _dataEpoch++;
         invalidateReadyTurn();
         _finishFarewell(); // 断线了不会再有音频，不让页面干等
       case LeakDetected():
@@ -754,10 +819,29 @@ class CoachSession {
   void _onToolCall(ToolCall call) {
     if (_listenMode == ListenMode.readyTurn && call.name == 'confirm_ready') {
       // The model's spontaneous reply cannot bypass a pending/negative decision.
-      bridge.sendToolResult(call.callId, {'ok': false, 'reason': '尚未确认'}, respond: false);
+      bridge.sendToolResult(call.callId, {
+        'ok': false,
+        'reason': '尚未确认',
+      }, respond: false);
       return;
     }
     _toolHandledThisTurn = true;
+    if (CoachDataTools.handles(call.name)) {
+      final epoch = _dataEpoch;
+      unawaited(
+        _dataTools
+            .handle(
+              call.name,
+              call.arguments,
+              active: () => _dataEpoch == epoch,
+            )
+            .then((result) {
+              if (_dataEpoch != epoch || !_dataTools.sameOwner) return;
+              bridge.sendToolResult(call.callId, result, respond: true);
+            }),
+      );
+      return;
+    }
     final s = machine.state;
     Map<String, Object?> deny(String why) => {'ok': false, 'reason': why};
     Map<String, Object?> result;
@@ -841,7 +925,9 @@ class CoachSession {
         } else if (s == TrainingState.completed) {
           result = deny('训练已经结束了');
         } else {
-          result = {'ok': true, 'error': orchestrator.dispute(name)};
+          final label = orchestrator.dispute(name);
+          _sync?.reportEvent('error_disputed', {'error': label});
+          result = {'ok': true, 'error': label};
         }
       case 'extend_rest':
         final sec = call.arguments['seconds'];
@@ -966,7 +1052,8 @@ class CoachSession {
     final mode = switch (s) {
       _ when _farewellSent => ListenMode.muted,
       TrainingState.completed => ListenMode.muted,
-      TrainingState.prepareReadyCheck when decideReady != null => ListenMode.readyTurn,
+      TrainingState.prepareReadyCheck when decideReady != null =>
+        ListenMode.readyTurn,
       // 示范页教练要开场介绍动作：只听意图，她自己要说的话照常出声。
       TrainingState.prepareDemo => ListenMode.intentOnly,
       TrainingState.prepareCountdown => ListenMode.countdown,
@@ -980,6 +1067,8 @@ class CoachSession {
   }
 
   Future<void> dispose() async {
+    _releaseData();
+    _dataEpoch++;
     orchestrator.discardPendingCues();
     invalidateReadyTurn();
     machine.removeListener(_onTransition);

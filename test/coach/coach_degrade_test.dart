@@ -7,11 +7,11 @@ import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast();
   int rollovers = 0;
   bool failConnect = false;

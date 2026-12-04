@@ -1,5 +1,6 @@
 import '../coach/persona_prompts.dart';
-import '../voice/realtime/realtime_bridge.dart';
+import '../coach/user_data_tools.dart';
+import '../voice/live/live_bridge.dart';
 
 /// 通话里教练能用的工具。
 ///
@@ -7,6 +8,7 @@ import '../voice/realtime/realtime_bridge.dart';
 /// 换动作、改组数、设休息日这些后端没有接口，不放进来；用户提到时教练应当
 /// 如实说“这个我现在改不了，你可以在计划页改”（提示词里写了）。
 const callTools = <ToolDef>[
+  ...coachDataTools,
   ToolDef(
     name: 'get_plan',
     description: '查看他今天起一周内的训练安排（日期、时间、是否已完成）。他问计划或要改时间前先看。',
@@ -79,6 +81,11 @@ const callTools = <ToolDef>[
       },
       'required': ['text'],
     },
+  ),
+  ToolDef(
+    name: 'note_today_state',
+    description: noteTodayStateDescription,
+    parameters: noteTodayStateParameters,
   ),
   ToolDef(
     name: 'end_call',

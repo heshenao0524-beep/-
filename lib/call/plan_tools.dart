@@ -20,10 +20,32 @@ class ScheduleChanges {
 /// 只做后端真的支持的事（改排期时间）。校验都在 [PlanEditor] 里。
 class PlanTools {
   PlanTools(this.editor, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+    : _now = now ?? editor.now;
 
   final PlanEditor editor;
   final DateTime Function() _now;
+
+  /// 今天排期的简短描述，给对话页和主动电话放进系统提示词。读取失败返回 `'未知'`。
+  Future<String> describeToday() async {
+    try {
+      final list = await editor.upcoming(days: 1);
+      final now = _now();
+      final todayItems = [
+        for (final s in list)
+          if (_sameDay(s.scheduledDate, now) && s.status != 'skipped') s,
+      ];
+      if (todayItems.isEmpty) return '今天暂无训练排期';
+      return [
+        for (final s in todayItems)
+          '${s.hasScheduledTime ? '${s.scheduledTimeLabel} ' : ''}'
+              '${(s.planName ?? '').trim().isEmpty ? '训练安排' : s.planName!.trim()}'
+              '${s.estMinutes != null && s.estMinutes! > 0 ? '（约${s.estMinutes}分钟）' : ''}'
+              '${s.status == 'done' ? '（已完成）' : ''}',
+      ].join('；');
+    } catch (_) {
+      return '未知';
+    }
+  }
 
   /// 一周内的安排，给模型看。
   Future<Map<String, Object?>> getPlan() async {

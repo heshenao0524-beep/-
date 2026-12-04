@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart' show ValueNotifier;
@@ -9,9 +8,9 @@ import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/rep_counter_offset.dart';
 import 'package:flutter_lina/coach/training_state.dart';
-import 'package:flutter_lina/voice/realtime/audio_sink.dart';
-import 'package:flutter_lina/voice/realtime/qwen_realtime_bridge.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -24,7 +23,7 @@ class Obs {
   final ObservationPriority priority;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   String? prompt;
@@ -547,7 +546,7 @@ void main() {
         prompt: const TrainingPromptInput(),
         facts: _facts,
         link: ValueNotifier(CoachLink.idle),
-        bridgeOverride: QwenRealtimeBridge(
+        bridgeOverride: QwenLiveBridge(
           transportFactory: transportFor(transport),
           audioSink: sink,
           credentialFetch: stubCredential,
@@ -574,18 +573,13 @@ void main() {
       await pump();
 
       expect(rt.session.orchestrator.repCount, 0);
-      final item =
-          transport.sentOf('conversation.item.create').single['item'] as Map;
-      final content = (item['content'] as List).single as Map;
-      expect(content['type'], 'input_text');
-      final text = content['text'] as String;
+      final text = transport.prompts.single;
       expect(text, contains('耸肩'));
       expect(text, contains('右侧'));
       expect(text, contains('放松右肩'));
       expect(text, contains('用自己的话'));
-      expect(transport.sentOf('response.create'), hasLength(1));
 
-      transport.replyAudio('右肩放松一点，再来。', [1, 2, 3, 4]);
+      transport.voice('右肩放松一点，再来。');
       await pump();
       expect(sink.written, 1);
     });
@@ -647,14 +641,13 @@ void main() {
           prompt: const TrainingPromptInput(),
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
-          bridgeOverride: QwenRealtimeBridge(
+          bridgeOverride: QwenLiveBridge(
             transportFactory: transportFor(transport),
             audioSink: sink,
             credentialFetch: stubCredential,
           ),
           mic: FakeMic(),
         ))!;
-        Uint8List frame() => Uint8List.fromList([1, 2, 3, 4]);
 
         // 测外放静音，而不是准备确认。只有进入正式带练才放行自由的双工回复。
         rt.session.machine
@@ -663,23 +656,12 @@ void main() {
           ..go(TrainingState.prepareCountdown)
           ..go(TrainingState.guiding);
         rt.setCoachMuted(true);
-        transport.emit('response.created', {'response': {'id': 'r1'}});
-        transport.emit('response.audio.delta', {
-          'response_id': 'r1',
-          'delta': base64Encode(frame()),
-        });
+        transport.voice('静音时不播放');
         await pump();
         expect(sink.written, 0);
 
         rt.setCoachMuted(false);
-        transport.emit('response.audio.delta', {
-          'response_id': 'r1',
-          'delta': base64Encode(frame()),
-        });
-        transport.emit('response.audio_transcript.done', {
-          'response_id': 'r1',
-          'transcript': '你好',
-        });
+        transport.voice('恢复外放声音');
         await pump();
         expect(sink.written, 1);
         await rt.dispose();

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/lumi_design.dart';
+
 import 'session_theme.dart';
 
 /// 机位引导页（prepareCameraGuide）。柔和渐变（浅粉/米白 → 白）、大圆角卡片，
@@ -50,7 +52,7 @@ class CameraGuidePage extends StatelessWidget {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [Color(0xFFFBEDEF), Color(0xFFFBF7F1), Colors.white],
+            colors: [Lumi.skyTint, Lumi.canvas, Lumi.canvas],
             stops: [0, 0.45, 1],
           ),
         ),
@@ -72,7 +74,7 @@ class CameraGuidePage extends StatelessWidget {
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 18,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w700,
                           color: SessionColors.ink,
                         ),
                       ),
@@ -90,7 +92,7 @@ class CameraGuidePage extends StatelessWidget {
                       key: const ValueKey('camera-title'),
                       style: const TextStyle(
                         fontSize: 24,
-                        fontWeight: FontWeight.w900,
+                        fontWeight: FontWeight.w700,
                         color: SessionColors.ink,
                         height: 1.25,
                       ),
@@ -195,7 +197,7 @@ class CameraGuidePage extends StatelessWidget {
                   '2–3 米',
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w700,
                     color: SessionColors.forestSoft,
                   ),
                 ),
@@ -249,7 +251,7 @@ class CameraGuidePage extends StatelessWidget {
                     p.title,
                     style: const TextStyle(
                       fontSize: 16,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       color: SessionColors.ink,
                     ),
                   ),

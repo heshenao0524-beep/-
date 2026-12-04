@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../../coach/coach_identity.dart';
+import '../../app/lumi_design.dart';
 
 /// 来电界面：全屏，像手机来电一样。接听和挂断都回调，调用方据此进入通话页或记未接。
 ///
@@ -53,13 +54,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       child: FadeTransition(
         opacity: rise,
         child: Container(
-          decoration: const BoxDecoration(
-            gradient: LinearGradient(
-              colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-            ),
-          ),
+          decoration: const BoxDecoration(color: Lumi.darkCanvas),
           child: SafeArea(
             child: AnimatedBuilder(
               animation: rise,
@@ -83,16 +78,20 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       const Text(
         coachDisplayName,
         style: TextStyle(
-          color: Colors.white,
-          fontSize: 32,
-          fontWeight: FontWeight.w800,
+          color: Lumi.darkInk,
+          fontSize: 26,
+          fontWeight: FontWeight.w600,
+          letterSpacing: -0.3,
         ),
       ),
       const SizedBox(height: 8),
       Text(
         '训练提醒来电 · ${widget.trainingTime} 的训练',
         key: const ValueKey('incoming-text'),
-        style: const TextStyle(color: Colors.white70, fontSize: 15),
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: Lumi.darkInkSoft, fontSize: 15),
       ),
       const Spacer(),
       Padding(
@@ -102,14 +101,14 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
           children: [
             _button(
               key: const ValueKey('incoming-decline'),
-              color: const Color(0xFFE53935),
+              color: Lumi.danger,
               icon: Icons.call_end,
               label: '挂断',
               onTap: widget.onDecline,
             ),
             _button(
               key: const ValueKey('incoming-answer'),
-              color: const Color(0xFF34C759),
+              color: Lumi.accent,
               icon: Icons.call,
               label: '接听',
               onTap: widget.onAnswer,
@@ -134,25 +133,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
           avatar!,
         ],
       ),
-      child: Container(
-        width: 132,
-        height: 132,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          gradient: const RadialGradient(
-            center: Alignment(-0.3, -0.4),
-            colors: [Color(0xFFE3F59A), Color(0xFF9BCB3C), Color(0xFF5E9B2A)],
-            stops: [0, 0.6, 1],
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: const Color(0xFF9BCB3C).withValues(alpha: 0.35),
-              blurRadius: 40,
-              spreadRadius: 4,
-            ),
-          ],
-        ),
-      ),
+      child: const LumiMedallion(pose: 'press', size: 132, dark: true),
     ),
   );
 
@@ -164,7 +145,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         border: Border.all(
-          color: const Color(0xFF9BCB3C).withValues(alpha: 0.5 * (1 - t)),
+          color: Lumi.darkAccent.withValues(alpha: 0.5 * (1 - t)),
           width: 2,
         ),
       ),
@@ -223,7 +204,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
         const SizedBox(height: 10),
         Text(
           label,
-          style: const TextStyle(color: Colors.white70, fontSize: 14),
+          style: const TextStyle(color: Lumi.darkInkSoft, fontSize: 13),
         ),
       ],
     );

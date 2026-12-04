@@ -40,7 +40,7 @@ void main() {
     expect(text, contains('经验等级：新手'));
     expect(text, contains('伤病注意：膝盖、左肩'));
     expect(text, contains('动作：蝴蝶机夹胸'));
-    expect(text, contains('第 1/3 组，第 0 次'));
+    expect(text, contains('计划组数：3'));
     // 名字、身体近况走开场事实（askReady 观察），不在提示词里编。
     expect(c.facts.nickname, '小雨');
     expect(c.facts.bodyStatusNote, '最近膝盖不舒服（3 天前）');

@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kDebugMode;
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
@@ -1236,11 +1238,11 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF111827),
+        backgroundColor: Lumi.darkCanvas,
         appBar: widget.embedded != null
             ? null
             : AppBar(
-                backgroundColor: const Color(0xFF111827),
+                backgroundColor: Lumi.darkCanvas,
                 foregroundColor: Colors.white,
                 leading: ModalRoute.of(context)?.impliesAppBarDismissal == true
                     ? BackButton(onPressed: _requestExit)
@@ -1373,10 +1375,10 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
                           style: FilledButton.styleFrom(
                             foregroundColor: Colors.white,
                             disabledForegroundColor: Colors.white70,
-                            disabledBackgroundColor: const Color(0xFF374151),
+                            disabledBackgroundColor: Lumi.darkSurface,
                             backgroundColor: _starting || _running
-                                ? Colors.red.shade700
-                                : const Color(0xFF246BFE),
+                                ? Lumi.danger
+                                : Lumi.accent,
                             minimumSize: const Size.fromHeight(50),
                           ),
                           icon: Icon(
@@ -1434,7 +1436,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             Text(
               correction.summary,
               style: const TextStyle(
-                color: Colors.orangeAccent,
+                color: Lumi.warm,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1500,7 +1502,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
                       link.isWarning ? Icons.warning_amber_rounded : Icons.mic,
                       size: 14,
                       color: link.isWarning
-                          ? Colors.orangeAccent
+                          ? Lumi.warm
                           : Colors.lightGreenAccent,
                     ),
                     const SizedBox(width: 4),
@@ -1510,9 +1512,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
                         key: const ValueKey('coach-link'),
                         style: TextStyle(
                           fontSize: 12,
-                          color: link.isWarning
-                              ? Colors.orangeAccent
-                              : Colors.white70,
+                          color: link.isWarning ? Lumi.warm : Colors.white70,
                         ),
                       ),
                     ),
@@ -1525,7 +1525,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             const SizedBox(height: 4),
             const Text(
               '当前使用内存试验参数',
-              style: TextStyle(color: Colors.amberAccent, fontSize: 12),
+              style: TextStyle(color: Lumi.warm, fontSize: 12),
             ),
           ],
           if (reference != null) ...[

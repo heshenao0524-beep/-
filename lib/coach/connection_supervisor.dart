@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/live_bridge.dart';
 import 'coach_link.dart';
 
 /// 盯住桥接层的连接事件：断线时提示、自动重连、恢复后通知上层。

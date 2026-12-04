@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../utils/media_url.dart';
@@ -113,7 +115,7 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: [SessionColors.mint, SessionColors.page, Color(0xFFFDFEF9)],
+            colors: [Lumi.skyTint, Lumi.canvas, Lumi.canvas],
             stops: [0, 0.4, 1],
           ),
         ),
@@ -141,7 +143,7 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
                               fontSize: 18,
-                              fontWeight: FontWeight.w900,
+                              fontWeight: FontWeight.w700,
                               color: SessionColors.ink,
                             ),
                           ),
@@ -341,7 +343,7 @@ class _VideoReviewPageState extends State<VideoReviewPage> {
             '本组错误对照',
             style: TextStyle(
               fontSize: 15,
-              fontWeight: FontWeight.w800,
+              fontWeight: FontWeight.w700,
               color: SessionColors.ink,
             ),
           ),
@@ -453,7 +455,7 @@ class SkeletonPainter extends CustomPainter {
   final Set<String> highlight;
   final Size videoSize;
 
-  static const _accent = Color(0xFFFF7A45);
+  static const _accent = Lumi.warm;
   static const _minConfidence = 0.3;
 
   @override

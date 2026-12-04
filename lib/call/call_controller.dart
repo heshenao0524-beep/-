@@ -1,10 +1,12 @@
 import 'dart:async';
 
 import '../coach/persona_prompts.dart';
+import '../coach/today_call_state_store.dart';
+import '../coach/user_data_tools.dart';
 import '../coach/safety_keywords.dart';
 import '../memory/memory_models.dart';
 import '../memory/memory_service.dart';
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/live_bridge.dart';
 import 'call_models.dart';
 import 'chat_inbox.dart';
 import 'plan_editor.dart';
@@ -12,7 +14,7 @@ import 'plan_tools.dart';
 
 /// 一次通话的全部逻辑：什么时候算结束、教练能做什么、挂断后写什么。
 ///
-/// 只依赖 [RealtimeBridge]，不碰界面和音频，所以能完整测试。页面只负责显示
+/// 只依赖 [LiveBridge]，不碰界面和音频，所以能完整测试。页面只负责显示
 /// 和把麦克风、播放接到桥接层上。
 class CallController {
   CallController({
@@ -27,9 +29,25 @@ class CallController {
     this.onPhase,
     this.onSafety,
     this.onMissed,
-  });
+    this.reconnect,
+    this.reconnectBackoff = const [
+      Duration(milliseconds: 800),
+      Duration(seconds: 2),
+    ],
+    Future<void> Function(Duration)? delay,
+    CoachDataTools? dataTools,
+    TodayCallStateStore? todayState,
+  }) : _dataTools = dataTools ?? CoachDataTools(),
+       _todayState = todayState ?? TodayCallStateStore(),
+       _delay = delay ?? Future<void>.delayed;
 
-  final RealtimeBridge bridge;
+  final CoachDataTools _dataTools;
+  final TodayCallStateStore _todayState;
+  final Future<void> Function()? reconnect;
+  final List<Duration> reconnectBackoff;
+  final Future<void> Function(Duration) _delay;
+
+  final LiveBridge bridge;
   final CallMode mode;
   final PlanEditor editor;
   final ChatInbox inbox;
@@ -49,6 +67,7 @@ class CallController {
   CallPhase _phase = CallPhase.connecting;
   CallEndReason? _endReason;
   final List<PendingChange> _pending = [];
+  final List<String> _memos = [];
   List<AppliedChange> _applied = const [];
 
   Timer? _silence;
@@ -57,6 +76,7 @@ class CallController {
   bool _userSpoke = false;
   bool _coachSpeaking = false;
   bool _endAfterSpeech = false;
+  bool _reconnecting = false;
 
   /// 正在挂断收尾（写计划、落通知）：此时 phase 还没到 ended，防重入用。
   bool _finishing = false;
@@ -141,11 +161,41 @@ class CallController {
       case ToolCallEvent():
         unawaited(_onTool(e.call));
       case Disconnected():
-        if (_phase == CallPhase.active || _phase == CallPhase.ending) {
+        if (_phase == CallPhase.active && reconnect != null) {
+          unawaited(_recoverConnection());
+        } else if (_phase == CallPhase.active || _phase == CallPhase.ending) {
           unawaited(_end(CallEndReason.disconnected, wrapUp: false));
         }
       default:
         break;
+    }
+  }
+
+  Future<void> _recoverConnection() async {
+    if (_reconnecting || _finishing || _phase != CallPhase.active) return;
+    _reconnecting = true;
+    _coachSpeaking = false;
+    _silence?.cancel();
+    try {
+      for (final wait in reconnectBackoff) {
+        await _delay(wait);
+        if (_finishing || _phase != CallPhase.active) return;
+        try {
+          await reconnect!();
+          if (_finishing || _phase != CallPhase.active) return;
+          _armSilence();
+          bridge.sendObservation(
+            '[观察] 通话连接刚闪断恢复，继续刚才的话题，不要重新打招呼',
+            respond: false,
+          );
+          return;
+        } catch (_) {}
+      }
+      if (!_finishing && _phase == CallPhase.active) {
+        await _end(CallEndReason.disconnected, wrapUp: false);
+      }
+    } finally {
+      _reconnecting = false;
     }
   }
 
@@ -156,6 +206,9 @@ class CallController {
     var respond = true;
     try {
       switch (call.name) {
+        case final name when CoachDataTools.handles(name):
+          result = await _dataTools.handle(name, call.arguments, active: () => !_finishing && _phase == CallPhase.active);
+          if (!_dataTools.sameOwner || _phase == CallPhase.ending) return;
         case 'get_plan':
           result = await _getPlan();
         case 'postpone_training':
@@ -180,7 +233,24 @@ class CallController {
               await memory.addPreference(text, source: MemorySource.call);
             } else {
               await memory.addBodyStatus(text, source: MemorySource.call);
+              final line = '身体情况：$text';
+              if (!_memos.contains(line)) _memos.add(line);
             }
+            result = {'ok': true};
+            respond = false; // 记账成功不打断对话
+          }
+        case 'note_today_state':
+          final text = '${call.arguments['text'] ?? ''}'.trim();
+          if (text.isEmpty) {
+            result = {'ok': false, 'reason': '没有要记的内容'};
+          } else if (!await _todayState.save(
+            userId: memory.userId,
+            text: text,
+          )) {
+            result = {'ok': false, 'reason': '当前无法记录临时状态'};
+          } else {
+            final line = '今日状态：$text';
+            if (!_memos.contains(line)) _memos.add(line);
             result = {'ok': true};
             respond = false; // 记账成功不打断对话
           }
@@ -314,6 +384,9 @@ class CallController {
     if (results.any((r) => r.ok)) ScheduleChanges.notify();
     try {
       await inbox.recordCallChanges(results, callId: callId);
+    } catch (_) {}
+    try {
+      await inbox.recordCallMemos(_memos, callId: callId);
     } catch (_) {}
     // 数据都落完再置 ended：页面看到 ended 时 applied 和通知已经就绪。
     _setPhase(CallPhase.ended);

@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import '../utils/lina_log.dart';
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/live_bridge.dart';
 import 'action_coverage.dart';
 import 'coach_config.dart';
 import 'cue_scheduler.dart';
@@ -24,7 +24,7 @@ class Orchestrator {
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
-  final RealtimeBridge bridge;
+  final LiveBridge bridge;
   final TrainingStateMachine machine;
   final CoachConfig config;
   final ObservationBuilder builder;
@@ -102,11 +102,7 @@ class Orchestrator {
 
   int get consecutiveCorrect => _consecutiveCorrect;
 
-  /// 最近几句教练说过的话的摘要，给 {recent_dialogue_summary} 用。
-  String? get recentDialogueSummary =>
-      _recent.isEmpty ? null : _recent.join('；');
-
-  /// 当前状态的一句话说明，给 {stage_hint} 用。只陈述事实。
+  /// 当前状态的一句话说明，给观察与重连快照用。只陈述事实。
   String get stageHint => switch (machine.state) {
     TrainingState.prepareDemo => '正在看动作演示，未开始检测',
     TrainingState.prepareCameraGuide => '正在摆放手机机位，未开始检测',

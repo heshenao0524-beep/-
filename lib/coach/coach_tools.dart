@@ -1,10 +1,12 @@
-import '../voice/realtime/realtime_bridge.dart';
+import '../voice/live/live_bridge.dart';
 import 'persona_prompts.dart';
+import 'user_data_tools.dart';
 
 /// 训练页教练可调用的工具（工程文档 §2/§3 的工具集）。
 /// 名字是给模型看的，不会出现在语音里。使用约束写在工具定义本身，
 /// 不在系统提示词正文里重复。
 const trainingTools = <ToolDef>[
+  ...coachDataTools,
   ToolDef(
     name: 'adjust_weight',
     description: '用户说出或要调整本组使用的重量（公斤）时调用。只记公斤，他说几档、几磅就听着，不要换算。',

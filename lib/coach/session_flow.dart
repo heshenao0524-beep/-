@@ -2,10 +2,9 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../models/v1/training_report.dart';
-import 'local_report_store.dart';
 import 'session_plan.dart';
 import 'session_sync.dart';
+import 'training_journal.dart';
 import 'training_state.dart';
 import 'training_state_machine.dart';
 
@@ -20,13 +19,30 @@ class SessionFlow extends ChangeNotifier {
     Duration Function()? clock,
     this.restExtension = const Duration(seconds: 30),
     SessionSync? sync,
-    LocalReportStore? reports,
   }) : assert(exercises.isNotEmpty, '至少要有一个动作'),
        sync = sync ?? SessionSync(),
-       reports = reports ?? LocalReportStore.instance,
        _clock = clock ?? _monotonic() {
+    final old = this.sync.restored;
+    if (old != null) {
+      final s = journalSnapshot(old);
+      _exerciseIndex = s.currentActionIndex;
+      _setIndex = s.currentSet;
+      _resumeFromRep = machine.state == TrainingState.forcedPause
+          ? s.currentRep
+          : 0;
+      _hadSkip = journalEvents(old).any((e) => e['type'] == 'action_skipped');
+      for (final e in committedSets(old)) {
+        final i = e['action_index'] as int;
+        _log.add((
+          index: i,
+          code: exercises[i].code,
+          name: exercises[i].name,
+          result: SetResult.fromRecord(e),
+        ));
+      }
+    }
     machine.addListener(_onTransition);
-    // 会话开始：向后端要 session_id（失败本地兜底），并落第一份快照。
+    // 先登记本场稳定身份；语音与识别不等待磁盘或网络。
     unawaited(this.sync.begin(machine: machine, exercises: exercises));
   }
 
@@ -35,9 +51,6 @@ class SessionFlow extends ChangeNotifier {
 
   /// 快照持久化与上报（§4.3）。教练侧经 SessionSync.forMachine 找到同一实例。
   final SessionSync sync;
-
-  /// 训练结束时在本机留一份训练记录（报告接口拿不到时训练档案页用它）。
-  final LocalReportStore reports;
 
   final List<PlannedExercise> exercises;
 
@@ -53,8 +66,24 @@ class SessionFlow extends ChangeNotifier {
 
   int _exerciseIndex = 0;
   int _setIndex = 1;
-  final List<({String code, String name, SetResult result})> _log = [];
+  final List<({int index, String code, String name, SetResult result})> _log =
+      [];
 
+  List<({int exerciseIndex, SetResult result})> get committed => [
+    for (final e in _log) (exerciseIndex: e.index, result: e.result),
+  ];
+  bool _hadSkip = false;
+  String? _endReason;
+  String get endReason =>
+      _endReason ??
+      (_hadSkip
+          ? 'skipped'
+          : _log.isEmpty
+          ? 'no_sets'
+          : _log.length != exercises.fold<int>(0, (n, e) => n + e.sets) ||
+                _log.any((s) => !s.result.completed)
+          ? 'partial'
+          : 'completed');
   Duration _restTotal = Duration.zero;
   Duration _restStartedAt = Duration.zero;
 
@@ -80,59 +109,25 @@ class SessionFlow extends ChangeNotifier {
   SetResult? get lastResult => _log.isEmpty ? null : _log.last.result;
 
   void _onTransition(TrainingState from, TrainingState to) {
-    // 状态 / 动作 / 组变化都进快照；completed 时上报 end 并清本地。
+    // 状态 / 动作 / 组变化都进本场快照；结束只封存，不删除待传事实。
     // 进倒计时 / 换动作演示：次数和连续错误归零，等新的一组开始再累计。
     final reset =
         to == TrainingState.prepareCountdown || to == TrainingState.prepareDemo;
+    final changed =
+        sync.snapshot.currentActionIndex != _exerciseIndex ||
+        sync.snapshot.currentSet != _setIndex;
+    if (changed) sync.attempt = 1;
     sync.updateProgress(
       state: to,
       actionIndex: _exerciseIndex,
       setIndex: _setIndex,
-      rep: reset ? 0 : null,
+      rep: reset || changed ? 0 : null,
       consecutiveErrors: reset ? 0 : null,
     );
     if (to == TrainingState.completed) {
-      unawaited(reports.add(_report()));
-      unawaited(sync.complete());
+      unawaited(sync.complete(reason: endReason));
     }
     notifyListeners();
-  }
-
-  /// 这次训练的本机记录：按动作汇总组数、次数和出错的次数。
-  TrainingReport _report() {
-    final order = <String>[];
-    final sets = <String, int>{};
-    final reps = <String, int>{};
-    final errors = <String, int>{};
-    final names = <String, String>{};
-    for (final entry in _log) {
-      final code = entry.code;
-      if (!sets.containsKey(code)) order.add(code);
-      names[code] = entry.name;
-      sets[code] = (sets[code] ?? 0) + 1;
-      reps[code] = (reps[code] ?? 0) + entry.result.reps;
-      errors[code] = (errors[code] ?? 0) + entry.result.repsWithErrors;
-    }
-    return TrainingReport(
-      id: sync.snapshot.sessionId,
-      localVideoArchiveId: sync.videoArchiveId,
-      date: DateTime.now().toIso8601String(),
-      actions: [
-        for (final code in order)
-          ReportActionSummary(
-            code: code,
-            name: names[code] ?? '',
-            sets: sets[code] ?? 0,
-            reps: reps[code] ?? 0,
-            errors: errors[code] ?? 0,
-          ),
-      ],
-      totalSets: _log.length,
-      totalReps: [for (final e in _log) e.result.reps].fold(0, (a, b) => a + b),
-      errorCount: [
-        for (final e in _log) e.result.repsWithErrors,
-      ].fold(0, (a, b) => a + b),
-    );
   }
 
   // ── 准备阶段（prepareDemo → prepareCameraGuide → prepareReadyCheck
@@ -156,8 +151,24 @@ class SessionFlow extends ChangeNotifier {
   ///
   /// [restInPlace]：这一组做得很好，不进休息复盘页，留在训练画面休息。
   void finishSet(SetResult result, {bool restInPlace = false}) {
-    if (state != TrainingState.guiding) return;
-    _log.add((code: exercise.code, name: exercise.name, result: result));
+    if (state != TrainingState.guiding && state != TrainingState.forcedPause) {
+      return;
+    }
+    if (_log.any(
+      (e) => e.index == _exerciseIndex && e.result.setIndex == _setIndex,
+    )) {
+      return;
+    }
+    if (result.reps > 0) {
+      sync.reportEvent('set_committed', result.toRecord());
+      _log.add((
+        index: _exerciseIndex,
+        code: exercise.code,
+        name: exercise.name,
+        result: result,
+      ));
+    }
+    if (state == TrainingState.forcedPause) return;
     _resumeFromRep = 0;
     // 休息时长取计划值和教练在做组时建议的加量之和，不超过上限。
     var total = Duration(seconds: exercise.restSeconds) + _coachRestExtra;
@@ -171,6 +182,7 @@ class SessionFlow extends ChangeNotifier {
   /// 进入强制暂停：连续错误达阈值，或用户主动暂停（同一状态，见状态机注释）。
   void forcePause({required int atRep}) {
     if (state != TrainingState.guiding) return;
+    sync.updateProgress(rep: atRep);
     _resumeFromRep = atRep;
     machine.tryGo(TrainingState.forcedPause);
   }
@@ -184,6 +196,8 @@ class SessionFlow extends ChangeNotifier {
   /// 本组重来：从第 1 次重新走倒计时，不记入结果。
   void restartSet() {
     if (state != TrainingState.forcedPause) return;
+    sync.reportEvent('attempt_restarted', {'reps': _resumeFromRep});
+    sync.updateProgress(rep: 0);
     _resumeFromRep = 0;
     machine.tryGo(TrainingState.prepareReadyCheck);
   }
@@ -216,6 +230,8 @@ class SessionFlow extends ChangeNotifier {
         state != TrainingState.prepareReadyCheck) {
       return;
     }
+    _hadSkip = true;
+    sync.reportEvent('action_skipped', {'reps': sync.snapshot.currentRep});
     if (isLastExercise) {
       machine.tryGo(TrainingState.completed);
     } else {
@@ -228,6 +244,7 @@ class SessionFlow extends ChangeNotifier {
   /// 提前结束训练。
   void finishEarly() {
     if (state == TrainingState.completed) return;
+    _endReason = _log.isEmpty ? 'no_sets' : 'ended_early';
     machine.tryGo(TrainingState.completed);
   }
 

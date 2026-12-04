@@ -1,13 +1,9 @@
-import 'persona_prompts.dart';
 import 'coach_identity.dart';
+import 'persona_prompts.dart';
 
-/// 训练页系统提示词：以《Lina 实时指导 Prompt 最终整合版》为底，事件响应等
-/// 规则逐字保留；开头的身份、性格、口吻和声音规则接三个入口共用的那一段
-/// （persona_prompts.dart），保证训练、对话、电话里是同一个人在说话。
-/// 变量由编排器组装填入；缺省填“无”，不得编造。
-///
-/// 工具的使用说明以工具定义（coach_tools.dart）本身传给模型，
-/// 不在 Prompt 正文里加额外约束段落。
+/// 训练页系统提示词：静态指令只承载本场/当前动作稳定的用户档案、今日通话临时状态
+/// 与事件响应规则；逐次计数、组内进度、连续对错、最新检测事件和近期对话全部通过
+/// Live 的动态观察与静默背景同步，避免静态槽位与实时流状态错位。
 class TrainingPromptInput {
   const TrainingPromptInput({
     this.gender = '无',
@@ -18,15 +14,7 @@ class TrainingPromptInput {
     this.periodStatus = '无',
     this.userReportedState = '无',
     this.currentAction = '无',
-    this.currentSet = '无',
     this.totalSets = '无',
-    this.currentRep = '无',
-    this.consecutiveCorrect = '无',
-    this.consecutiveErrors = '无',
-    this.currentEmotion = '无',
-    this.stageHint = '无',
-    this.latestEvent = '无',
-    this.recentDialogueSummary = '无',
   });
 
   /// 用户档案。
@@ -37,57 +25,34 @@ class TrainingPromptInput {
   final String injuryNotes;
   final String periodStatus;
 
-  /// 电话中提到的状态（主动电话结束时写入）。
+  /// 今天在电话里提到的临时状态（仅当天有效，跨天自动失效）。
   final String userReportedState;
 
-  /// 实时训练进度，由编排器在每次构建提示词时填入。
+  /// 当前动作与计划组数（换动作 rollover 时更新）。
   final String currentAction;
-  final String currentSet;
   final String totalSets;
-  final String currentRep;
-  final String consecutiveCorrect;
-  final String consecutiveErrors;
-  final String currentEmotion;
-  final String stageHint;
-  final String latestEvent;
-  final String recentDialogueSummary;
 
-  /// 换动作、重连时用最新事实覆盖部分变量，其余保持不变。
+  /// 换动作、重连时用最新背景覆盖部分变量，其余保持不变。
   TrainingPromptInput copyWith({
     String? gender,
     String? goal,
+    String? coachingPreferences,
     String? experienceLevel,
     String? injuryNotes,
     String? periodStatus,
     String? userReportedState,
     String? currentAction,
-    String? currentSet,
     String? totalSets,
-    String? currentRep,
-    String? consecutiveCorrect,
-    String? consecutiveErrors,
-    String? currentEmotion,
-    String? stageHint,
-    String? latestEvent,
-    String? recentDialogueSummary,
   }) => TrainingPromptInput(
     gender: gender ?? this.gender,
     goal: goal ?? this.goal,
-    coachingPreferences: coachingPreferences,
+    coachingPreferences: coachingPreferences ?? this.coachingPreferences,
     experienceLevel: experienceLevel ?? this.experienceLevel,
     injuryNotes: injuryNotes ?? this.injuryNotes,
     periodStatus: periodStatus ?? this.periodStatus,
     userReportedState: userReportedState ?? this.userReportedState,
     currentAction: currentAction ?? this.currentAction,
-    currentSet: currentSet ?? this.currentSet,
     totalSets: totalSets ?? this.totalSets,
-    currentRep: currentRep ?? this.currentRep,
-    consecutiveCorrect: consecutiveCorrect ?? this.consecutiveCorrect,
-    consecutiveErrors: consecutiveErrors ?? this.consecutiveErrors,
-    currentEmotion: currentEmotion ?? this.currentEmotion,
-    stageHint: stageHint ?? this.stageHint,
-    latestEvent: latestEvent ?? this.latestEvent,
-    recentDialogueSummary: recentDialogueSummary ?? this.recentDialogueSummary,
   );
 }
 
@@ -129,23 +94,14 @@ $linaVoiceBase
 - 伤病注意：{injury_notes}
 - 生理期状态：{period_status}
 
-【来自刚才电话的状态】（如有）
+【来自今天电话的状态】（如有）
 用户提到：{user_reported_state}
-请在相关动作上予以注意。
+请在相关动作和强度节奏上予以注意，仅限今天，不当作永久习惯。
 
-【当前训练状态】
+【当前动作计划】
 - 动作：{current_action}
-- 进度：第 {current_set}/{total_sets} 组，第 {current_rep} 次
-- 连续正确：{consecutive_correct}
-- 连续错误：{consecutive_errors}
-- 当前情绪：{current_emotion}
-- 阶段倾向：{stage_hint}
-
-【最新事件】
-{latest_event}
-
-【最近对话摘要】
-{recent_dialogue_summary}
+- 计划组数：{total_sets}
+- 实时阶段、第几组、逐次计数、连续对错与最近检测结果均通过会话中的动态观察和静默背景实时同步，一律以最新观察为准，不背旧数。
 
 ────────────────────────────────
 【事件响应规则】
@@ -189,9 +145,7 @@ $linaVoiceBase
 - 普通计次不需要说话就保持安静；进入示范时主动说一两句带他看，不等用户先开口。
 ''';
 
-/// 用编排器组装好的变量填充模板。空值按“无”处理，不编造。
-///
-/// 人设段落在训练模板（[trainingPromptTemplate]）里，不在这里拼。
+/// 用稳定的档案与当前动作变量填充模板。空值按“无”处理，不编造。
 String buildTrainingPrompt(TrainingPromptInput i) {
   String v(String s) => s.trim().isEmpty ? '无' : s;
   return trainingPromptTemplate
@@ -203,13 +157,5 @@ String buildTrainingPrompt(TrainingPromptInput i) {
       .replaceAll('{period_status}', v(i.periodStatus))
       .replaceAll('{user_reported_state}', v(i.userReportedState))
       .replaceAll('{current_action}', v(i.currentAction))
-      .replaceAll('{current_set}', v(i.currentSet))
-      .replaceAll('{total_sets}', v(i.totalSets))
-      .replaceAll('{current_rep}', v(i.currentRep))
-      .replaceAll('{consecutive_correct}', v(i.consecutiveCorrect))
-      .replaceAll('{consecutive_errors}', v(i.consecutiveErrors))
-      .replaceAll('{current_emotion}', v(i.currentEmotion))
-      .replaceAll('{stage_hint}', v(i.stageHint))
-      .replaceAll('{latest_event}', v(i.latestEvent))
-      .replaceAll('{recent_dialogue_summary}', v(i.recentDialogueSummary));
+      .replaceAll('{total_sets}', v(i.totalSets));
 }

@@ -1,6 +1,6 @@
 import 'package:flutter_lina/coach/observation_builder.dart';
 import 'package:flutter_lina/coach/set_stats.dart';
-import 'package:flutter_lina/voice/realtime/leak_detector.dart';
+import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// 按第 1、2、3… 次记上用时（毫秒）。

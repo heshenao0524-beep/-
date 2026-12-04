@@ -94,7 +94,7 @@ class _RestInPlaceState extends State<RestInPlace> {
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 88,
-                fontWeight: FontWeight.w900,
+                fontWeight: FontWeight.w700,
                 fontFeatures: [FontFeature.tabularFigures()],
               ),
             ),

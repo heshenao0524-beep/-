@@ -1,9 +1,23 @@
+import 'package:flutter_lina/call/call_controller.dart';
+import 'package:flutter_lina/call/call_models.dart';
+import 'package:flutter_lina/call/chat_inbox.dart';
+import 'package:flutter_lina/call/plan_editor.dart';
+import 'package:flutter_lina/api/business/schedule_api.dart';
+import 'package:flutter_lina/network/lina_api_client.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/coach/coach_context.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
+import 'package:flutter_lina/coach/today_call_state_store.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../call/call_controller_test.dart' as phone show FakeBridge, flush;
+
+class _NoopSchedule extends ScheduleApi {
+  _NoopSchedule() : super(LiNaApiClient(baseUrl: 'http://localhost'));
+}
 
 class _FakeProfile implements ProfileLoader {
   _FakeProfile(this.profile);
@@ -119,4 +133,89 @@ void main() {
     expect(partOfDayOf(DateTime(2026, 1, 1, 15)), '下午');
     expect(partOfDayOf(DateTime(2026, 1, 1, 19)), '晚上');
   });
+
+  test(
+    'today-only state from a call reaches same-day training, isolates accounts, and expires tomorrow without polluting permanent memory',
+    () async {
+      final kv = MemoryKeyValueStore();
+      final day1 = DateTime(2026, 12, 4, 18, 30);
+      final day2 = DateTime(2026, 12, 5, 9, 0);
+      final stateStore = TodayCallStateStore(store: kv, clock: () => day1);
+      final memU1 = _memory(kv, userId: 'u1');
+      final memU2 = _memory(kv, userId: 'u2');
+
+      final bridge = phone.FakeBridge();
+      final call = CallController(
+        bridge: bridge,
+        mode: CallMode.reminder,
+        editor: PlanEditor(api: _NoopSchedule()),
+        inbox: ChatInbox(store: kv, userId: 'u1'),
+        memory: memU1,
+        callId: 'c1',
+        todayState: stateStore,
+      )..start()..markConnected();
+      addTearDown(() async {
+        await call.dispose();
+        await bridge.controller.close();
+      });
+
+      bridge.controller.add(
+        const ToolCallEvent(
+          ToolCall(
+            callId: 't1',
+            name: 'note_today_state',
+            arguments: {'text': '只限今天，我有点累'},
+          ),
+        ),
+      );
+      await phone.flush();
+      expect(bridge.results['t1'], {'ok': true});
+      expect(bridge.replies['t1'], isFalse);
+      // 不写入永久偏好或长期身体近况。
+      expect(await memU1.entries(), isEmpty);
+
+      // 当天进入训练：userReportedState 自动带上。
+      final loaderU1 = CoachContextLoader(
+        memory: memU1,
+        profileLoader: _FakeProfile(const UserProfile(nickname: '小雨')),
+        todayStateStore: stateStore,
+      );
+      final sameDay = await loaderU1.load(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        now: day1,
+      );
+      expect(
+        buildTrainingPrompt(sameDay.prompt),
+        contains('用户提到：只限今天，我有点累'),
+      );
+
+      // 其他账号隔离：u2 看不到 u1 的状态。
+      final loaderU2 = CoachContextLoader(
+        memory: memU2,
+        profileLoader: _FakeProfile(const UserProfile(nickname: '阿乙')),
+        todayStateStore: stateStore,
+      );
+      final otherUser = await loaderU2.load(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        now: day1,
+      );
+      expect(buildTrainingPrompt(otherUser.prompt), contains('用户提到：无'));
+
+      // 第二天进入训练：临时状态自动失效，不会变成永久习惯。
+      final nextDay = await loaderU1.load(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+        now: day2,
+      );
+      expect(buildTrainingPrompt(nextDay.prompt), contains('用户提到：无'));
+    },
+  );
 }

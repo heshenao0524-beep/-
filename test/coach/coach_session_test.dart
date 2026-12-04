@@ -10,7 +10,7 @@ import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/screen_awake.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/voice/realtime/realtime_bridge.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class Obs {
@@ -20,7 +20,7 @@ class Obs {
   final ObservationPriority priority;
 }
 
-class FakeBridge implements RealtimeBridge {
+class FakeBridge implements LiveBridge {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   final toolResults = <String, Map<String, Object?>>{};
