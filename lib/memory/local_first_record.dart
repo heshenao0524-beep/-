@@ -29,21 +29,27 @@ class LocalFirstRecord<T> {
   // 每次操作现取：SharedPreferences 的实例在取失败一次后不会自己恢复。
   final KeyValueStore Function() store;
 
-  Future<T?> load() async {
-    final local = await _readLocal();
+  Future<T?> load({bool requireSource = false}) async {
+    final ownerKey = key();
+    final local = await _readLocal(ownerKey);
+    if (key() != ownerKey) return null;
     final T? remote;
     try {
       remote = await fetch();
     } catch (_) {
+      if (requireSource && local == null) rethrow;
       return local;
     }
     if (remote == null) return local;
-    await _writeLocal(remote);
+    if (key() != ownerKey) return null;
+    await _writeLocal(ownerKey, remote);
     return remote;
   }
 
   Future<void> save(T value) async {
-    await _writeLocal(value);
+    final ownerKey = key();
+    await _writeLocal(ownerKey, value);
+    if (key() != ownerKey) return;
     try {
       await push(value);
     } catch (e) {
@@ -51,9 +57,9 @@ class LocalFirstRecord<T> {
     }
   }
 
-  Future<T?> _readLocal() async {
+  Future<T?> _readLocal(String ownerKey) async {
     try {
-      final raw = await store().read(key());
+      final raw = await store().read(ownerKey);
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
@@ -64,9 +70,9 @@ class LocalFirstRecord<T> {
     }
   }
 
-  Future<void> _writeLocal(T value) async {
+  Future<void> _writeLocal(String ownerKey, T value) async {
     try {
-      await store().write(key(), jsonEncode(toJson(value)));
+      await store().write(ownerKey, jsonEncode(toJson(value)));
     } catch (e) {
       linaLog(tag, '本机记录没存上：$e');
     }

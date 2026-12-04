@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../app/lumi_design.dart';
+
 class AppInput extends StatelessWidget {
   const AppInput({
     super.key,
@@ -23,7 +25,7 @@ class AppInput extends StatelessWidget {
       obscureText: obscureText,
       keyboardType: keyboardType,
       decoration: InputDecoration(
-        prefixIcon: Icon(icon, color: const Color(0xFF6B7890)),
+        prefixIcon: Icon(icon, color: Lumi.inkMuted),
         hintText: hintText,
       ),
     );

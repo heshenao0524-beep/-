@@ -13,7 +13,7 @@ class TrainingProfileStore {
     key: () => 'lina_training_profile_v1_${AppSession.current?.id ?? ''}',
     fromJson: TrainingProfile.fromJson,
     toJson: (p) => p.toJson(),
-    fetch: () => UserV1Api.instance.getProfile(),
+    fetch: () => UserV1Api.instance.fetchRecordedProfile(),
     push: (p) => UserV1Api.instance.updateProfile(p),
     tag: 'profile',
   );
@@ -21,6 +21,9 @@ class TrainingProfileStore {
   /// 本机和后端都没有时给一份空档案，页面照常可填。
   static Future<TrainingProfile> load() async =>
       await _record.load() ?? const TrainingProfile();
+
+  /// Unlike the editor, the coach must not present a default profile as user input.
+  static Future<TrainingProfile?> loadRecorded() => _record.load(requireSource: true);
 
   static Future<void> save(TrainingProfile profile) => _record.save(profile);
 }

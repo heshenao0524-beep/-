@@ -8,21 +8,16 @@ import '../../app/app_config.dart';
 import '../../models/app_version.dart';
 import '../../utils/ui.dart';
 
-const _bg = Color(0xFFF4F7FC);
-const _ink = Color(0xFF0E1726);
-const _bodyColor = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF0B7A5B);
-const _mint = Color(0xFFE8FBF4);
-const _danger = Color(0xFFF2495C);
-const _dangerBg = Color(0xFFFFF1F3);
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238)],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
+const _bg = Color(0xFFF5F7FB);
+const _ink = Color(0xFF171A20);
+const _bodyColor = Color(0xFF5E6673);
+const _hint = Color(0xFF9098A6);
+const _line = Color(0xFFE8EDF4);
+const _brand = Color(0xFF2563EB);
+const _brandInk = Color(0xFF1B58B8);
+const _mint = Color(0xFFE6F0FE);
+const _danger = Color(0xFFD13D3D);
+const _dangerBg = Color(0xFFFEECEC);
 
 /// 版本更新：按当前平台拉取全部已发布版本，有比本机更高的版本时给出「立即更新」。
 ///
@@ -163,30 +158,18 @@ class _AppVersionPageState extends State<AppVersionPage> {
         right: 22,
         bottom: 12,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
       child: Row(
         children: [
           IconButton(
             onPressed: () => Navigator.of(context).pop(),
             tooltip: '返回',
             icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
+            color: Color(0xFF171A20),
             style: IconButton.styleFrom(
               fixedSize: const Size(38, 38),
               padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0x0F0F1C34)),
               shape: const CircleBorder(),
             ),
           ),
@@ -194,9 +177,9 @@ class _AppVersionPageState extends State<AppVersionPage> {
           const Text(
             '版本更新',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
+              color: Color(0xFF171A20),
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
               letterSpacing: 0.2,
               height: 1.2,
             ),
@@ -459,8 +442,8 @@ class _VersionCard extends StatelessWidget {
                 const SizedBox(width: 6),
                 const _Badge(
                   text: '当前',
-                  background: Color(0xFFEAF2FF),
-                  color: Color(0xFF1E4E93),
+                  background: Color(0xFFE6F0FE),
+                  color: Color(0xFF1B58B8),
                 ),
               ],
               if (version.forceUpdate) ...[

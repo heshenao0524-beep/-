@@ -89,6 +89,7 @@ class SetHistory {
     required this.setIndex,
     required this.reps,
     required this.targetReps,
+    this.factId,
     this.weightKg,
     this.mainError,
     this.errorCount = 0,
@@ -97,6 +98,7 @@ class SetHistory {
     this.disputed = const [],
   });
 
+  final String? factId;
   final DateTime date;
   final String exerciseCode;
   final String exerciseName;
@@ -122,6 +124,7 @@ class SetHistory {
       errors.isNotEmpty ? errors.keys.toSet() : {?mainError};
 
   Map<String, Object?> toJson() => {
+    'fact_id': ?factId,
     'date': date.toUtc().toIso8601String(),
     'code': exerciseCode,
     'name': exerciseName,
@@ -142,6 +145,7 @@ class SetHistory {
     final code = '${raw['code'] ?? ''}';
     if (date == null || code.isEmpty) return null;
     return SetHistory(
+      factId: raw['fact_id'] as String?,
       date: date,
       exerciseCode: code,
       exerciseName: '${raw['name'] ?? code}',
@@ -338,11 +342,13 @@ class MonthlyStat {
 /// 一次训练、对话或通话结束后的一句话摘要。
 class SessionSummary {
   const SessionSummary({
+    this.trainingId,
     required this.text,
     required this.at,
     required this.source,
   });
 
+  final String? trainingId;
   final String text;
   final DateTime at;
   final MemorySource source;
@@ -351,12 +357,14 @@ class SessionSummary {
     'text': text,
     'at': at.toUtc().toIso8601String(),
     'source': source.name,
+    'training_id': ?trainingId,
   };
 
   static SessionSummary? fromJson(Object? raw) {
     final n = MemoryNote.fromJson(raw);
     if (n == null) return null;
     return SessionSummary(
+      trainingId: raw is Map ? raw['training_id'] as String? : null,
       text: n.text,
       at: n.at,
       source: n.source ?? MemorySource.training,

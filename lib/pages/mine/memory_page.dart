@@ -311,7 +311,7 @@ class _MemoryPageState extends State<MemoryPage> {
           value: _enabled,
           onChanged: _busy ? null : _toggle,
           activeThumbColor: Colors.white,
-          activeTrackColor: const Color(0xFF34C759),
+          activeTrackColor: const Color(0xFF171A20),
         ),
       ],
     ),
@@ -390,7 +390,7 @@ class _MemoryPageState extends State<MemoryPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
-              color: isBody ? const Color(0xFFFFF1E0) : const Color(0xFFE8F5EE),
+              color: isBody ? const Color(0xFFFEF2EA) : const Color(0xFFE6F0FE),
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
@@ -399,8 +399,8 @@ class _MemoryPageState extends State<MemoryPage> {
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
                 color: isBody
-                    ? const Color(0xFFB26A00)
-                    : const Color(0xFF00A87A),
+                    ? const Color(0xFFD96B27)
+                    : const Color(0xFF1B58B8),
               ),
             ),
           ),
@@ -453,27 +453,18 @@ class _Header extends StatelessWidget {
         right: 22,
         bottom: 12,
       ),
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-          stops: [0, 0.58, 1],
-          begin: Alignment(-0.2, -1),
-          end: Alignment(0.2, 1),
-        ),
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-      ),
       child: Row(
         children: [
           IconButton(
             onPressed: onBack,
             tooltip: '返回',
             icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
+            color: Color(0xFF171A20),
             style: IconButton.styleFrom(
               fixedSize: const Size(38, 38),
               padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0x0F0F1C34)),
               shape: const CircleBorder(),
             ),
           ),
@@ -481,9 +472,9 @@ class _Header extends StatelessWidget {
           const Text(
             '记忆',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
+              color: Color(0xFF171A20),
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
             ),
           ),
         ],
@@ -511,7 +502,7 @@ class _ErrorView extends StatelessWidget {
   );
 }
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _hint = Color(0xFF97A5BB);
-const _danger = Color(0xFFF2495C);
+const _bg = Color(0xFFF5F7FB);
+const _ink = Color(0xFF171A20);
+const _hint = Color(0xFF9098A6);
+const _danger = Color(0xFFD13D3D);

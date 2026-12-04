@@ -10,6 +10,7 @@ import '../../api/system/dict/dict_service.dart';
 import '../../app/app_config.dart';
 import '../../app/app_session.dart';
 import '../../app/cache.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../utils/ui.dart';
 import '../../utils/validators.dart';
@@ -18,38 +19,20 @@ import '../onboarding/onboarding_page.dart';
 import '../shell/main_shell.dart';
 import 'forgot_password_page.dart';
 
-// 登录 / 注册页配色，取自设计稿 ai-fitness-auth-mobile.html。
-const _brandGreen = Color(0xFF00C48C);
-const _brandBlue = Color(0xFF2E7CF6);
-const _cardColor = Color(0xFFFFFFFF);
-const _titleColor = Color(0xFF0E1726);
-const _bodyColor = Color(0xFF5A6B85);
-const _hintColor = Color(0xFF97A5BB);
-const _lineColor = Color(0xFFE6EBF3);
-const _fieldColor = Color(0xFFF6F8FC);
-const _dangerColor = Color(0xFFF2495C);
-const _warningColor = Color(0xFFFFA53C);
-const _successColor = Color(0xFF7BD389);
+// 登录 / 注册页配色，取自 Lumi 原型（Porcelain & Mist Sky）。
+const _brandGreen = Lumi.accent;
+const _brandBlue = Lumi.skyTintInk;
+const _cardColor = Lumi.canvas;
+const _titleColor = Lumi.ink;
+const _bodyColor = Lumi.inkSecondary;
+const _hintColor = Lumi.inkMuted;
+const _lineColor = Lumi.border;
+const _fieldColor = Lumi.surface;
+const _dangerColor = Lumi.danger;
+const _warningColor = Lumi.warm;
+const _successColor = Lumi.accent;
 
-const _brandGradient = LinearGradient(
-  colors: [_brandGreen, _brandBlue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238)],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-const _headlineGradient = LinearGradient(
-  colors: [Color(0xFF00C48C), Color(0xFF7BE7C7), Color(0xFF6FA8FF)],
-);
-
-/// 渐变标题文字的着色器只创建一次，避免每次 build 都新建 Paint / Shader。
-final _headlineShaderPaint = Paint()
-  ..shader = _headlineGradient.createShader(const Rect.fromLTWH(0, 0, 320, 40));
+const _brandGradient = Lumi.ctaGradient;
 
 /// 密码强度四档文案，下标即 [passwordScore] 的返回值。
 const _strengthLabels = <String>[
@@ -70,8 +53,8 @@ const _strengthColors = <Color>[
 
 const _overlayStyle = SystemUiOverlayStyle(
   statusBarColor: Colors.transparent,
-  statusBarIconBrightness: Brightness.light,
-  statusBarBrightness: Brightness.dark,
+  statusBarIconBrightness: Brightness.dark,
+  statusBarBrightness: Brightness.light,
   systemNavigationBarColor: _cardColor,
   systemNavigationBarIconBrightness: Brightness.dark,
 );
@@ -626,13 +609,7 @@ class _AuthPageState extends State<AuthPage>
               builder: (context, compact) =>
                   _buildHero(context, compact: compact),
             ),
-            // 卡片上移 30，盖住品牌区底部形成圆角衔接，与设计稿一致。
-            Expanded(
-              child: Transform.translate(
-                offset: const Offset(0, -30),
-                child: RepaintBoundary(child: _buildCard(context)),
-              ),
-            ),
+            Expanded(child: RepaintBoundary(child: _buildCard(context))),
           ],
         ),
       ),
@@ -640,151 +617,48 @@ class _AuthPageState extends State<AuthPage>
   }
 
   Widget _buildHero(BuildContext context, {bool compact = false}) {
-    return Container(
-      width: double.infinity,
+    return Padding(
       padding: EdgeInsets.fromLTRB(
-        24,
-        MediaQuery.paddingOf(context).top + (compact ? 10 : 18),
-        24,
-        compact ? 16 : 56,
+        Lumi.gutter + 2,
+        MediaQuery.paddingOf(context).top + (compact ? 12 : 26),
+        Lumi.gutter + 2,
+        compact ? 12 : 22,
       ),
-      decoration: const BoxDecoration(gradient: _heroGradient),
-      child: compact
-          ? _buildBrandRow()
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildBrandRow(),
-                const SizedBox(height: 26),
-                Text.rich(
-                  TextSpan(
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 27,
-                      height: 1.35,
-                      fontWeight: FontWeight.w800,
-                    ),
-                    children: [
-                      const TextSpan(text: '让每一次发力\n都被 '),
-                      TextSpan(
-                        text: 'AI 看见',
-                        style: TextStyle(foreground: _headlineShaderPaint),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  '摄像头即教练，实时纠正 30+ 动作轨迹',
-                  style: TextStyle(
-                    color: Color(0xA8FFFFFF),
-                    fontSize: 13,
-                    height: 1.7,
-                  ),
-                ),
-                const SizedBox(height: 18),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final badge in const [
-                      '🎥 AI 动作识别',
-                      '👥 128 万人在练',
-                      '⭐ 4.8 分',
-                    ])
-                      _buildBadge(badge),
-                  ],
-                ),
-              ],
+      child: Row(
+        children: [
+          LumiAvatar(size: compact ? 44 : 56),
+          const SizedBox(width: 14),
+          const Expanded(
+            child: Text(
+              '嗨，欢迎回来',
+              style: TextStyle(
+                color: Lumi.ink,
+                fontSize: 25,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.4,
+              ),
             ),
-    );
-  }
-
-  Widget _buildBrandRow() {
-    return Row(
-      children: [
-        Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            gradient: _brandGradient,
-            borderRadius: BorderRadius.circular(10),
           ),
-          child: const Icon(
-            Icons.fitness_center,
-            size: 18,
-            color: Colors.white,
-          ),
-        ),
-        const SizedBox(width: 9),
-        const Text(
-          'FitMind AI',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 16,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildBadge(String text) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.10),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
-        borderRadius: BorderRadius.circular(99),
-      ),
-      child: Text(
-        text,
-        style: const TextStyle(color: Colors.white, fontSize: 11.5),
+        ],
       ),
     );
   }
 
   Widget _buildCard(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      decoration: const BoxDecoration(
-        color: _cardColor,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(30)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x33080E1A),
-            blurRadius: 40,
-            spreadRadius: -18,
-            offset: Offset(0, -14),
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: Lumi.gutter + 2),
+          child: _AuthSegment(
+            activeIndex: _view == _AuthView.login ? 0 : 1,
+            onChanged: _onSegmentChanged,
           ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          const SizedBox(height: 10),
-          Container(
-            width: 38,
-            height: 4,
-            decoration: BoxDecoration(
-              color: _lineColor,
-              borderRadius: BorderRadius.circular(99),
-            ),
-          ),
-          const SizedBox(height: 14),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            child: _AuthSegment(
-              activeIndex: _view == _AuthView.login ? 0 : 1,
-              onChanged: _onSegmentChanged,
-            ),
-          ),
-          const SizedBox(height: 20),
-          // 横向滑轨：三页等宽并排，整体左右平移，单页内部各自滚动，
-          // 对应设计稿 .pages/.track 的结构。
-          Expanded(child: _buildPagesTrack(context)),
-        ],
-      ),
+        ),
+        const SizedBox(height: 20),
+        // 横向滑轨：三页等宽并排，整体左右平移，单页内部各自滚动，
+        // 对应设计稿 .pages/.track 的结构。
+        Expanded(child: _buildPagesTrack(context)),
+      ],
     );
   }
 
@@ -800,7 +674,7 @@ class _AuthPageState extends State<AuthPage>
       _buildPage(_buildProfileView(), pageBottomInset),
     ];
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 22),
+      padding: const EdgeInsets.symmetric(horizontal: Lumi.gutter + 2),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final pageWidth = constraints.maxWidth;
@@ -901,7 +775,7 @@ class _AuthPageState extends State<AuthPage>
                         value: _rememberCredentials,
                         onChanged: (value) =>
                             _setRememberCredentials(value ?? false),
-                        activeColor: _brandGreen,
+                        activeColor: Lumi.ink,
                         side: const BorderSide(color: _lineColor, width: 1.5),
                         shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(6),
@@ -1160,21 +1034,19 @@ class _AuthPageState extends State<AuthPage>
             children: [
               SizedBox(
                 width: 100,
-                height: 54,
+                height: 52,
                 child: OutlinedButton(
                   onPressed: _isSubmitting
                       ? null
                       : () => _goView(_AuthView.register),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: _titleColor,
-                    side: const BorderSide(color: _lineColor, width: 1.5),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
+                    side: const BorderSide(color: _lineColor),
+                    shape: const StadiumBorder(),
                   ),
                   child: const Text(
                     '上一步',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
@@ -1216,24 +1088,7 @@ class _AuthPageState extends State<AuthPage>
               ),
               if (aiTag) ...[
                 const SizedBox(width: 7),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    gradient: _brandGradient,
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: const Text(
-                    'AI 关键输入',
-                    style: TextStyle(
-                      fontSize: 10,
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
+                const LumiPill('AI 关键输入'),
               ],
             ],
           ),
@@ -1248,15 +1103,13 @@ class _AuthPageState extends State<AuthPage>
                   selected: selected == option,
                   onSelected: (_) => onSelected(option),
                   showCheckmark: false,
-                  selectedColor: _brandGreen.withValues(alpha: 0.12),
+                  selectedColor: Lumi.skyTint,
                   backgroundColor: _fieldColor,
                   side: BorderSide(
                     color: selected == option ? _brandGreen : _lineColor,
-                    width: 1.5,
+                    width: selected == option ? 1.5 : 1,
                   ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
+                  shape: const StadiumBorder(),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
                     vertical: 10,
@@ -1264,7 +1117,7 @@ class _AuthPageState extends State<AuthPage>
                   materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   labelStyle: TextStyle(
                     fontSize: 13.5,
-                    color: selected == option ? _brandGreen : _bodyColor,
+                    color: selected == option ? Lumi.skyTintInk : _bodyColor,
                     fontWeight: selected == option
                         ? FontWeight.w700
                         : FontWeight.w400,
@@ -1289,7 +1142,7 @@ class _AuthPageState extends State<AuthPage>
             child: Checkbox(
               value: _agreed,
               onChanged: (value) => setState(() => _agreed = value ?? false),
-              activeColor: _brandGreen,
+              activeColor: Lumi.ink,
               side: const BorderSide(color: _lineColor, width: 1.5),
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(6),
@@ -1438,17 +1291,13 @@ class _AuthPageState extends State<AuthPage>
           child: OutlinedButton(
             onPressed: counting || _isSendingCode ? null : onSend,
             style: OutlinedButton.styleFrom(
-              backgroundColor: counting
-                  ? _lineColor
-                  : _brandGreen.withValues(alpha: 0.12),
-              foregroundColor: _brandGreen,
+              backgroundColor: counting ? Lumi.subtle : Lumi.skyTint,
+              foregroundColor: Lumi.skyTintInk,
               disabledForegroundColor: _hintColor,
               side: BorderSide.none,
               padding: const EdgeInsets.symmetric(horizontal: 14),
               minimumSize: const Size(0, 56),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(15),
-              ),
+              shape: const StadiumBorder(),
             ),
             child: Text(
               counting ? '${remaining}s' : '获取验证码',
@@ -1465,22 +1314,15 @@ class _AuthPageState extends State<AuthPage>
     required VoidCallback onPressed,
   }) {
     return Opacity(
-      opacity: _isSubmitting ? 0.75 : 1,
+      opacity: _isSubmitting ? 0.6 : 1,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: _brandGradient,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x5200C48C),
-              blurRadius: 28,
-              spreadRadius: -14,
-              offset: Offset(0, 14),
-            ),
-          ],
+          gradient: Lumi.ctaGradient,
+          borderRadius: BorderRadius.circular(Lumi.radiusPill),
+          boxShadow: Lumi.shadowCta,
         ),
         child: SizedBox(
-          height: 54,
+          height: 52,
           child: FilledButton(
             onPressed: _isSubmitting ? null : onPressed,
             style: FilledButton.styleFrom(
@@ -1490,17 +1332,11 @@ class _AuthPageState extends State<AuthPage>
               disabledForegroundColor: Colors.white,
               elevation: 0,
               shadowColor: Colors.transparent,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
+              shape: const StadiumBorder(),
             ),
             child: Text(
               _isSubmitting ? '提交中...' : label,
-              style: const TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 2,
-              ),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -1537,10 +1373,10 @@ class _AuthPageState extends State<AuthPage>
     String? prefixText,
     Widget? suffixIcon,
   }) {
-    final borderRadius = BorderRadius.circular(15);
+    final borderRadius = BorderRadius.circular(Lumi.radiusMd);
     OutlineInputBorder border(Color color) => OutlineInputBorder(
       borderRadius: borderRadius,
-      borderSide: BorderSide(color: color, width: 1.5),
+      borderSide: BorderSide(color: color, width: 1),
     );
     return InputDecoration(
       labelText: label,
@@ -1660,13 +1496,12 @@ class _AuthSegment extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: _fieldColor,
-        border: Border.all(color: _lineColor),
-        borderRadius: BorderRadius.circular(13),
+        color: Lumi.subtle,
+        borderRadius: BorderRadius.circular(Lumi.radiusPill),
       ),
       child: LayoutBuilder(
         builder: (context, constraints) {
-          // 两个页签等宽，渐变指示条用 AnimatedPositioned 在两页间平移。
+          // 两个页签等宽，白色指示块用 AnimatedPositioned 在两页间平移。
           final tabWidth = (constraints.maxWidth - _gap) / 2;
           return Stack(
             clipBehavior: Clip.none,
@@ -1680,15 +1515,11 @@ class _AuthSegment extends StatelessWidget {
                 width: tabWidth,
                 child: const DecoratedBox(
                   decoration: BoxDecoration(
-                    gradient: _brandGradient,
-                    borderRadius: BorderRadius.all(Radius.circular(10)),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Color(0x6600C48C),
-                        blurRadius: 16,
-                        offset: Offset(0, 8),
-                      ),
-                    ],
+                    color: Lumi.surface,
+                    borderRadius: BorderRadius.all(
+                      Radius.circular(Lumi.radiusPill),
+                    ),
+                    boxShadow: Lumi.shadowSm,
                   ),
                 ),
               ),
@@ -1720,8 +1551,8 @@ class _AuthSegment extends StatelessWidget {
               curve: Curves.easeOut,
               style: baseStyle.copyWith(
                 fontSize: 14.5,
-                fontWeight: FontWeight.w700,
-                color: active ? Colors.white : _bodyColor,
+                fontWeight: FontWeight.w600,
+                color: active ? Lumi.ink : _bodyColor,
               ),
               child: Text(label),
             ),

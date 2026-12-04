@@ -15,7 +15,7 @@ class ReportV1Api {
   /// 报告列表。兼容 data 直接为数组，或 RuoYi 分页结构（rows / list / records）。
   Future<List<TrainingReport>> list() async {
     final response = await _client.get('/api/v1/reports');
-    final items = _extractList(response['data']);
+    final items = _extractList(response['data'] ?? response);
     return [
       for (final item in items)
         if (item is Map)
@@ -41,6 +41,6 @@ class ReportV1Api {
         if (value is List) return value;
       }
     }
-    return const [];
+    throw const LiNaRequestException('列表返回格式不正确');
   }
 }

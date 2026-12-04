@@ -12,7 +12,17 @@ class TrainingReport {
     this.errorCount = 0,
     this.videoUrl,
     this.localVideoArchiveId,
+    this.clientId,
+    this.remoteSessionId,
+    this.fromJournal = false,
+    this.verified = false,
+    this.endReason,
+    this.setFacts = const [],
   });
+
+  final String? clientId, remoteSessionId, endReason;
+  final bool verified, fromJournal;
+  final List<Map<String, dynamic>> setFacts;
 
   /// 报告 id。
   final String id;
@@ -38,32 +48,42 @@ class TrainingReport {
   /// 只从本机报告存储读取，不作为 API 字段。
   final String? localVideoArchiveId;
 
-  factory TrainingReport.fromJson(Map<String, Object?> json, {String? localVideoArchiveId}) {
+  factory TrainingReport.fromJson(
+    Map<String, Object?> json, {
+    String? localVideoArchiveId,
+  }) {
     return TrainingReport(
       localVideoArchiveId: localVideoArchiveId,
+      clientId: _asNullableString(json['client_session_id']),
+      remoteSessionId: _asNullableString(json['session_id']),
+      endReason: _asNullableString(json['end_reason']),
+      setFacts: [
+        if (json['set_facts'] is List)
+          for (final e in json['set_facts'] as List)
+            if (e is Map) Map<String, dynamic>.from(e),
+      ],
       id: _pickString(json, const ['id', 'report_id', 'reportId']),
-      date: _pickString(
-        json,
-        const ['date', 'training_date', 'trainingDate', 'createdAt'],
-      ),
+      date: _pickString(json, const [
+        'started_at',
+        'training_date',
+        'trainingDate',
+        'date',
+        'createdAt',
+      ]),
       actions: _parseActions(
         _pick(json, const ['actions', 'action_summaries', 'actionSummaries']),
       ),
-      totalSets: _asInt(
-        _pick(json, const ['total_sets', 'totalSets', 'sets']),
-      ),
-      totalReps: _asInt(
-        _pick(json, const ['total_reps', 'totalReps', 'reps']),
-      ),
+      totalSets: _asInt(_pick(json, const ['total_sets', 'totalSets', 'sets'])),
+      totalReps: _asInt(_pick(json, const ['total_reps', 'totalReps', 'reps'])),
       errorCount: _asInt(
-        _pick(
-          json,
-          const ['error_count', 'errorCount', 'total_errors', 'totalErrors'],
-        ),
+        _pick(json, const [
+          'error_count',
+          'errorCount',
+          'total_errors',
+          'totalErrors',
+        ]),
       ),
-      videoUrl: _asNullableString(
-        _pick(json, const ['video_url', 'videoUrl']),
-      ),
+      videoUrl: _asNullableString(_pick(json, const ['video_url', 'videoUrl'])),
     );
   }
 

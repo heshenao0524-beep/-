@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:flutter_lina/coach/training_journal.dart';
+import 'package:flutter_lina/coach/training_records.dart';
 import 'package:flutter_lina/coach/local_report_store.dart';
 import 'package:flutter_lina/coach/session_flow.dart';
 import 'package:flutter_lina/coach/session_sync.dart';
@@ -41,13 +44,18 @@ void main() {
   storeTests();
 
   test('a finished session leaves a report on this device', () async {
-    final kv = MemoryKeyValueStore();
+    final dir = await Directory.systemTemp.createTemp('lumi-facts-');
+    addTearDown(() => dir.delete(recursive: true));
+    final journal = TrainingJournal(root: () async => dir);
     final flow = SessionFlow(
       machine: TrainingStateMachine(),
       exercises: const [squat, lunge],
-      sync: SessionSync(videoArchiveId: 's123'),
       clock: () => Duration.zero,
-      reports: LocalReportStore(() => kv, () => 'u1'),
+      sync: SessionSync(
+        videoArchiveId: 's123',
+        journal: journal,
+        userId: () => 'u1',
+      ),
     );
     toGuiding(flow);
     flow.finishSet(
@@ -68,9 +76,10 @@ void main() {
     flow.next();
     expect(flow.state, TrainingState.completed);
     // 落盘不阻塞训练收尾，等它写完。
-    await Future<void>.delayed(Duration.zero);
+    await flow.sync.waitUploads();
+    flow.dispose();
 
-    final reports = await LocalReportStore(() => kv, () => 'u1').list();
+    final reports = await deviceReports('u1', journal: journal);
     expect(reports, hasLength(1));
     final report = reports.single;
     expect(report.date, isNotEmpty);
@@ -84,18 +93,30 @@ void main() {
     expect(report.errorCount, 2);
   });
 
-  test('an unfinished session writes nothing', () async {
-    final kv = MemoryKeyValueStore();
-    final flow = SessionFlow(
-      machine: TrainingStateMachine(),
-      exercises: const [squat],
-      clock: () => Duration.zero,
-      reports: LocalReportStore(() => kv, () => 'u1'),
-    );
-    toGuiding(flow);
-    flow.finishSet(result(1));
-    expect(await LocalReportStore(() => kv, () => 'u1').list(), isEmpty);
-  });
+  test(
+    'an unfinished session retains facts without publishing a final report',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('lumi-facts-');
+      addTearDown(() => dir.delete(recursive: true));
+      final journal = TrainingJournal(root: () async => dir);
+      final flow = SessionFlow(
+        machine: TrainingStateMachine(),
+        exercises: const [squat],
+        clock: () => Duration.zero,
+        sync: SessionSync(
+          videoArchiveId: 's123',
+          journal: journal,
+          userId: () => 'u1',
+        ),
+      );
+      toGuiding(flow);
+      flow.finishSet(result(1));
+      await flow.sync.waitUploads();
+      flow.dispose();
+      expect(await deviceReports('u1', journal: journal), isEmpty);
+      expect(committedSets((await journal.list('u1')).single), hasLength(1));
+    },
+  );
 }
 
 void storeTests() {

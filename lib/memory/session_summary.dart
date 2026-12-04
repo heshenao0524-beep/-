@@ -57,7 +57,7 @@ class SessionSummaryBuilder {
     final counts = <String, int>{};
     for (final r in rs) {
       for (final e in r.errors.entries) {
-        if (e.value.isEmpty) continue;
+        if (e.value.isEmpty || r.disputed.contains(e.key)) continue;
         counts[e.key] = (counts[e.key] ?? 0) + e.value.length;
       }
     }

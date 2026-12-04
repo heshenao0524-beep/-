@@ -27,7 +27,7 @@ class ScheduleApi {
 
     final data = response['data'];
     if (data is! List) {
-      return const [];
+      throw const LiNaRequestException('服务端未返回记录列表');
     }
 
     return [

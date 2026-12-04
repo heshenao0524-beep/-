@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_lina/memory/local_first_record.dart';
 import 'package:flutter_lina/memory/memory_store.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -19,6 +21,29 @@ void main() {
     tag: 'test',
     store: () => kv,
   );
+
+  test('late profile does not populate a different login cache', () async {
+    var key = 'first';
+    final fetching = Completer<void>(), response = Completer<int>();
+    final r = LocalFirstRecord<int>(
+      key: () => key,
+      fromJson: (j) => j['v'] as int,
+      toJson: (v) => {'v': v},
+      fetch: () {
+        fetching.complete();
+        return response.future;
+      },
+      push: (_) async {},
+      tag: 'test',
+      store: () => kv,
+    );
+    final old = r.load(requireSource: true);
+    await fetching.future;
+    key = 'second';
+    response.complete(42);
+    expect(await old, isNull);
+    expect(kv.data, isEmpty);
+  });
 
   test('the server value wins and a copy is kept locally', () async {
     await kv.write('k', '{"v":1}');

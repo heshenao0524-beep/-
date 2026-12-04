@@ -148,6 +148,7 @@ class LiNaApiClient {
     required String name,
     required String filePath,
   }) async {
+    final requestToken = authToken;
     final stopwatch = Stopwatch()..start();
     try {
       final uri = _resolve(path);
@@ -162,7 +163,7 @@ class LiNaApiClient {
         HttpHeaders.contentTypeHeader,
         'multipart/form-data; boundary=$boundary',
       );
-      _setTokenHeader(request);
+      _setTokenHeader(request, requestToken);
 
       final file = File(filePath);
       final fileName = file.uri.pathSegments.isNotEmpty
@@ -187,6 +188,7 @@ class LiNaApiClient {
       final response = await _decode(
         await request.close().timeout(LiNaApiConfig.timeout),
         requestName: requestName,
+        requestToken: requestToken,
       );
       AppLogger.info('$requestName 上传完成，耗时 ${stopwatch.elapsedMilliseconds}ms');
       return response;
@@ -211,6 +213,7 @@ class LiNaApiClient {
     Duration? timeout,
   }) async {
     final requestTimeout = timeout ?? LiNaApiConfig.timeout;
+    final requestToken = authToken;
     final stopwatch = Stopwatch()..start();
     try {
       final uri = _resolve(path, queryParameters: queryParameters);
@@ -224,7 +227,7 @@ class LiNaApiClient {
       }
       AppLogger.debug(
         '$requestName 请求体: '
-        '${_formatPayloadForLog(data, _sensitiveRequestFields)}',
+        '${_isTrainingRecord(requestName) ? '[训练明细省略]' : _formatPayloadForLog(data, _sensitiveRequestFields)}',
       );
       final request = await _httpClient
           .openUrl(method, uri)
@@ -232,7 +235,7 @@ class LiNaApiClient {
       request.headers.contentType = ContentType.json;
       request.headers.set(HttpHeaders.acceptHeader, ContentType.json.mimeType);
       if (useToken) {
-        _setTokenHeader(request);
+        _setTokenHeader(request, requestToken);
       }
       if (data != null) {
         // 统一用 UTF-8 字节写入：HttpClientRequest.write 在 Content-Type 未带
@@ -245,6 +248,7 @@ class LiNaApiClient {
       final response = await _decode(
         await request.close().timeout(requestTimeout),
         requestName: requestName,
+        requestToken: requestToken,
         notifySessionExpired: useToken,
       );
       AppLogger.info('$requestName 请求完成，耗时 ${stopwatch.elapsedMilliseconds}ms');
@@ -284,15 +288,16 @@ class LiNaApiClient {
   Future<Map<String, dynamic>> _decode(
     HttpClientResponse response, {
     required String requestName,
+    required String? requestToken,
     bool notifySessionExpired = true,
   }) async {
     final body = await utf8.decodeStream(response);
     AppLogger.debug(
       '$requestName 响应体（HTTP ${response.statusCode}）: '
-      '${_formatResponseForLog(body)}',
+      '${_isTrainingRecord(requestName) ? '[训练明细省略]' : _formatResponseForLog(body)}',
     );
     if (response.statusCode == 401) {
-      _expireSession(notify: notifySessionExpired);
+      _expireSession(notify: notifySessionExpired && requestToken == authToken);
       throw const LiNaSessionExpiredException();
     }
     if (response.statusCode < 200 || response.statusCode >= 300) {
@@ -311,7 +316,7 @@ class LiNaApiClient {
     final message =
         _errorCode[code] ?? decoded['msg']?.toString() ?? _defaultErrorMessage;
     if (code == 401 || message == _sessionExpiredMessage) {
-      _expireSession(notify: notifySessionExpired);
+      _expireSession(notify: notifySessionExpired && requestToken == authToken);
       throw const LiNaSessionExpiredException();
     }
     if (code == 500) {
@@ -397,6 +402,10 @@ class LiNaApiClient {
     return value != null && value.toString().isNotEmpty;
   }
 
+  bool _isTrainingRecord(String request) =>
+      request.contains('/api/v1/session/') ||
+      request.contains('/api/v1/reports');
+
   String _formatResponseForLog(String body) {
     if (body.isEmpty) {
       return '<空响应>';
@@ -461,8 +470,11 @@ class LiNaApiClient {
     return error;
   }
 
-  void _setTokenHeader(HttpClientRequest request) {
-    final token = authToken;
+  void _setTokenHeader(HttpClientRequest request, String? token) {
+    if (token != authToken) {
+      request.abort();
+      throw const LiNaRequestException('登录会话已切换');
+    }
     if (token == null || token.isEmpty) {
       return;
     }

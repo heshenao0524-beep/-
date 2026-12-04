@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 
 import '../../api/business/body_metrics_api.dart';
@@ -105,7 +107,7 @@ class _BodyMetricsPageState extends State<BodyMetricsPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -181,7 +183,7 @@ class _BodyMetricsPageState extends State<BodyMetricsPage> {
                   style: TextStyle(
                     color: _ink,
                     fontSize: 15,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     letterSpacing: 0.2,
                   ),
                 ),
@@ -264,12 +266,7 @@ class _BodyMetricsPageState extends State<BodyMetricsPage> {
 
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 16, 14, 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _line),
-        boxShadow: _cardShadow,
-      ),
+      decoration: Lumi.cardDecoration(radius: Lumi.radiusLg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -281,7 +278,7 @@ class _BodyMetricsPageState extends State<BodyMetricsPage> {
                   style: TextStyle(
                     color: _ink,
                     fontSize: 14,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -353,12 +350,7 @@ class _CurrentCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 14, 16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _line),
-        boxShadow: _cardShadow,
-      ),
+      decoration: Lumi.cardDecoration(radius: Lumi.radiusLg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -376,7 +368,7 @@ class _CurrentCard extends StatelessWidget {
                   style: const TextStyle(
                     color: _ink,
                     fontSize: 26,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     height: 1.1,
                   ),
                 ),
@@ -451,12 +443,7 @@ class _HistoryCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _line),
-        boxShadow: _cardShadow,
-      ),
+      decoration: Lumi.cardDecoration(radius: Lumi.radiusLg),
       child: Column(
         children: [
           for (var i = 0; i < records.length; i++) ...[
@@ -486,7 +473,7 @@ class _HistoryCard extends StatelessWidget {
                       style: const TextStyle(
                         color: _ink,
                         fontSize: 12.5,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -685,50 +672,38 @@ class _PageHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 10,
-        left: 12,
-        right: 22,
-        bottom: 12,
+        top: MediaQuery.paddingOf(context).top,
+        left: 8,
+        right: Lumi.gutter,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            onPressed: onBack,
-            tooltip: '返回',
-            icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
-            style: IconButton.styleFrom(
-              fixedSize: const Size(38, 38),
-              padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
-              shape: const CircleBorder(),
+      child: SizedBox(
+        height: 50,
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: onBack,
+              tooltip: '返回',
+              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+              color: Lumi.ink,
+              style: IconButton.styleFrom(
+                fixedSize: const Size(40, 40),
+                padding: EdgeInsets.zero,
+                shape: const CircleBorder(),
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          const Text(
-            '身体数据',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.2,
-              height: 1.2,
+            const SizedBox(width: 4),
+            Text(
+              '身体数据',
+              style: const TextStyle(
+                color: Lumi.ink,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
+                height: 1.2,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -764,7 +739,7 @@ class _EmptyBody extends StatelessWidget {
               style: TextStyle(
                 color: _ink,
                 fontSize: 16,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
               ),
             ),
             const SizedBox(height: 6),
@@ -801,7 +776,7 @@ class _ErrorBody extends StatelessWidget {
               style: TextStyle(
                 color: _ink,
                 fontSize: 15,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
               ),
             ),
             const SizedBox(height: 6),
@@ -816,9 +791,9 @@ class _ErrorBody extends StatelessWidget {
             FilledButton(
               onPressed: onRetry,
               style: FilledButton.styleFrom(
-                backgroundColor: _brand,
+                backgroundColor: Lumi.ctaBottom,
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(Lumi.radiusPill),
                 ),
               ),
               child: const Text('重新加载'),
@@ -855,24 +830,11 @@ class _RecordCta extends StatelessWidget {
           ),
         ],
       ),
-      child: SizedBox(
-        height: 50,
-        child: FilledButton.icon(
-          key: const Key('record-body-metrics'),
-          onPressed: onTap,
-          icon: const Icon(Icons.add_rounded, size: 19),
-          label: const Text(
-            '记录今日身体数据',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800),
-          ),
-          style: FilledButton.styleFrom(
-            backgroundColor: _brand,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(15),
-            ),
-          ),
-        ),
+      child: LumiPrimaryButton(
+        key: const Key('record-body-metrics'),
+        label: '记录今日身体数据',
+        icon: Icons.add_rounded,
+        onPressed: onTap,
       ),
     );
   }
@@ -993,7 +955,7 @@ class _RecordBodyMetricsSheetState extends State<_RecordBodyMetricsSheet> {
                       style: TextStyle(
                         color: _ink,
                         fontSize: 17,
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
                   ),
@@ -1076,11 +1038,11 @@ class _RecordBodyMetricsSheetState extends State<_RecordBodyMetricsSheet> {
                   key: const Key('save-body-metrics'),
                   onPressed: _saving ? null : _save,
                   style: FilledButton.styleFrom(
-                    backgroundColor: _brand,
-                    disabledBackgroundColor: _line,
+                    backgroundColor: Lumi.ctaBottom,
+                    disabledBackgroundColor: Lumi.subtleHover,
                     foregroundColor: Colors.white,
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(15),
+                      borderRadius: BorderRadius.circular(Lumi.radiusPill),
                     ),
                   ),
                   child: _saving
@@ -1096,7 +1058,7 @@ class _RecordBodyMetricsSheetState extends State<_RecordBodyMetricsSheet> {
                           '保存',
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                 ),
@@ -1137,30 +1099,14 @@ class _RecordBodyMetricsSheetState extends State<_RecordBodyMetricsSheet> {
   }
 }
 
-const _cardShadow = [
-  BoxShadow(
-    color: Color(0x330E1726),
-    blurRadius: 16,
-    offset: Offset(0, 8),
-    spreadRadius: -14,
-  ),
-];
-
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _mint = Color(0xFFE8F9F3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
-const _danger = Color(0xFFE2534B);
-
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _field = Lumi.subtle;
+const _mint = Lumi.skyTint;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.accent;
+const _blue = Lumi.accent;
+const _danger = Lumi.danger;

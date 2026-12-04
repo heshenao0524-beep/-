@@ -6,6 +6,7 @@ import '../../api/business/schedule_api.dart';
 import '../../api/system/dict/dict_service.dart';
 import '../../app/app_tabs.dart';
 import '../../app/home_refresh.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../models/dict_item.dart';
 import '../../models/exercise.dart';
@@ -113,7 +114,7 @@ class _ExerciseLibraryPageState extends State<ExerciseLibraryPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -506,59 +507,29 @@ class _LibraryHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
+    return Padding(
       padding: EdgeInsets.fromLTRB(
         _ExerciseLibraryPageState._gutter,
-        MediaQuery.paddingOf(context).top + 18,
+        MediaQuery.paddingOf(context).top + 14,
         _ExerciseLibraryPageState._gutter,
-        22,
-      ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
+        0,
       ),
       child: const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'MOVEMENT LIBRARY',
+            '动作库',
             style: TextStyle(
-              color: _brandSoft,
-              fontSize: 9,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.9,
-              height: 1.2,
+              color: _ink,
+              fontSize: 26,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.5,
             ),
           ),
-          SizedBox(height: 10),
+          SizedBox(height: 4),
           Text(
             '找到适合你的动作',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 25,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.7,
-              height: 1.2,
-            ),
-          ),
-          SizedBox(height: 8),
-          Text(
-            '学会动作，让每一次训练更有把握。',
-            style: TextStyle(
-              color: Color(0x94FFFFFF),
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              height: 1.5,
-            ),
+            style: TextStyle(color: Lumi.inkSecondary, fontSize: 14),
           ),
         ],
       ),
@@ -611,17 +582,9 @@ class _SearchBoxState extends State<_SearchBox> {
       padding: const EdgeInsets.symmetric(horizontal: 13),
       decoration: BoxDecoration(
         color: _focused ? Colors.white : _field,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _focused ? _brand : _line, width: 1.5),
-        boxShadow: _focused
-            ? const [
-                BoxShadow(
-                  color: Color(0x1F00C48C),
-                  blurRadius: 0,
-                  spreadRadius: 4,
-                ),
-              ]
-            : null,
+        borderRadius: BorderRadius.circular(Lumi.radiusPill),
+        border: Border.all(color: _focused ? _brand : Lumi.border),
+        boxShadow: Lumi.shadowXs,
       ),
       child: Row(
         children: [
@@ -639,7 +602,7 @@ class _SearchBoxState extends State<_SearchBox> {
               onTapOutside: (_) => _focusNode.unfocus(),
               style: const TextStyle(
                 color: _ink,
-                fontSize: 12.5,
+                fontSize: 14,
                 fontWeight: FontWeight.w500,
               ),
               cursorColor: _brandInk,
@@ -654,7 +617,7 @@ class _SearchBoxState extends State<_SearchBox> {
                 hintText: '搜索动作、器械或部位',
                 hintStyle: TextStyle(
                   color: _hint,
-                  fontSize: 12.5,
+                  fontSize: 14,
                   fontWeight: FontWeight.w500,
                 ),
               ),
@@ -689,16 +652,7 @@ class _EquipmentChip extends StatelessWidget {
         color: selected ? null : _field,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: selected ? Colors.transparent : _line),
-        boxShadow: selected
-            ? const [
-                BoxShadow(
-                  color: Color(0xD900C48C),
-                  blurRadius: 20,
-                  offset: Offset(0, 10),
-                  spreadRadius: -12,
-                ),
-              ]
-            : null,
+        boxShadow: selected ? Lumi.shadowSm : null,
       ),
       child: Material(
         color: Colors.transparent,
@@ -717,8 +671,8 @@ class _EquipmentChip extends StatelessWidget {
               label,
               style: TextStyle(
                 color: selected ? Colors.white : _body,
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
                 height: 1.2,
               ),
             ),
@@ -745,7 +699,7 @@ class _CategoryRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 64,
+      width: 68,
       padding: const EdgeInsets.only(right: 3),
       decoration: const BoxDecoration(
         border: Border(right: BorderSide(color: _line)),
@@ -822,10 +776,10 @@ class _CategoryButton extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         color: selected ? _brandInk : _body,
-                        fontSize: 11.5,
+                        fontSize: 13,
                         fontWeight: selected
-                            ? FontWeight.w800
-                            : FontWeight.w600,
+                            ? FontWeight.w700
+                            : FontWeight.w500,
                       ),
                     ),
                   ),
@@ -883,8 +837,8 @@ class _MovementList extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: _ink,
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -893,8 +847,8 @@ class _MovementList extends StatelessWidget {
                 '${rows.length} 个动作',
                 style: const TextStyle(
                   color: _hint,
-                  fontSize: 9.5,
-                  fontWeight: FontWeight.w600,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w500,
                 ),
               ),
             ],
@@ -964,9 +918,9 @@ class _MovementTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: _ink,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w700,
-                        height: 1.5,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
+                        height: 1.4,
                       ),
                     ),
                     if (row.meta.isNotEmpty) ...[
@@ -976,8 +930,8 @@ class _MovementTile extends StatelessWidget {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: _hint,
-                          fontSize: 10.5,
+                          color: Lumi.inkSecondary,
+                          fontSize: 12.5,
                           height: 1.3,
                         ),
                       ),
@@ -1011,10 +965,10 @@ class _AddTodayButton extends StatelessWidget {
       onTap: onTap,
       behavior: HitTestBehavior.opaque,
       child: Container(
-        width: 32,
-        height: 32,
+        width: 34,
+        height: 34,
         decoration: BoxDecoration(
-          color: enabled ? _mint : _line.withAlpha(130),
+          color: enabled ? _mint : Lumi.subtle,
           shape: BoxShape.circle,
           border: Border.all(color: enabled ? _brand.withAlpha(80) : _line),
         ),
@@ -1042,16 +996,16 @@ class _ExerciseThumb extends StatelessWidget {
       thumb.isNotEmpty ? exercise.thumbUrl : exercise.imageUrl,
     );
     final fallback = Center(
-      child: Icon(Icons.fitness_center_rounded, size: 28, color: tint.$2),
+      child: Icon(Icons.fitness_center_rounded, size: 24, color: tint.$2),
     );
 
     return Container(
-      width: 69,
-      height: 80,
+      width: 52,
+      height: 52,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         color: tint.$1,
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: BorderRadius.circular(Lumi.radiusSm),
       ),
       child: url.isEmpty
           ? fallback
@@ -1133,7 +1087,7 @@ class _EmptyMovements extends StatelessWidget {
             textAlign: TextAlign.center,
             style: const TextStyle(
               color: _ink,
-              fontSize: 12.5,
+              fontSize: 14,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -1141,7 +1095,7 @@ class _EmptyMovements extends StatelessWidget {
           Text(
             hint,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: _hint, fontSize: 10.5, height: 1.5),
+            style: const TextStyle(color: _hint, fontSize: 12.5, height: 1.5),
           ),
         ],
       ),
@@ -1226,7 +1180,7 @@ class _LibraryError extends StatelessWidget {
               maxLines: 3,
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: _hint, fontSize: 11.5, height: 1.5),
+              style: const TextStyle(color: _hint, fontSize: 13, height: 1.5),
             ),
             const SizedBox(height: 14),
             OutlinedButton(
@@ -1246,37 +1200,23 @@ class _LibraryError extends StatelessWidget {
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _brandSoft = Color(0xFF7BE7C7);
-const _blue = Color(0xFF2E7CF6);
-const _mint = Color(0xFFE8F9F3);
-const _sky = Color(0xFFEAF2FE);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _field = Lumi.surface;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.skyTintInk;
+const _mint = Lumi.skyTint;
+const _sky = Lumi.subtle;
 
-/// 缩略图配色：品牌薄荷、天蓝、暖沙三色循环。
+/// 缩略图配色：天蓝、浅灰、暖色循环。
 const List<(Color, Color)> _thumbStyles = [
   (_mint, _brandInk),
-  (_sky, _blue),
-  (Color(0xFFFFF3EA), Color(0xFFE08A4B)),
+  (_sky, Lumi.inkSecondary),
+  (Lumi.warmSoft, Lumi.warm),
 ];
 
-/// 品牌青绿 → 品牌蓝，用于筛选选中态、分类指示条。
-const _ctaGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-/// 深色 Hero：偏垂直的 158°，与设计稿一致。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+/// 深色渐变，用于筛选选中态。
+const _ctaGradient = Lumi.ctaGradient;

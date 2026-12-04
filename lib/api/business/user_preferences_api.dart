@@ -19,7 +19,8 @@ class UserPreferencesApi {
     if (data is Map) {
       return UserPreferences.fromJson(Map<String, Object?>.from(data));
     }
-    return const UserPreferences();
+    if (response.containsKey('data') && data == null) return const UserPreferences();
+    throw const LiNaRequestException('服务端未返回用户偏好');
   }
 
   Future<void> saveMine(UserPreferences preferences) async {

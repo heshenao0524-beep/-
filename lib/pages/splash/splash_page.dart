@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/app_session.dart';
+import '../../app/lumi_design.dart';
 import '../../app/privacy_consent.dart';
 import '../auth/auth_page.dart';
 import '../shell/main_shell.dart';
@@ -126,18 +127,41 @@ class _SplashPageState extends State<SplashPage> {
   Widget build(BuildContext context) {
     final showConsent = _consentChecked && !_consented;
     return Scaffold(
-      backgroundColor: const Color(0xFF0B1B2B),
+      backgroundColor: Lumi.canvas,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          Image.asset(
-            'assets/splash.png',
-            // 与原生启动页 gravity="fill" 保持一致，衔接时不跳动
-            fit: BoxFit.fill,
-            gaplessPlayback: true,
+          // 原型欢迎页：吉祥物橱窗 + Lumi 铭牌 + 品牌名 + 一句话。
+          Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(32, 32, 32, 160),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const LumiMedallion(pose: 'curl', size: 200),
+                  const SizedBox(height: 14),
+                  const LumiPill('Lumi'),
+                  const SizedBox(height: 20),
+                  const Text(
+                    '聆悦',
+                    style: TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.5,
+                      color: Lumi.ink,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    '陪你稳稳练好每一次',
+                    style: TextStyle(fontSize: 15, color: Lumi.inkSecondary),
+                  ),
+                ],
+              ),
+            ),
           ),
           if (showConsent) ...[
-            // 底部渐隐，保证白色面板上方的画面不过渡生硬
+            // 底部轻微压暗，让白色同意面板与画面分层。
             Align(
               alignment: Alignment.bottomCenter,
               child: Container(
@@ -147,7 +171,7 @@ class _SplashPageState extends State<SplashPage> {
                   gradient: LinearGradient(
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
-                    colors: [Color(0x000B1B2B), Color(0xE60B1B2B)],
+                    colors: [Color(0x00171A20), Color(0x33171A20)],
                   ),
                 ),
               ),

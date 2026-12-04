@@ -39,7 +39,7 @@ class VideoV1Api {
   /// 兼容 data 为数组或 RuoYi 分页结构（rows / list / records）。
   Future<List<Map<String, dynamic>>> list() async {
     final response = await _client.get('/api/v1/video/list');
-    final items = _extractList(response['data']);
+    final items = _extractList(response['data'] ?? response);
     return [
       for (final item in items)
         if (item is Map) Map<String, dynamic>.from(item),
@@ -59,6 +59,6 @@ class VideoV1Api {
         if (value is List) return value;
       }
     }
-    return const [];
+    throw const LiNaRequestException('列表返回格式不正确');
   }
 }

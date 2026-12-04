@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../api/system/user_api.dart';
 import '../../app/app_session.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../utils/ui.dart';
 import '../auth/auth_page.dart';
@@ -33,7 +34,7 @@ class MinePage extends StatefulWidget {
 
 class _MinePageState extends State<MinePage> {
   /// 设计稿左右留白 22，Hero 以下的内容与它共用。
-  static const _gutter = 22.0;
+  static const _gutter = Lumi.gutter;
 
   /// 头像上传中：直接在头像上盖转圈，不弹全屏 loading 遮罩。
   bool _uploadingAvatar = false;
@@ -45,7 +46,7 @@ class _MinePageState extends State<MinePage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -101,8 +102,7 @@ class _MinePageState extends State<MinePage> {
                         icon: Icons.video_library_outlined,
                         title: '训练视频',
                         subtitle: '回放训练录像，复盘动作细节',
-                        onTap: () =>
-                            _openVideoLibraryOrLogin(context, session),
+                        onTap: () => _openVideoLibraryOrLogin(context, session),
                       ),
                     ],
                   ),
@@ -282,44 +282,34 @@ class _ProfileHero extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Padding(
       padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 10,
-        left: 22,
-        right: 14,
-        bottom: 10,
+        top: MediaQuery.paddingOf(context).top,
+        left: Lumi.gutter,
+        right: Lumi.gutter - 6,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          const Text(
-            '我的',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.2,
-              height: 1.1,
+      child: SizedBox(
+        height: 52,
+        child: Row(
+          children: [
+            const Text(
+              '我的',
+              style: TextStyle(
+                color: Lumi.ink,
+                fontSize: 22,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.35,
+                height: 1.1,
+              ),
             ),
-          ),
-          const Spacer(),
-          _HeaderIconButton(
-            icon: Icons.settings_outlined,
-            tooltip: '设置',
-            onTap: onSettings,
-          ),
-        ],
+            const Spacer(),
+            _HeaderIconButton(
+              icon: Icons.settings_outlined,
+              tooltip: '设置',
+              onTap: onSettings,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -342,12 +332,10 @@ class _HeaderIconButton extends StatelessWidget {
       onPressed: onTap,
       tooltip: tooltip,
       icon: Icon(icon, size: 20),
-      color: Colors.white,
+      color: Lumi.ink,
       style: IconButton.styleFrom(
-        fixedSize: const Size(36, 36),
+        fixedSize: const Size(40, 40),
         padding: EdgeInsets.zero,
-        backgroundColor: const Color(0x14FFFFFF),
-        side: const BorderSide(color: Color(0x33FFFFFF)),
         shape: const CircleBorder(),
       ),
     );
@@ -379,7 +367,7 @@ class _ProfileHead extends StatelessWidget {
 
     return Padding(
       // 设计稿：上 24、下 28，和下方的目标卡拉开层次。
-      padding: const EdgeInsets.only(top: 24, bottom: 28),
+      padding: const EdgeInsets.only(top: 12, bottom: 18),
       child: Row(
         children: [
           _ProfileAvatar(
@@ -401,8 +389,8 @@ class _ProfileHead extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
                       color: _ink,
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
+                      fontSize: 18,
+                      fontWeight: FontWeight.w600,
                       letterSpacing: -0.3,
                       height: 1.25,
                     ),
@@ -416,7 +404,11 @@ class _ProfileHead extends StatelessWidget {
                     '每次开始，都值得被记住。',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: _hint, fontSize: 11.5, height: 1.2),
+                    style: TextStyle(
+                      color: Lumi.inkSecondary,
+                      fontSize: 13,
+                      height: 1.2,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 8),
@@ -484,15 +476,8 @@ class _ProfileAvatar extends StatelessWidget {
               clipBehavior: Clip.antiAlias,
               decoration: const BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: _brandGradient,
-                boxShadow: [
-                  BoxShadow(
-                    color: Color(0xCC00C48C),
-                    blurRadius: 28,
-                    offset: Offset(0, 14),
-                    spreadRadius: -14,
-                  ),
-                ],
+                gradient: Lumi.ctaGradient,
+                boxShadow: Lumi.shadowSm,
               ),
               child: url.isEmpty
                   ? _buildFallbackAvatar()
@@ -574,20 +559,13 @@ class _GoalCard extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       decoration: BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0xD90B1424),
-            blurRadius: 60,
-            offset: Offset(0, 30),
-            spreadRadius: -36,
-          ),
-        ],
+        gradient: Lumi.ctaGradient,
+        borderRadius: BorderRadius.circular(Lumi.radiusLg),
+        boxShadow: Lumi.shadowCta,
       ),
       child: Material(
         color: Colors.transparent,
-        borderRadius: BorderRadius.circular(20),
+        borderRadius: BorderRadius.circular(Lumi.radiusLg),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
           onTap: onTap,
@@ -606,15 +584,15 @@ class _GoalCard extends StatelessWidget {
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: _brand.withAlpha(46),
-                          borderRadius: BorderRadius.circular(6),
+                          color: Lumi.skyPill,
+                          borderRadius: BorderRadius.circular(Lumi.radiusPill),
                         ),
                         // 目标卡暂用设计稿示例文案，后续接个人档案 / 训练计划接口。
                         child: const Text(
                           '当前训练目标',
                           style: TextStyle(
-                            color: _brandSoft,
-                            fontSize: 10,
+                            color: Lumi.skyPillInk,
+                            fontSize: 10.5,
                             fontWeight: FontWeight.w700,
                             height: 1.1,
                           ),
@@ -626,7 +604,7 @@ class _GoalCard extends StatelessWidget {
                         style: TextStyle(
                           color: Colors.white,
                           fontSize: 19,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           letterSpacing: -0.2,
                           height: 1.2,
                         ),
@@ -645,7 +623,11 @@ class _GoalCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Icon(Icons.arrow_forward, size: 20, color: _brandSoft),
+                const Icon(
+                  Icons.arrow_forward,
+                  size: 20,
+                  color: Lumi.darkAccent,
+                ),
               ],
             ),
           ),
@@ -665,22 +647,10 @@ class _SettingsGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      margin: const EdgeInsets.only(top: 19),
-      padding: const EdgeInsets.symmetric(horizontal: 14),
+      margin: const EdgeInsets.only(top: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 18),
       clipBehavior: Clip.antiAlias,
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _line),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x4D0E1726),
-            blurRadius: 20,
-            offset: Offset(0, 8),
-            spreadRadius: -16,
-          ),
-        ],
-      ),
+      decoration: Lumi.cardDecoration(radius: Lumi.radiusLg),
       child: Column(
         children: [
           for (var i = 0; i < items.length; i++) ...[
@@ -707,10 +677,18 @@ class _SettingRow extends StatelessWidget {
       child: InkWell(
         onTap: entry.onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 16),
+          padding: const EdgeInsets.symmetric(vertical: 15),
           child: Row(
             children: [
-              Icon(entry.icon, size: 20, color: _brandInk),
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: Lumi.subtle,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(entry.icon, size: 18, color: Lumi.ink),
+              ),
               const SizedBox(width: 13),
               Expanded(
                 child: Column(
@@ -720,8 +698,8 @@ class _SettingRow extends StatelessWidget {
                       entry.title,
                       style: const TextStyle(
                         color: _ink,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w500,
                         height: 1.2,
                       ),
                     ),
@@ -730,8 +708,8 @@ class _SettingRow extends StatelessWidget {
                       Text(
                         subtitle,
                         style: const TextStyle(
-                          color: _hint,
-                          fontSize: 11,
+                          color: Lumi.inkSecondary,
+                          fontSize: 12,
                           height: 1.2,
                         ),
                       ),
@@ -790,26 +768,8 @@ class _ProfileFooter extends StatelessWidget {
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _brandSoft = Color(0xFF7BE7C7);
-const _blue = Color(0xFF2E7CF6);
-
-/// 品牌青绿 → 品牌蓝，头像底色。
-const _brandGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-/// 深色 Hero：与首页 / 动作库保持同一套角度与色阶。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _brandInk = Lumi.accent;

@@ -64,7 +64,8 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
       final profile = await loader();
       if (!mounted) return;
       // 经验等级只认契约里的四档，脏数据回落到零基础。
-      final level = _experienceOptions.any((o) => o.$1 == profile.experienceLevel)
+      final level =
+          _experienceOptions.any((o) => o.$1 == profile.experienceLevel)
           ? profile.experienceLevel
           : 'beginner';
       setState(() {
@@ -133,9 +134,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
   }
 
   Future<void> _addInjury() async {
-    final text = await Modal.of(
-      context,
-    ).prompt('例如：左膝旧伤、腰肌劳损', title: '添加伤病');
+    final text = await Modal.of(context).prompt('例如：左膝旧伤、腰肌劳损', title: '添加伤病');
     final injury = text?.trim() ?? '';
     final profile = _profile;
     if (injury.isEmpty || profile == null || !mounted) return;
@@ -507,7 +506,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
             borderRadius: BorderRadius.circular(16),
             boxShadow: const [
               BoxShadow(
-                color: Color(0x3300C48C),
+                color: Color(0x38161A22),
                 blurRadius: 18,
                 spreadRadius: -10,
                 offset: Offset(0, 8),
@@ -612,7 +611,7 @@ class _Card extends StatelessWidget {
         border: Border.all(color: _line),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x1F0E1726),
+            color: Color(0x14163266),
             blurRadius: 20,
             offset: Offset(0, 8),
             spreadRadius: -14,
@@ -699,28 +698,24 @@ class _ChoiceChip extends StatelessWidget {
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _mint = Color(0xFFE8F9F3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
+const _bg = Color(0xFFF5F7FB);
+const _ink = Color(0xFF171A20);
+const _body = Color(0xFF5E6673);
+const _hint = Color(0xFF9098A6);
+const _line = Color(0xFFE8EDF4);
+const _field = Color(0xFFF5F7FB);
+const _mint = Color(0xFFE6F0FE);
+const _brand = Color(0xFF2563EB);
+const _brandInk = Color(0xFF1B58B8);
 
 /// 柔和渐变底：薄荷绿 → 浅灰蓝 → 淡蓝，区别于深色 Hero 页。
 const _softGradient = LinearGradient(
-  colors: [Color(0xFFE6F6EF), Color(0xFFF4F7FB), Color(0xFFECF3FD)],
-  stops: [0, 0.45, 1],
-  begin: Alignment.topCenter,
-  end: Alignment.bottomCenter,
+  colors: [Color(0xFFF5F7FB), Color(0xFFF5F7FB)],
 );
 
 /// 品牌青绿 → 品牌蓝，保存主按钮。
 const _brandGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
+  colors: [Color(0xFF2A2E37), Color(0xFF171A20)],
+  begin: Alignment.topCenter,
+  end: Alignment.bottomCenter,
 );

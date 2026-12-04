@@ -96,12 +96,17 @@ flutter:
   # included with your application, so that you can use the icons in
   # the material Icons class.
   uses-material-design: true
+  # Lumi 吉祥物双臂 / 哑铃的光线步进着色器
+  shaders:
+    - shaders/lumi_arms.frag
   assets:
     - .env
     # 启动页图片
     - assets/splash.png
     # 默认用户头像（用户未设置头像时展示）
     - assets/user_avatar.png
+    # Lumi 原型 UI：吉祥物姿态图
+    - assets/lumi/
     # 训练默认 640，保留 320；离线语音示例模型不进入正式应用包。
     - assets/models/yolo26n-pose-640.tflite
     - assets/models/yolo26n-pose-320.tflite

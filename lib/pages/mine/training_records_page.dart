@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 
 import '../../api/v1/report_v1_api.dart';
-import '../../coach/local_report_store.dart';
+import '../../coach/training_records.dart';
+import '../../coach/training_journal.dart';
+import '../../app/app_session.dart';
 import '../../models/v1/training_report.dart';
 import '../../utils/ui.dart';
 import '../session/video_review_page.dart';
@@ -15,7 +19,8 @@ import '../../video/training_video_store.dart';
 /// （详情），一条记录 = 一次训练。时间段筛选在本机完成，列表按训练日期倒序。
 /// 接口拿不到时用本机的训练记录（训练结束时落的那一份），两边按 id 去重。
 class TrainingRecordsPage extends StatefulWidget {
-  const TrainingRecordsPage({super.key, this.api, this.now});
+  const TrainingRecordsPage({super.key, this.api, this.now, this.journal});
+  final TrainingJournal? journal;
 
   /// 报告接口，默认走 [ReportV1Api.instance]，测试可注入。
   final ReportV1Api? api;
@@ -34,7 +39,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   /// 时间段只提供「近 7 天 / 近 30 天」两个选项。
   static const _quickRangeOptions = [_QuickRange.last7, _QuickRange.last30];
 
-  Map<String,String?> _localArchives = const {};
+  Map<String, String?> _localArchives = const {};
   List<TrainingReport> _items = const [];
   bool _loading = true;
   String? _error;
@@ -59,14 +64,20 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final local = await LocalReportStore.instance.list();
+    final owner = AppSession.current?.id ?? '';
+    var local = <TrainingReport>[];
     List<TrainingReport> reports;
     String? failure;
     try {
+      local = await deviceReports(owner, journal: widget.journal);
+    } catch (error, stackTrace) {
+      logUiError('本机训练记录暂不可读', error, stackTrace);
+    }
+    if (!mounted || (AppSession.current?.id ?? '') != owner) return;
+    try {
       final remote = await _api.list();
       // 服务端有的记录不重复：本机也存了同 id 的那一份时只算一次。
-      final ids = {for (final r in remote) r.id};
-      reports = [...remote, ...local.where((r) => !ids.contains(r.id))];
+      reports = mergeTrainingReports(local, remote);
     } catch (error, stackTrace) {
       // 报告接口没上线 / 断网：先看本机的训练记录，一条都没有才提示。
       logUiError('加载训练记录失败', error, stackTrace);
@@ -76,15 +87,17 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     if (!mounted) {
       return;
     }
+    if ((AppSession.current?.id ?? '') != owner) return;
     // 日期解析失败的记录排在最后，保证列表整体仍按日期倒序。
-    final sorted = [...reports]..sort((a, b) {
-      final da = _reportDate(a);
-      final db = _reportDate(b);
-      if (da == null && db == null) return 0;
-      if (da == null) return 1;
-      if (db == null) return -1;
-      return db.compareTo(da);
-    });
+    final sorted = [...reports]
+      ..sort((a, b) {
+        final da = DateTime.tryParse(a.date.replaceAll('/', '-'));
+        final db = DateTime.tryParse(b.date.replaceAll('/', '-'));
+        if (da == null && db == null) return 0;
+        if (da == null) return 1;
+        if (db == null) return -1;
+        return db.compareTo(da);
+      });
     setState(() {
       _localArchives = {for (final r in local) r.id: r.localVideoArchiveId};
       _items = sorted;
@@ -104,7 +117,8 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     if (parsed == null) {
       return null;
     }
-    return DateTime(parsed.year, parsed.month, parsed.day);
+    final day = parsed.toLocal();
+    return DateTime(day.year, day.month, day.day);
   }
 
   void _selectQuickRange(_QuickRange range) {
@@ -134,9 +148,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     final begin = _today.subtract(Duration(days: _quickRange.days));
     return _items.where((report) {
       final date = _reportDate(report);
-      return date != null &&
-          !date.isBefore(begin) &&
-          !date.isAfter(_today);
+      return date != null && !date.isBefore(begin) && !date.isAfter(_today);
     }).toList();
   }
 
@@ -179,10 +191,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
   }
 
   Set<DateTime> get _monthTrainedDates {
-    return _monthReports
-        .map(_reportDate)
-        .whereType<DateTime>()
-        .toSet();
+    return _monthReports.map(_reportDate).whereType<DateTime>().toSet();
   }
 
   int get _monthlySessions => _monthTrainedDates.length;
@@ -195,8 +204,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
 
   /// 连续训练天数：从今天（或昨天）往前数。
   int get _streakDays {
-    final dates =
-        _items.map(_reportDate).whereType<DateTime>().toSet();
+    final dates = _items.map(_reportDate).whereType<DateTime>().toSet();
     if (dates.isEmpty) {
       return 0;
     }
@@ -221,7 +229,11 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     final archive = _localArchives[report.id];
     TrainingVideoPlan? plan;
     if (archive != null) {
-      try { plan = await TrainingVideoStore().planForExecution(archive); } catch (_) { /* 云端视频仍可单独回放。 */ }
+      try {
+        plan = await TrainingVideoStore().planForExecution(archive);
+      } catch (_) {
+        /* 云端视频仍可单独回放。 */
+      }
       if (!mounted) return;
     }
     await showModalBottomSheet<void>(
@@ -231,7 +243,9 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
       builder: (_) => _ReportDetailSheet(
         report: report,
         localPlan: plan,
-        loader: report.id.isEmpty ? null : _api.detail,
+        loader: report.id.isEmpty || report.setFacts.isNotEmpty
+            ? null
+            : _api.detail,
       ),
     );
   }
@@ -251,38 +265,16 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     );
   }
 
-  BoxDecoration get _cardDecoration => BoxDecoration(
-    color: Colors.white,
-    borderRadius: BorderRadius.circular(17),
-    border: Border.all(color: _line),
-    boxShadow: const [
-      BoxShadow(
-        color: Color(0x1A0E1726),
-        blurRadius: 18,
-        offset: Offset(0, 8),
-        spreadRadius: -14,
-      ),
-    ],
-  );
+  BoxDecoration get _cardDecoration =>
+      Lumi.cardDecoration(radius: Lumi.radiusLg);
 
   Widget _buildMonthSummaryCard() {
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 17, 18, 17),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF123B32), Color(0xFF1B5A48)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x33123B32),
-            blurRadius: 22,
-            offset: Offset(0, 10),
-            spreadRadius: -12,
-          ),
-        ],
+        gradient: Lumi.ctaGradient,
+        borderRadius: BorderRadius.circular(Lumi.radiusLg),
+        boxShadow: Lumi.shadowCta,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -304,7 +296,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
                   style: const TextStyle(
                     color: Colors.white,
                     fontSize: 26,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                     height: 1.1,
                   ),
                 ),
@@ -339,7 +331,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(icon, size: 14, color: const Color(0xFFFFD37A)),
+        Icon(icon, size: 14, color: Lumi.darkAccent),
         const SizedBox(width: 4),
         Text(
           label,
@@ -399,7 +391,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
                 style: const TextStyle(
                   color: _ink,
                   fontSize: 13.5,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
               const Spacer(),
@@ -430,7 +422,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -470,19 +462,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
     final summary = _loading ? '正在加载…' : '共 ${_filteredItems.length} 条记录';
     return Container(
       padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: _line),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x4D0E1726),
-            blurRadius: 20,
-            offset: Offset(0, 8),
-            spreadRadius: -16,
-          ),
-        ],
-      ),
+      decoration: Lumi.cardDecoration(radius: Lumi.radiusLg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -493,7 +473,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
                 style: TextStyle(
                   color: _ink,
                   fontSize: 15,
-                  fontWeight: FontWeight.w800,
+                  fontWeight: FontWeight.w600,
                   height: 1.2,
                 ),
               ),
@@ -566,7 +546,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
               style: const TextStyle(
                 color: _ink,
                 fontSize: 16,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
               ),
             ),
             const Spacer(),
@@ -614,9 +594,7 @@ class _TrainingRecordsPageState extends State<TrainingRecordsPage> {
         ),
       ),
       SliverToBoxAdapter(
-        child: SizedBox(
-          height: 24 + MediaQuery.paddingOf(context).bottom,
-        ),
+        child: SizedBox(height: 24 + MediaQuery.paddingOf(context).bottom),
       ),
     ];
   }
@@ -645,50 +623,38 @@ class _PageHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 10,
-        left: 12,
-        right: 22,
-        bottom: 12,
+        top: MediaQuery.paddingOf(context).top,
+        left: 8,
+        right: Lumi.gutter,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          IconButton(
-            onPressed: onBack,
-            tooltip: '返回',
-            icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
-            style: IconButton.styleFrom(
-              fixedSize: const Size(38, 38),
-              padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
-              shape: const CircleBorder(),
+      child: SizedBox(
+        height: 50,
+        child: Row(
+          children: [
+            IconButton(
+              onPressed: onBack,
+              tooltip: '返回',
+              icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
+              color: Lumi.ink,
+              style: IconButton.styleFrom(
+                fixedSize: const Size(40, 40),
+                padding: EdgeInsets.zero,
+                shape: const CircleBorder(),
+              ),
             ),
-          ),
-          const SizedBox(width: 10),
-          Text(
-            title,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.2,
-              height: 1.2,
+            const SizedBox(width: 4),
+            Text(
+              title,
+              style: const TextStyle(
+                color: Lumi.ink,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.2,
+                height: 1.2,
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -797,6 +763,12 @@ class _ReportCard extends StatelessWidget {
     final day = trained == null ? '—' : trained.day.toString().padLeft(2, '0');
     final meta = '${report.totalSets} 组 · ${report.totalReps} 次';
     final tags = <Widget>[
+      if (report.fromJournal)
+        _Tag(
+          label: report.verified ? '已同步' : '本机记录 · 待同步',
+          color: _blue,
+          background: _sky,
+        ),
       if (report.errorCount > 0)
         _Tag(
           label: '错误 ${report.errorCount} 次',
@@ -809,16 +781,12 @@ class _ReportCard extends StatelessWidget {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(15),
-        border: Border.all(color: _line),
-      ),
+      decoration: Lumi.cardDecoration(),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
           onTap: onTap,
-          borderRadius: BorderRadius.circular(15),
+          borderRadius: BorderRadius.circular(Lumi.radiusMd),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
             child: Row(
@@ -833,7 +801,7 @@ class _ReportCard extends StatelessWidget {
                         style: const TextStyle(
                           color: _ink,
                           fontSize: 18,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           height: 1.1,
                         ),
                       ),
@@ -862,7 +830,7 @@ class _ReportCard extends StatelessWidget {
                         style: const TextStyle(
                           color: _ink,
                           fontSize: 14,
-                          fontWeight: FontWeight.w800,
+                          fontWeight: FontWeight.w600,
                           height: 1.2,
                         ),
                       ),
@@ -953,6 +921,9 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
   bool _loading = false;
   bool _failed = false;
 
+  String _factAction(TrainingReport r, Map<String, dynamic> f) =>
+      r.actions.where((a) => a.code == f['action_code']).firstOrNull?.name ??
+      '${f['action_code'] ?? '动作'}';
   TrainingReport get _report => _detail ?? widget.report;
 
   @override
@@ -1034,7 +1005,7 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
                   style: const TextStyle(
                     color: _ink,
                     fontSize: 16,
-                    fontWeight: FontWeight.w800,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
               ),
@@ -1058,12 +1029,52 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
             children: [
               _detailStat('总组数', '${report.totalSets}'),
               _detailStat('总次数', '${report.totalReps}'),
-              _detailStat('错误', '${report.errorCount}'),
+              _detailStat(
+                '纠错命中',
+                report.setFacts.isNotEmpty &&
+                        !report.setFacts.any(
+                          (s) =>
+                              (s['evaluated_reps'] ?? 0) > 0 ||
+                              (s['errors'] as Map?)?.isNotEmpty == true,
+                        )
+                    ? '未评估'
+                    : '${report.errorCount}',
+              ),
             ],
           ),
           const SizedBox(height: 14),
           Flexible(
-            child: report.actions.isEmpty
+            child: report.setFacts.isNotEmpty
+                ? ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final f in report.setFacts)
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          title: Text(
+                            '${_factAction(report, f)} · 第${f['set']}组 · ${f['reps']}次',
+                          ),
+                          subtitle: Text(
+                            [
+                              if (f['weight_kg'] != null)
+                                '负重 ${f['weight_kg']} kg',
+                              if (f['stopped_early'] == true) '本组提前结束',
+                              if ((f['evaluated_reps'] ?? 0) == 0)
+                                '未记录完整动作评估'
+                              else
+                                '有评估记录：${f['evaluated_reps']} 次',
+                              if (f['errors'] is Map)
+                                for (final e in (f['errors'] as Map).entries)
+                                  '${e.key}：第 ${(e.value is List ? (e.value as List).join('、') : '—')} 次',
+                              if (f['disputed'] is List &&
+                                  (f['disputed'] as List).isNotEmpty)
+                                '用户有异议：${(f['disputed'] as List).join('、')}',
+                            ].join('；'),
+                          ),
+                        ),
+                    ],
+                  )
+                : report.actions.isEmpty
                 ? const Padding(
                     padding: EdgeInsets.symmetric(vertical: 18),
                     child: Text(
@@ -1129,10 +1140,9 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
                 onPressed: () => Navigator.of(context).push(
                   MaterialPageRoute<void>(
                     // 复盘回放：签名 URL 过期时页面内提供重试与网页兜底。
-                    builder: (_) => widget.localPlan != null ? PlanVideoReviewPage(plan: widget.localPlan!) : VideoReviewPage(
-                      videoUrl: videoUrl!,
-                      title: '训练视频复盘',
-                    ),
+                    builder: (_) => widget.localPlan != null
+                        ? PlanVideoReviewPage(plan: widget.localPlan!)
+                        : VideoReviewPage(videoUrl: videoUrl!, title: '训练视频复盘'),
                   ),
                 ),
                 style: OutlinedButton.styleFrom(
@@ -1172,15 +1182,12 @@ class _ReportDetailSheetState extends State<_ReportDetailSheet> {
               style: const TextStyle(
                 color: _ink,
                 fontSize: 18,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
                 height: 1.1,
               ),
             ),
             const SizedBox(height: 4),
-            Text(
-              label,
-              style: const TextStyle(color: _hint, fontSize: 10.5),
-            ),
+            Text(label, style: const TextStyle(color: _hint, fontSize: 10.5)),
           ],
         ),
       ),
@@ -1347,7 +1354,7 @@ class _ErrorView extends StatelessWidget {
                 foregroundColor: _brandInk,
                 side: const BorderSide(color: _line),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(Lumi.radiusPill),
                 ),
               ),
               child: const Text('重试'),
@@ -1412,7 +1419,7 @@ class _CalendarDay extends StatelessWidget {
               color: foreground,
               fontSize: 10.5,
               fontWeight: trained || today || selected
-                  ? FontWeight.w800
+                  ? FontWeight.w600
                   : FontWeight.w500,
             ),
           ),
@@ -1447,23 +1454,17 @@ String _formatDate(DateTime? date) {
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _mint = Color(0xFFE8F9F3);
-const _sky = Color(0xFFEAF2FE);
-const _danger = Color(0xFFF2495C);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _field = Lumi.subtle;
+const _mint = Lumi.skyTint;
+const _sky = Lumi.skyTint;
+const _danger = Lumi.danger;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.accent;
+const _blue = Lumi.accent;
 
 /// 深色 Hero：与首页 / 我的 / 编辑资料保持同一套角度与色阶。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);

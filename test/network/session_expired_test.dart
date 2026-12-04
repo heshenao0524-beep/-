@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -35,6 +36,34 @@ void main() {
 
   tearDown(() async {
     await server.close(force: true);
+  });
+
+  test('late 401 from an old login never expires the new account', () async {
+    final gate = Completer<void>();
+    final seen = Completer<void>();
+    final delayed = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => delayed.close(force: true));
+    delayed.listen((request) async {
+      expect(
+        request.headers.value(HttpHeaders.authorizationHeader),
+        'Bearer first',
+      );
+      seen.complete();
+      await gate.future;
+      request.response.statusCode = 401;
+      await request.response.close();
+    });
+    final client = LiNaApiClient(baseUrl: 'http://127.0.0.1:${delayed.port}')
+      ..authToken = 'first';
+    final old = expectLater(
+      client.get('/old'),
+      throwsA(isA<LiNaSessionExpiredException>()),
+    );
+    await seen.future;
+    client.authToken = 'second';
+    gate.complete();
+    await old;
+    expect(client.authToken, 'second');
   });
 
   test('业务码 401：清 token、通知 UI 并抛会话过期异常', () async {

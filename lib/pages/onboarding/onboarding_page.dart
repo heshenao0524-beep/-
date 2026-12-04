@@ -5,6 +5,7 @@ import '../../api/business/questionnaire_api.dart';
 import '../../api/system/dict/dict_service.dart';
 import '../../api/system/user_api.dart';
 import '../../app/app_session.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../models/dict_item.dart';
 import '../../models/generated_plan.dart';
@@ -697,7 +698,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -832,13 +833,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
   Widget _buildBirthField() {
     return InkWell(
       onTap: _pickBirthMonth,
-      borderRadius: BorderRadius.circular(15),
+      borderRadius: BorderRadius.circular(Lumi.radiusMd),
       child: Container(
         height: 52,
         padding: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(
           color: _field,
-          borderRadius: BorderRadius.circular(15),
+          borderRadius: BorderRadius.circular(Lumi.radiusMd),
           border: Border.all(color: _line),
         ),
         child: Row(
@@ -977,9 +978,9 @@ class _OnboardingPageState extends State<OnboardingPage> {
           Container(
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
-              color: const Color(0xFFFFF4E5),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: const Color(0xFFFFE0B8)),
+              color: Lumi.warmSoft,
+              borderRadius: BorderRadius.circular(Lumi.radiusMd),
+              border: Border.all(color: const Color(0x33D96B27)),
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -987,7 +988,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 const Icon(
                   Icons.warning_amber_rounded,
                   size: 19,
-                  color: Color(0xFFE08A00),
+                  color: Lumi.warm,
                 ),
                 const SizedBox(width: 9),
                 Expanded(
@@ -1022,7 +1023,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: _mint,
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(Lumi.radiusMd),
             ),
             child: const Row(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1084,13 +1085,13 @@ class _OnboardingPageState extends State<OnboardingPage> {
         const _FieldLabel('方便训练的时间'),
         InkWell(
           onTap: _pickPreferredTime,
-          borderRadius: BorderRadius.circular(15),
+          borderRadius: BorderRadius.circular(Lumi.radiusMd),
           child: Container(
             height: 52,
             padding: const EdgeInsets.symmetric(horizontal: 16),
             decoration: BoxDecoration(
               color: _field,
-              borderRadius: BorderRadius.circular(15),
+              borderRadius: BorderRadius.circular(Lumi.radiusMd),
               border: Border.all(color: _line),
             ),
             child: Row(
@@ -1112,7 +1113,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: _mint,
-            borderRadius: BorderRadius.circular(16),
+            borderRadius: BorderRadius.circular(Lumi.radiusMd),
           ),
           child: Row(
             children: [
@@ -1423,7 +1424,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
   }
 
   InputDecoration _fieldDecoration(String hintText) {
-    final radius = BorderRadius.circular(15);
+    final radius = BorderRadius.circular(Lumi.radiusMd);
     OutlineInputBorder border(Color color) => OutlineInputBorder(
       borderRadius: radius,
       borderSide: BorderSide(color: color, width: 1.2),
@@ -1459,71 +1460,43 @@ class _OnboardingHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 10,
-        left: 12,
-        right: 22,
-        bottom: 12,
+        top: MediaQuery.paddingOf(context).top + 8,
+        left: 8,
+        right: Lumi.gutter,
+        bottom: 10,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
+      color: Lumi.canvas,
       child: Row(
         children: [
           IconButton(
             onPressed: onBack,
             tooltip: '返回',
-            icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
-            style: IconButton.styleFrom(
-              fixedSize: const Size(38, 38),
-              padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
-              shape: const CircleBorder(),
-            ),
+            icon: const Icon(Icons.arrow_back_rounded, size: 22),
+            color: Lumi.ink,
           ),
+          const SizedBox(width: 2),
+          const LumiAvatar(size: 36),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
               title,
               style: const TextStyle(
-                color: Colors.white,
-                fontSize: 20,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.2,
+                color: Lumi.ink,
+                fontSize: 19,
+                fontWeight: FontWeight.w600,
+                letterSpacing: -0.3,
                 height: 1.2,
-              ),
-            ),
-          ),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-            decoration: BoxDecoration(
-              color: const Color(0x1AFFFFFF),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0x33FFFFFF)),
-            ),
-            child: const Text(
-              'AI 定制',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 10,
-                fontWeight: FontWeight.w700,
               ),
             ),
           ),
           const SizedBox(width: 10),
           Text(
             '${step + 1}/5',
-            style: const TextStyle(color: Color(0xB3FFFFFF), fontSize: 11),
+            style: const TextStyle(
+              color: Lumi.inkMuted,
+              fontSize: 13,
+              fontFeatures: Lumi.numFontFeatures,
+            ),
           ),
         ],
       ),
@@ -1679,8 +1652,8 @@ class _WeekdayChip extends StatelessWidget {
         duration: const Duration(milliseconds: 160),
         height: 44,
         decoration: BoxDecoration(
-          color: selected ? _mint : Colors.white,
-          borderRadius: BorderRadius.circular(12),
+          color: selected ? _mint : Lumi.surface,
+          borderRadius: BorderRadius.circular(Lumi.radiusPill),
           border: Border.all(color: selected ? _brand : _line, width: 1.4),
         ),
         child: Center(
@@ -1717,8 +1690,8 @@ class _ChipButton extends StatelessWidget {
         duration: const Duration(milliseconds: 160),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: selected ? _mint : Colors.white,
-          borderRadius: BorderRadius.circular(12),
+          color: selected ? _mint : Lumi.surface,
+          borderRadius: BorderRadius.circular(Lumi.radiusPill),
           border: Border.all(color: selected ? _brand : _line, width: 1.4),
         ),
         child: Text(
@@ -1751,13 +1724,13 @@ class _GoalCard extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(Lumi.radiusMd),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.fromLTRB(14, 14, 12, 14),
           decoration: BoxDecoration(
-            color: selected ? _mint.withAlpha(150) : Colors.white,
-            borderRadius: BorderRadius.circular(16),
+            color: selected ? _mint.withAlpha(150) : Lumi.surface,
+            borderRadius: BorderRadius.circular(Lumi.radiusMd),
             border: Border.all(color: selected ? _brand : _line, width: 1.4),
           ),
           child: Row(
@@ -1871,15 +1844,8 @@ class _PlanHeroCard extends StatelessWidget {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: _brandGradient,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x4D00C48C),
-            blurRadius: 28,
-            offset: Offset(0, 14),
-            spreadRadius: -14,
-          ),
-        ],
+        borderRadius: BorderRadius.circular(Lumi.radiusLg),
+        boxShadow: Lumi.shadowCta,
       ),
       child: Row(
         children: [
@@ -1944,7 +1910,7 @@ class _PlanMetricsCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Lumi.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: _line),
         boxShadow: _cardShadow,
@@ -1978,7 +1944,7 @@ class _PlanScheduleCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 16, 14, 6),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Lumi.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: _line),
         boxShadow: _cardShadow,
@@ -2024,7 +1990,7 @@ class _PlanItemsCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Lumi.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: _line),
         boxShadow: _cardShadow,
@@ -2080,7 +2046,7 @@ class _PlanNoteCard extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: Lumi.surface,
         borderRadius: BorderRadius.circular(18),
         border: Border.all(color: _line),
         boxShadow: _cardShadow,
@@ -2186,20 +2152,13 @@ class _PrimaryButton extends StatelessWidget {
       opacity: onPressed == null ? 0.6 : 1,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          gradient: _brandGradient,
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x5200C48C),
-              blurRadius: 28,
-              spreadRadius: -14,
-              offset: Offset(0, 14),
-            ),
-          ],
+          gradient: Lumi.ctaGradient,
+          borderRadius: BorderRadius.circular(Lumi.radiusPill),
+          boxShadow: Lumi.shadowCta,
         ),
         child: SizedBox(
           width: double.infinity,
-          height: 54,
+          height: 52,
           child: FilledButton(
             onPressed: onPressed,
             style: FilledButton.styleFrom(
@@ -2209,17 +2168,11 @@ class _PrimaryButton extends StatelessWidget {
               disabledForegroundColor: Colors.white,
               elevation: 0,
               shadowColor: Colors.transparent,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16),
-              ),
+              shape: const StadiumBorder(),
             ),
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 15.5,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 1,
-              ),
+              style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
             ),
           ),
         ),
@@ -2246,35 +2199,16 @@ const _inputStyle = TextStyle(
 
 const _unitStyle = TextStyle(color: _hint, fontSize: 11.5);
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _mint = Color(0xFFE8F9F3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.border;
+const _field = Lumi.surface;
+const _mint = Lumi.skyTint;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.skyTintInk;
 
-const _cardShadow = [
-  BoxShadow(
-    color: Color(0x330E1726),
-    blurRadius: 16,
-    offset: Offset(0, 8),
-    spreadRadius: -14,
-  ),
-];
+const _cardShadow = Lumi.shadowCard;
 
-const _brandGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _brandGradient = Lumi.ctaGradient;

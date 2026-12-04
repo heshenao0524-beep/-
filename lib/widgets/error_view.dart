@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../app/lumi_design.dart';
+
 class ErrorView extends StatelessWidget {
   const ErrorView({super.key, required this.message});
 
@@ -10,7 +12,11 @@ class ErrorView extends StatelessWidget {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
-        child: Text(message, textAlign: TextAlign.center),
+        child: Text(
+          message,
+          textAlign: TextAlign.center,
+          style: const TextStyle(color: Lumi.inkSecondary),
+        ),
       ),
     );
   }

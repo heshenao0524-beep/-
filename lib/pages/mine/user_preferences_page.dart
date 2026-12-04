@@ -264,7 +264,7 @@ class _RecordCard extends StatelessWidget {
             border: Border.all(color: _line),
             boxShadow: const [
               BoxShadow(
-                color: Color(0x330E1726),
+                color: Color(0x14163266),
                 blurRadius: 16,
                 offset: Offset(0, 8),
                 spreadRadius: -14,
@@ -378,30 +378,18 @@ class _PageHeader extends StatelessWidget {
         right: 22,
         bottom: 12,
       ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
       child: Row(
         children: [
           IconButton(
             onPressed: onBack,
             tooltip: '返回',
             icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
+            color: Color(0xFF171A20),
             style: IconButton.styleFrom(
               fixedSize: const Size(38, 38),
               padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
+              backgroundColor: Colors.white,
+              side: const BorderSide(color: Color(0x0F0F1C34)),
               shape: const CircleBorder(),
             ),
           ),
@@ -409,9 +397,9 @@ class _PageHeader extends StatelessWidget {
           const Text(
             '用户偏好',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
+              color: Color(0xFF171A20),
+              fontSize: 18,
+              fontWeight: FontWeight.w700,
               letterSpacing: 0.2,
               height: 1.2,
             ),
@@ -518,18 +506,11 @@ class _ErrorBody extends StatelessWidget {
   }
 }
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _mint = Color(0xFFE8F9F3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _bg = Color(0xFFF5F7FB);
+const _ink = Color(0xFF171A20);
+const _body = Color(0xFF5E6673);
+const _hint = Color(0xFF9098A6);
+const _line = Color(0xFFE8EDF4);
+const _mint = Color(0xFFE6F0FE);
+const _brand = Color(0xFF2563EB);
+const _brandInk = Color(0xFF1B58B8);

@@ -59,7 +59,9 @@ UserMemory mergeMemory(
       for (final s in [...local.summaries, ...remote.summaries])
         if (clearedAt == null || s.at.isAfter(clearedAt)) s,
     ],
-    (s) => '${s.source.name}|${s.at.toUtc().toIso8601String()}|${s.text}',
+    (s) =>
+        s.trainingId ??
+        '${s.source.name}|${s.at.toUtc().toIso8601String()}|${s.text}',
     (a, b) => a.at.compareTo(b.at),
     limits.maxSummaries,
   );
@@ -69,6 +71,7 @@ UserMemory mergeMemory(
         if (clearedAt == null || h.date.isAfter(clearedAt)) h,
     ],
     (h) =>
+        h.factId ??
         '${h.exerciseCode}|${h.date.toUtc().toIso8601String()}|${h.setIndex}|${h.reps}',
     (a, b) => a.date.compareTo(b.date),
     limits.maxHistory,

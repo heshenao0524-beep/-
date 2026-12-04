@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../api/login_api.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../utils/ui.dart';
 import '../../utils/validators.dart';
@@ -118,7 +119,7 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
-      backgroundColor: Colors.white,
+      backgroundColor: Lumi.canvas,
       appBar: AppBar(title: const Text('找回密码')),
       body: SafeArea(
         child: Form(
@@ -175,11 +176,12 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                           ? null
                           : _sendCode,
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: theme.colorScheme.primary,
+                        backgroundColor: Lumi.skyTint,
+                        foregroundColor: Lumi.skyTintInk,
+                        disabledBackgroundColor: Lumi.subtle,
+                        side: BorderSide.none,
                         padding: const EdgeInsets.symmetric(horizontal: 14),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(16),
-                        ),
+                        shape: const StadiumBorder(),
                       ),
                       child: Text(
                         _countdown > 0 ? '${_countdown}s' : '获取验证码',
@@ -215,9 +217,9 @@ class _ForgotPasswordPageState extends State<ForgotPasswordPage> {
                 onFieldSubmitted: (_) => _submit(),
               ),
               const SizedBox(height: 28),
-              FilledButton(
+              LumiPrimaryButton(
+                label: _isSubmitting ? '提交中...' : '重置密码',
                 onPressed: _isSubmitting ? null : _submit,
-                child: Text(_isSubmitting ? '提交中...' : '重置密码'),
               ),
             ],
           ),

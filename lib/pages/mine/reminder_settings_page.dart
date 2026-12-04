@@ -76,7 +76,8 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       final local = await _store!.load();
       LinaSettings? contract;
       try {
-        contract = await (widget.settingsLoader ?? MemoryProvider.loadSettings)();
+        contract =
+            await (widget.settingsLoader ?? MemoryProvider.loadSettings)();
       } catch (_) {
         contract = null; // 拉取失败：沿用本机值，不用默认值覆盖用户的选择
       }
@@ -354,7 +355,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
           value: _settings.reminderCallEnabled,
           onChanged: _onSwitch,
           activeThumbColor: Colors.white,
-          activeTrackColor: const Color(0xFF34C759),
+          activeTrackColor: const Color(0xFF171A20),
         ),
       ],
     ),
@@ -407,7 +408,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
                     : _s.copyWith(clearQuiet: true),
               ),
               activeThumbColor: Colors.white,
-              activeTrackColor: const Color(0xFF34C759),
+              activeTrackColor: const Color(0xFF171A20),
             ),
           ],
         ),
@@ -463,19 +464,19 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
     margin: const EdgeInsets.only(bottom: 14),
     padding: const EdgeInsets.all(14),
     decoration: BoxDecoration(
-      color: const Color(0xFFFFF4E5),
+      color: const Color(0xFFFEF2EA),
       borderRadius: BorderRadius.circular(16),
     ),
     child: Row(
       children: [
-        const Icon(Icons.notifications_off_outlined, color: Color(0xFFB26A00)),
+        const Icon(Icons.notifications_off_outlined, color: Color(0xFFD96B27)),
         const SizedBox(width: 10),
         const Expanded(
           child: Text(
             '通知权限没开，App 不在前台时我的提醒来电你会收不到。',
             style: TextStyle(
               fontSize: 13,
-              color: Color(0xFF7A4A00),
+              color: Color(0xFF8A4413),
               height: 1.4,
             ),
           ),
@@ -503,27 +504,18 @@ class _Header extends StatelessWidget {
       right: 22,
       bottom: 12,
     ),
-    decoration: const BoxDecoration(
-      gradient: LinearGradient(
-        colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-        stops: [0, 0.58, 1],
-        begin: Alignment(-0.2, -1),
-        end: Alignment(0.2, 1),
-      ),
-      borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-    ),
     child: Row(
       children: [
         IconButton(
           onPressed: onBack,
           tooltip: '返回',
           icon: const Icon(Icons.arrow_back_rounded, size: 20),
-          color: Colors.white,
+          color: Color(0xFF171A20),
           style: IconButton.styleFrom(
             fixedSize: const Size(38, 38),
             padding: EdgeInsets.zero,
-            backgroundColor: const Color(0x14FFFFFF),
-            side: const BorderSide(color: Color(0x33FFFFFF)),
+            backgroundColor: Colors.white,
+            side: const BorderSide(color: Color(0x0F0F1C34)),
             shape: const CircleBorder(),
           ),
         ),
@@ -531,9 +523,9 @@ class _Header extends StatelessWidget {
         const Text(
           '提醒来电',
           style: TextStyle(
-            color: Colors.white,
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
+            color: Color(0xFF171A20),
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
           ),
         ),
       ],
@@ -541,8 +533,8 @@ class _Header extends StatelessWidget {
   );
 }
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _danger = Color(0xFFF2495C);
+const _bg = Color(0xFFF5F7FB);
+const _ink = Color(0xFF171A20);
+const _hint = Color(0xFF9098A6);
+const _line = Color(0xFFE8EDF4);
+const _danger = Color(0xFFD13D3D);

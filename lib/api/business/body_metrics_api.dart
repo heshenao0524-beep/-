@@ -15,7 +15,7 @@ class BodyMetricsApi {
     final response = await _client.get('/app/business/bodyMetrics/mine');
     final data = response['data'];
     if (data is! List) {
-      return const [];
+      throw const LiNaRequestException('身体数据返回格式不正确');
     }
     return [
       for (final row in data)

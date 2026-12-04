@@ -34,7 +34,7 @@ class QuestionnaireApi {
     final response = await _client.get('/app/question/list');
     final data = response['data'];
     if (data is! List) {
-      return const [];
+      throw const LiNaRequestException('服务端未返回记录列表');
     }
     return [
       for (final row in data)

@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 
 import '../../api/business/plan_template_api.dart';
@@ -277,7 +279,7 @@ class _TrainingPlanPageState extends State<TrainingPlanPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -422,24 +424,12 @@ class _PageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    return Padding(
       padding: EdgeInsets.only(
         top: MediaQuery.paddingOf(context).top + 10,
         left: 12,
         right: 22,
         bottom: 12,
-      ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
       ),
       child: Row(
         children: [
@@ -447,12 +437,12 @@ class _PageHeader extends StatelessWidget {
             onPressed: onBack,
             tooltip: '返回',
             icon: const Icon(Icons.arrow_back_rounded, size: 20),
-            color: Colors.white,
+            color: _ink,
             style: IconButton.styleFrom(
               fixedSize: const Size(38, 38),
               padding: EdgeInsets.zero,
-              backgroundColor: const Color(0x14FFFFFF),
-              side: const BorderSide(color: Color(0x33FFFFFF)),
+              backgroundColor: Lumi.surface,
+              side: const BorderSide(color: Lumi.hairline),
               shape: const CircleBorder(),
             ),
           ),
@@ -460,10 +450,10 @@ class _PageHeader extends StatelessWidget {
           const Text(
             '训练计划',
             style: TextStyle(
-              color: Colors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.2,
+              color: _ink,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.3,
               height: 1.2,
             ),
           ),
@@ -1150,23 +1140,15 @@ String _weekday(DateTime date) => _weekdayLabels[date.weekday - 1];
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _mint = Color(0xFFE8F9F3);
-const _danger = Color(0xFFF2495C);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _field = Lumi.surface;
+const _mint = Lumi.skyTint;
+const _danger = Lumi.danger;
 const _success = Color(0xFF16A34A);
 const _successBg = Color(0xFFE8F7EC);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-
-/// 深色 Hero：与首页 / 我的 / 编辑资料保持同一套角度与色阶。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _brand = Lumi.accent;
+const _brandInk = Lumi.skyTintInk;

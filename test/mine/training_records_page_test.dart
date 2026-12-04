@@ -1,3 +1,4 @@
+import 'package:flutter_lina/coach/training_journal.dart';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -27,6 +28,11 @@ const localReport = TrainingReport(
   totalReps: 20,
 );
 
+class _EmptyJournal extends TrainingJournal {
+  @override
+  Future<List<RecordJson>> list(String owner) async => [];
+}
+
 void main() {
   setUp(() {
     AppSession.current = AppSession()..id = 'u1';
@@ -42,6 +48,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: TrainingRecordsPage(
+          journal: _EmptyJournal(),
           api: _BrokenReportApi(),
           now: DateTime(2026, 11, 4),
         ),
@@ -71,6 +78,7 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: TrainingRecordsPage(
+          journal: _EmptyJournal(),
           api: _FakeReportApi(),
           now: DateTime(2026, 11, 4),
         ),
@@ -87,7 +95,11 @@ void main() {
     final api = _FakeReportApi();
     await tester.pumpWidget(
       MaterialApp(
-        home: TrainingRecordsPage(api: api, now: DateTime(2026, 11, 4)),
+        home: TrainingRecordsPage(
+          journal: _EmptyJournal(),
+          api: api,
+          now: DateTime(2026, 11, 4),
+        ),
       ),
     );
     await tester.pumpAndSettle();

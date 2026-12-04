@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/cache.dart';
+import '../../app/lumi_design.dart';
 import '../../app/modal.dart';
 import '../../utils/ui.dart';
 
@@ -103,7 +104,10 @@ class _CacheListPageState extends State<CacheListPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: Lumi.canvas,
       appBar: AppBar(
+        backgroundColor: Lumi.canvas,
+        scrolledUnderElevation: 0,
         title: const Text('缓存列表'),
         actions: [
           IconButton(
@@ -115,6 +119,9 @@ class _CacheListPageState extends State<CacheListPage> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: _editEntry,
+        backgroundColor: Lumi.ctaBottom,
+        foregroundColor: Lumi.ctaInk,
+        shape: const StadiumBorder(),
         icon: const Icon(Icons.add),
         label: const Text('新增缓存'),
       ),
@@ -153,7 +160,8 @@ class _CacheListPageState extends State<CacheListPage> {
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
                       final entry = _entries[index];
-                      return Card(
+                      return Container(
+                        decoration: Lumi.cardDecoration(),
                         child: ListTile(
                           title: Text(
                             entry.key,

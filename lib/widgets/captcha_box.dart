@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../app/lumi_design.dart';
+
 import '../models/captcha_state.dart';
 
 class CaptchaBox extends StatelessWidget {
@@ -11,7 +13,7 @@ class CaptchaBox extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return InkWell(
-      borderRadius: BorderRadius.circular(20),
+      borderRadius: BorderRadius.circular(Lumi.radiusMd),
       onTap: state.isLoading ? null : onRefresh,
       child: Container(
         width: 100,
@@ -19,9 +21,9 @@ class CaptchaBox extends StatelessWidget {
         alignment: Alignment.center,
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: const Color(0xFFE4EAF3)),
+          color: Lumi.surface,
+          borderRadius: BorderRadius.circular(Lumi.radiusMd),
+          border: Border.all(color: Lumi.border),
         ),
         child: _content(),
       ),
@@ -39,7 +41,7 @@ class CaptchaBox extends StatelessWidget {
     if (state.error != null || state.imageBytes == null) {
       return const Text(
         '点击重试',
-        style: TextStyle(color: Color(0xFFE54D42), fontSize: 12),
+        style: TextStyle(color: Lumi.danger, fontSize: 12),
       );
     }
 

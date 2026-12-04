@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../../api/v1/video_v1_api.dart';
+import '../../app/lumi_design.dart';
 import '../../memory/memory_provider.dart';
 import '../../utils/lina_log.dart';
 import '../../app/app_session.dart';
 import '../session/plan_video_review_page.dart';
 import '../../video/training_video_store.dart';
-import '../session/session_theme.dart';
 import '../session/video_review_page.dart';
 
 /// 一次计划一条本机回放。云端备份不阻塞本机列表，未关联的云端视频单独保留。
@@ -235,14 +235,16 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
   Widget build(BuildContext context) {
     final consent = MemoryProvider.settings.videoConsent;
     return Scaffold(
-      backgroundColor: SessionColors.page,
+      backgroundColor: Lumi.canvas,
       appBar: AppBar(
-        backgroundColor: SessionColors.page,
-        foregroundColor: SessionColors.ink,
+        backgroundColor: Lumi.canvas,
+        foregroundColor: Lumi.ink,
         elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: true,
         title: const Text(
           '训练视频',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
       ),
       body: RefreshIndicator(
@@ -251,17 +253,12 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 28),
           children: [
             if (!consent)
-              SessionCard(
-                color: SessionColors.warnSoft,
-                borderColor: SessionColors.warnBg,
+              LumiCard(
+                color: Lumi.warmSoft,
                 child: const Text(
                   '「训练视频上传」未开启：新的训练不会录制。'
                   '可在 设置 → 训练视频上传 中开启，同意后才会录制并上传，用于复盘。',
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.6,
-                    color: SessionColors.warn,
-                  ),
+                  style: TextStyle(fontSize: 12, height: 1.6, color: Lumi.warm),
                 ),
               ),
             if (_localError != null) Text(_localError!),
@@ -276,15 +273,41 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
             for (final plan in _plans)
               Padding(
                 padding: const EdgeInsets.only(top: 10),
-                child: SessionCard(
+                child: LumiCard(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 6,
+                  ),
                   child: Material(
                     type: MaterialType.transparency,
                     child: ListTile(
                       contentPadding: EdgeInsets.zero,
-                      leading: const Icon(Icons.play_circle_outline),
-                      title: Text(plan.title),
+                      leading: Container(
+                        width: 56,
+                        height: 46,
+                        decoration: BoxDecoration(
+                          color: Lumi.darkCanvas,
+                          borderRadius: BorderRadius.circular(Lumi.radiusSm),
+                        ),
+                        child: const Icon(
+                          Icons.play_arrow_rounded,
+                          color: Lumi.darkAccent,
+                        ),
+                      ),
+                      title: Text(
+                        plan.title,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: Lumi.ink,
+                        ),
+                      ),
                       subtitle: Text(
                         '${plan.date.year}/${plan.date.month}/${plan.date.day} ${formatClockTime(plan.date)} · ${plan.actions.length} 个动作 · 连续回放',
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          color: Lumi.inkSecondary,
+                        ),
                       ),
                       onTap: () => Navigator.of(context).push(
                         MaterialPageRoute<void>(
@@ -318,14 +341,14 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                 ),
               )
             else if (_error != null)
-              SessionCard(
+              LumiCard(
                 child: Column(
                   children: [
                     Text(
                       _error!,
                       style: const TextStyle(
                         fontSize: 13,
-                        color: SessionColors.inkSoft,
+                        color: Lumi.inkSecondary,
                       ),
                     ),
                     const SizedBox(height: 10),
@@ -339,7 +362,7 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                 child: Text(
                   '还没有可回放的计划录像',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 13, color: SessionColors.inkSoft),
+                  style: TextStyle(fontSize: 13, color: Lumi.inkSecondary),
                 ),
               )
             else
@@ -378,7 +401,7 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
     final playable = _remoteUrl(item) != null;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: SessionCard(
+      child: LumiCard(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
@@ -386,12 +409,12 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
               width: 42,
               height: 42,
               decoration: BoxDecoration(
-                color: SessionColors.mint,
-                borderRadius: BorderRadius.circular(12),
+                color: Lumi.darkCanvas,
+                borderRadius: BorderRadius.circular(Lumi.radiusSm),
               ),
               child: const Icon(
-                Icons.play_circle_outline_rounded,
-                color: SessionColors.forest,
+                Icons.play_arrow_rounded,
+                color: Lumi.darkAccent,
               ),
             ),
             const SizedBox(width: 12),
@@ -407,9 +430,9 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: SessionColors.ink,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: Lumi.ink,
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -417,7 +440,7 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
                       playable ? (time ?? '点击复盘回放') : '暂无播放地址',
                       style: const TextStyle(
                         fontSize: 11,
-                        color: SessionColors.inkSoft,
+                        color: Lumi.inkSecondary,
                       ),
                     ),
                   ],
@@ -430,7 +453,7 @@ class _VideoLibraryPageState extends State<VideoLibraryPage> {
               icon: const Icon(
                 Icons.delete_outline_rounded,
                 size: 20,
-                color: SessionColors.inkSoft,
+                color: Lumi.inkSecondary,
               ),
             ),
           ],

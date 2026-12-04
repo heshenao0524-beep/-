@@ -237,14 +237,25 @@ class MemoryService {
     });
   }
 
-  Future<void> addSummary(String text, MemorySource source) async {
+  Future<void> addSummary(
+    String text,
+    MemorySource source, {
+    String? trainingId,
+  }) async {
     final clean = _clean(text);
     if (clean == null) return;
     await _update((m) {
       if (!m.enabled || !_gateOpen()) return null;
       final list = [
-        ...m.summaries,
-        SessionSummary(text: clean, at: _now(), source: source),
+        ...m.summaries.where(
+          (s) => trainingId == null || s.trainingId != trainingId,
+        ),
+        SessionSummary(
+          text: clean,
+          at: _now(),
+          source: source,
+          trainingId: trainingId,
+        ),
       ];
       return m.copyWith(summaries: _tail(list, limits.maxSummaries));
     });
@@ -253,7 +264,10 @@ class MemoryService {
   /// 记一组的历史。
   Future<void> recordSet(SetHistory h) => _update((m) {
     if (!m.enabled || !_gateOpen()) return null;
-    final all = [...m.history, h];
+    final all = [
+      ...m.history.where((s) => h.factId == null || s.factId != h.factId),
+      h,
+    ];
     if (all.length <= limits.maxHistory) return m.copyWith(history: all);
     // 超出上限：被挤出的最旧记录折进月统计，不直接丢掉。
     final cut = all.length - limits.maxHistory;
@@ -269,7 +283,7 @@ class MemoryService {
   });
 
   Future<void> markFirstTimeDone() => _update((m) {
-    if (!_gateOpen() || m.firstTimeDone) return null;
+    if (!m.enabled || !_gateOpen() || m.firstTimeDone) return null;
     return m.copyWith(firstTimeDone: true);
   });
 

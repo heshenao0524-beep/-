@@ -74,6 +74,16 @@ PoseFrame _pose(int captureNs, {bool withPerson = true}) => PoseFrame(
 Future<void> _settle() =>
     Future<void>.delayed(const Duration(milliseconds: 20));
 
+// File flush/rename can exceed 20ms under a parallel full-suite build. Wait for
+// the actual registered clip (bounded); keep the exact count/path assertions.
+Future<void> _waitUntil(FutureOr<bool> Function() done) async {
+  final elapsed = Stopwatch()..start();
+  while (!await done()) {
+    if (elapsed.elapsed > const Duration(seconds: 3)) fail('录像状态未在时限内到达');
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+}
+
 void main() {
   late Directory temp;
   late TrainingVideoStore store;
@@ -221,14 +231,14 @@ void main() {
       arm();
       recorder.attachCamera(camera);
       recorder.onPoseFrame(_pose(1000000000), _pose(0).people.first);
-      await _settle();
+      await _waitUntil(() => recorder.isRecording);
       camera.emitNativeStopped();
-      await _settle();
+      await _waitUntil(() async => (await store.loadClips()).isNotEmpty);
       expect(recorder.isRecording, isFalse);
       expect((await store.loadClips()).length, 1);
 
       recorder.onPoseFrame(_pose(3000000000), _pose(0).people.first);
-      await _settle();
+      await _waitUntil(() => recorder.isRecording);
       expect(camera.startedPaths.length, 2);
       expect(camera.startedPaths[0], isNot(camera.startedPaths[1]));
       await recorder.stop();

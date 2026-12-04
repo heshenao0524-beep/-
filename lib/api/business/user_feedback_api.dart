@@ -61,14 +61,8 @@ class UserFeedbackApi {
     );
 
     final rawRows = response['rows'];
-    final rows = <UserFeedback>[];
-    if (rawRows is List) {
-      for (final row in rawRows) {
-        if (row is Map) {
-          rows.add(UserFeedback.fromJson(Map<String, Object?>.from(row)));
-        }
-      }
-    }
+    if (rawRows is! List) throw const LiNaRequestException('服务端未返回反馈列表');
+    final rows = [for (final row in rawRows) if (row is Map) UserFeedback.fromJson(Map<String, Object?>.from(row))];
     final total = int.tryParse('${response['total']}') ?? rows.length;
     return UserFeedbackPageData(rows: rows, total: total);
   }

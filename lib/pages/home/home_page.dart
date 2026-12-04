@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 
 import '../../api/business/plan_template_api.dart';
@@ -300,9 +302,11 @@ class _HomePageState extends State<HomePage> {
       final name = _todayPlan?.name?.trim() ?? '';
       return name.isEmpty ? '当日训练计划' : name;
     }
-    final names = _schedulesOn(_today).where(_isStartable)
+    final names = _schedulesOn(_today)
+        .where(_isStartable)
         .map((s) => (s.planName ?? _planFor(s)?.name ?? '').trim())
-        .where((name) => name.isNotEmpty).toSet();
+        .where((name) => name.isNotEmpty)
+        .toSet();
     return names.isEmpty ? '当日训练计划' : names.join('、');
   }
 
@@ -390,7 +394,7 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -516,7 +520,7 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  /// 切到底部「Lina教练」Tab。
+  /// 切到底部的教练 Tab。
   void _openAiCoach() {
     FocusManager.instance.primaryFocus?.unfocus();
     AppTabs.index.value = AppTabs.coach;
@@ -571,58 +575,7 @@ class _BrandHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: EdgeInsets.only(
-        top: MediaQuery.paddingOf(context).top + 10,
-        left: 22,
-        right: 14,
-        bottom: 14,
-      ),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          const Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                '聆悦健身',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 25,
-                  fontWeight: FontWeight.w900,
-                  letterSpacing: 2.6,
-                  height: 1,
-                ),
-              ),
-              SizedBox(height: 5),
-              Text(
-                'PERSONAL TRAINING',
-                style: TextStyle(
-                  color: Color(0x80FFFFFF),
-                  fontSize: 6.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 1.8,
-                  height: 1,
-                ),
-              ),
-            ],
-          ),
-          const Spacer(),
-        ],
-      ),
-    );
+    return SizedBox(height: MediaQuery.paddingOf(context).top);
   }
 }
 
@@ -642,26 +595,23 @@ class _GreetingBar extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'YOUR DAILY PRACTICE',
-                style: TextStyle(
-                  color: _brandInk,
-                  fontSize: 8.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.9,
+              Text(
+                name.isEmpty ? '你好' : '你好，$name',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: _ink,
+                  fontSize: 26,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.5,
                 ),
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 6),
               const Text(
                 '今天，也为自己进步。',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: _ink,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
+                style: TextStyle(color: Lumi.inkSecondary, fontSize: 14),
               ),
             ],
           ),
@@ -684,13 +634,14 @@ class _GreetingAvatar extends StatelessWidget {
     final initial = name.isEmpty ? 'L' : name.substring(0, 1).toUpperCase();
 
     return Container(
-      width: 38,
-      height: 38,
+      width: 42,
+      height: 42,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: _mint,
-        border: Border.all(color: _brand.withAlpha(41)),
+        border: Border.all(color: Colors.white, width: 1.8),
+        boxShadow: Lumi.shadowSm,
       ),
       child: avatar.isEmpty
           ? Center(
@@ -759,7 +710,7 @@ class _WeekCell extends StatelessWidget {
   Widget build(BuildContext context) {
     // 选中的一天用白点，其余有排期的日子用品牌色小标。
     final dotColor = selected
-        ? Colors.white
+        ? Lumi.darkAccent
         : day.planned
         ? _brand
         : Colors.transparent;
@@ -775,18 +726,9 @@ class _WeekCell extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 8),
         margin: const EdgeInsets.symmetric(horizontal: 2),
         decoration: BoxDecoration(
-          gradient: selected ? _ctaGradient : null,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: selected
-              ? const [
-                  BoxShadow(
-                    color: Color(0xE600C48C),
-                    blurRadius: 26,
-                    offset: Offset(0, 14),
-                    spreadRadius: -14,
-                  ),
-                ]
-              : null,
+          gradient: selected ? Lumi.ctaGradient : null,
+          borderRadius: BorderRadius.circular(Lumi.radiusMd),
+          boxShadow: selected ? Lumi.shadowCta : null,
         ),
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -850,58 +792,35 @@ class _CoachTip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x4D0E1726),
-            blurRadius: 20,
-            offset: Offset(0, 8),
-            spreadRadius: -16,
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.white,
-        clipBehavior: Clip.antiAlias,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: _line),
-        ),
-        child: InkWell(
-          onTap: onTap,
-          child: const Padding(
-            padding: EdgeInsets.all(14),
-            child: Row(
+    return LumiCard(
+      onTap: onTap,
+      padding: const EdgeInsets.all(14),
+      child: const Row(
+        children: [
+          _TipSymbol(),
+          SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _TipSymbol(),
-                SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '今天的状态怎么样？',
-                        style: TextStyle(
-                          color: _ink,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      SizedBox(height: 5),
-                      Text(
-                        '先跟我聊聊，再定今天练多狠',
-                        style: TextStyle(color: _hint, fontSize: 11),
-                      ),
-                    ],
+                Text(
+                  '今天的状态怎么样？',
+                  style: TextStyle(
+                    color: _ink,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-                Icon(Icons.chevron_right, size: 18, color: _hint),
+                SizedBox(height: 4),
+                Text(
+                  '先跟我聊聊，再定今天练多狠',
+                  style: TextStyle(color: Lumi.inkSecondary, fontSize: 13),
+                ),
               ],
             ),
           ),
-        ),
+          Icon(Icons.chevron_right, size: 20, color: _hint),
+        ],
       ),
     );
   }
@@ -913,13 +832,10 @@ class _TipSymbol extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 35,
-      height: 35,
-      decoration: BoxDecoration(
-        color: _mint,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: const Icon(Icons.auto_awesome, size: 19, color: _brandInk),
+      width: 40,
+      height: 40,
+      decoration: const BoxDecoration(color: _mint, shape: BoxShape.circle),
+      child: const Icon(Icons.auto_awesome, size: 20, color: _brandInk),
     );
   }
 }
@@ -942,8 +858,8 @@ class _SectionHead extends StatelessWidget {
             title,
             style: const TextStyle(
               color: _ink,
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
+              fontSize: 17,
+              fontWeight: FontWeight.w600,
             ),
           ),
           const Spacer(),
@@ -958,13 +874,13 @@ class _SectionHead extends StatelessWidget {
                   Text(
                     '查看计划',
                     style: TextStyle(
-                      color: _brandInk,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
+                      color: Lumi.inkMuted,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
-                  SizedBox(width: 4),
-                  Icon(Icons.chevron_right, size: 14, color: _brandInk),
+                  SizedBox(width: 2),
+                  Icon(Icons.chevron_right, size: 16, color: _brandInk),
                 ],
               ),
             ),
@@ -1008,18 +924,17 @@ class _ScheduleTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: _line)),
-          ),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: Lumi.cardDecoration(),
           child: Row(
             children: [
               Container(
-                width: 62,
-                height: 64,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
                   color: warm ? _sky : _mint,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(Lumi.radiusSm),
                 ),
                 child: Icon(
                   Icons.fitness_center,
@@ -1038,15 +953,18 @@ class _ScheduleTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: _ink,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        height: 1.5,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
                       ),
                     ),
                     const SizedBox(height: 5),
                     Text(
                       meta,
-                      style: const TextStyle(color: _hint, fontSize: 11.5),
+                      style: const TextStyle(
+                        color: Lumi.inkSecondary,
+                        fontSize: 13,
+                      ),
                     ),
                     if (badge != null) ...[
                       const SizedBox(height: 6),
@@ -1057,7 +975,7 @@ class _ScheduleTile extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               _TimeChip(schedule: schedule),
-              const Icon(Icons.chevron_right, size: 16, color: _hint),
+              const Icon(Icons.chevron_right, size: 20, color: _hint),
             ],
           ),
         ),
@@ -1089,18 +1007,17 @@ class _ActionTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: _line)),
-          ),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: Lumi.cardDecoration(),
           child: Row(
             children: [
               Container(
-                width: 62,
-                height: 64,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
                   color: warm ? _sky : _mint,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(Lumi.radiusSm),
                 ),
                 child: Icon(
                   Icons.fitness_center,
@@ -1119,15 +1036,18 @@ class _ActionTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: _ink,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        height: 1.5,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
                       ),
                     ),
                     const SizedBox(height: 5),
                     Text(
                       item.targetLabel,
-                      style: const TextStyle(color: _hint, fontSize: 11.5),
+                      style: const TextStyle(
+                        color: Lumi.inkSecondary,
+                        fontSize: 13,
+                      ),
                     ),
                     if (item.isAiCoaching) ...[
                       const SizedBox(height: 6),
@@ -1136,7 +1056,7 @@ class _ActionTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right, size: 16, color: _hint),
+              const Icon(Icons.chevron_right, size: 20, color: _hint),
             ],
           ),
         ),
@@ -1181,19 +1101,18 @@ class _PlannedActionTile extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          decoration: const BoxDecoration(
-            border: Border(bottom: BorderSide(color: _line)),
-          ),
+          margin: const EdgeInsets.only(bottom: 10),
+          padding: const EdgeInsets.all(12),
+          decoration: Lumi.cardDecoration(),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Container(
-                width: 62,
-                height: 64,
+                width: 52,
+                height: 52,
                 decoration: BoxDecoration(
                   color: warm ? _sky : _mint,
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(Lumi.radiusSm),
                 ),
                 child: Icon(
                   Icons.fitness_center,
@@ -1214,15 +1133,18 @@ class _PlannedActionTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         color: _ink,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        height: 1.5,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        height: 1.4,
                       ),
                     ),
                     const SizedBox(height: 5),
                     Text(
                       target,
-                      style: const TextStyle(color: _hint, fontSize: 11.5),
+                      style: const TextStyle(
+                        color: Lumi.inkSecondary,
+                        fontSize: 13,
+                      ),
                     ),
                     const SizedBox(height: 6),
                     Wrap(
@@ -1230,8 +1152,7 @@ class _PlannedActionTile extends StatelessWidget {
                       runSpacing: 5,
                       children: [
                         const _Badge(text: 'AI 指导', color: _brandInk),
-                        if (weight != null)
-                          _Badge(text: weight, color: _blue),
+                        if (weight != null) _Badge(text: weight, color: _blue),
                       ],
                     ),
                     if (reason.isNotEmpty) ...[
@@ -1263,7 +1184,7 @@ class _PlannedActionTile extends StatelessWidget {
                   ],
                 ),
               ),
-              const Icon(Icons.chevron_right, size: 16, color: _hint),
+              const Icon(Icons.chevron_right, size: 20, color: _hint),
             ],
           ),
         ),
@@ -1281,10 +1202,10 @@ class _Badge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
       decoration: BoxDecoration(
         color: color.withAlpha(24),
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: BorderRadius.circular(Lumi.radiusPill),
       ),
       child: Text(
         text,
@@ -1312,8 +1233,8 @@ class _TimeChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
       decoration: BoxDecoration(
-        color: active ? _mint : const Color(0xFFF1F4F9),
-        borderRadius: BorderRadius.circular(8),
+        color: active ? _mint : Lumi.subtle,
+        borderRadius: BorderRadius.circular(Lumi.radiusPill),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -1345,11 +1266,7 @@ class _EmptySchedule extends StatelessWidget {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 26),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _line),
-      ),
+      decoration: Lumi.cardDecoration(),
       child: Column(
         children: [
           Container(
@@ -1413,11 +1330,7 @@ class _ScheduleError extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 6, 10),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: _line),
-      ),
+      decoration: Lumi.cardDecoration(),
       child: Row(
         children: [
           const Icon(Icons.cloud_off_rounded, size: 20, color: _hint),
@@ -1439,30 +1352,14 @@ class _ScheduleError extends StatelessWidget {
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
-const _mint = Color(0xFFE8F9F3);
-const _sky = Color(0xFFEAF2FE);
-
-/// 品牌青绿 → 品牌蓝，用于周历选中态、主按钮。
-const _ctaGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-/// 深色 Hero：偏垂直的 158°，与设计稿一致。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
-);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _hint = Lumi.inkMuted;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.skyTintInk;
+const _blue = Lumi.accent;
+const _mint = Lumi.skyTint;
+const _sky = Lumi.subtle;
 
 /// 首页底部固定的「开始 AI 指导」按钮：连续做完今天所有 AI 动作。
 class _StartAiBar extends StatelessWidget {
@@ -1474,62 +1371,12 @@ class _StartAiBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(22, 8, 22, 12),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          key: const ValueKey('start-ai-guidance'),
-          borderRadius: BorderRadius.circular(24),
-          onTap: busy ? null : onTap,
-          child: Ink(
-            height: 62,
-            padding: const EdgeInsets.symmetric(horizontal: 22),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(24),
-              gradient: const LinearGradient(
-                colors: [Color(0xFFBFE84A), Color(0xFFD4F56D)],
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: const Color(0xFFBFE84A).withValues(alpha: 0.35),
-                  blurRadius: 18,
-                  offset: const Offset(0, 8),
-                ),
-              ],
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.auto_awesome,
-                  size: 18,
-                  color: Color(0xFF14301F),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    busy ? '正在准备…' : '开始 AI 指导',
-                    style: const TextStyle(
-                      color: Color(0xFF14301F),
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-                if (busy)
-                  const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.4,
-                      color: Color(0xFF14301F),
-                    ),
-                  )
-                else
-                  const Icon(Icons.arrow_forward, color: Color(0xFF14301F)),
-              ],
-            ),
-          ),
-        ),
+      padding: const EdgeInsets.fromLTRB(Lumi.gutter, 8, Lumi.gutter, 12),
+      child: LumiPrimaryButton(
+        key: const ValueKey('start-ai-guidance'),
+        label: busy ? '正在准备…' : '开始 AI 指导',
+        icon: busy ? null : Icons.auto_awesome,
+        onPressed: busy ? null : onTap,
       ),
     );
   }

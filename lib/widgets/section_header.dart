@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../app/lumi_design.dart';
+
 class SectionHeader extends StatelessWidget {
   const SectionHeader({super.key, required this.title});
 
@@ -15,7 +17,7 @@ class SectionHeader extends StatelessWidget {
             width: 8,
             height: 8,
             decoration: const BoxDecoration(
-              color: Color(0xFF246BFE),
+              color: Lumi.accent,
               shape: BoxShape.circle,
             ),
           ),
@@ -23,9 +25,9 @@ class SectionHeader extends StatelessWidget {
           Text(
             title,
             style: const TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF172033),
+              fontSize: 17,
+              fontWeight: FontWeight.w600,
+              color: Lumi.ink,
             ),
           ),
         ],

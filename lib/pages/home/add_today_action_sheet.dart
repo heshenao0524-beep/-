@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../app/lumi_design.dart';
+
 import '../../api/business/schedule_api.dart';
 import '../../app/modal.dart';
 import '../../models/exercise.dart';
@@ -146,7 +148,7 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                           style: TextStyle(
                             color: _ink,
                             fontSize: 17,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         const SizedBox(height: 5),
@@ -187,13 +189,13 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                 color: Colors.transparent,
                 child: InkWell(
                   onTap: _saving ? null : _pickTime,
-                  borderRadius: BorderRadius.circular(15),
+                  borderRadius: BorderRadius.circular(Lumi.radiusMd),
                   child: Container(
                     height: 54,
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     decoration: BoxDecoration(
                       color: _field,
-                      borderRadius: BorderRadius.circular(15),
+                      borderRadius: BorderRadius.circular(Lumi.radiusMd),
                       border: Border.all(color: _line),
                     ),
                     child: Row(
@@ -203,7 +205,7 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                           style: TextStyle(
                             color: _ink,
                             fontSize: 13,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         const Spacer(),
@@ -212,7 +214,7 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                           style: const TextStyle(
                             color: _brandInk,
                             fontSize: 14,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -233,11 +235,9 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                   onPressed: _saving ? null : _submit,
                   style: FilledButton.styleFrom(
                     backgroundColor: _brand,
-                    disabledBackgroundColor: _line,
+                    disabledBackgroundColor: Lumi.subtleHover,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
+                    shape: const StadiumBorder(),
                   ),
                   child: _saving
                       ? const SizedBox(
@@ -252,7 +252,7 @@ class _AddTodayActionSheetState extends State<_AddTodayActionSheet> {
                           '确认加入',
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w800,
+                            fontWeight: FontWeight.w600,
                           ),
                         ),
                 ),
@@ -285,7 +285,7 @@ class _StepperRow extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
         color: _field,
-        borderRadius: BorderRadius.circular(15),
+        borderRadius: BorderRadius.circular(Lumi.radiusMd),
         border: Border.all(color: _line),
       ),
       child: Row(
@@ -295,7 +295,7 @@ class _StepperRow extends StatelessWidget {
             style: const TextStyle(
               color: _ink,
               fontSize: 13,
-              fontWeight: FontWeight.w700,
+              fontWeight: FontWeight.w600,
             ),
           ),
           const Spacer(),
@@ -308,7 +308,7 @@ class _StepperRow extends StatelessWidget {
               style: const TextStyle(
                 color: _ink,
                 fontSize: 14,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
@@ -344,9 +344,9 @@ class _StepButton extends StatelessWidget {
   }
 }
 
-const _ink = Color(0xFF0E1726);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _field = Color(0xFFF6F8FC);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
+const _ink = Lumi.ink;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _field = Lumi.canvas;
+const _brand = Lumi.ctaBottom;
+const _brandInk = Lumi.skyTintInk;

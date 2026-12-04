@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import '../../app/lumi_design.dart';
+
 /// 通用网页容器：加载用户协议、隐私政策等外链页面。
 ///
 /// 现在换成真正的 WebView，支持加载进度、加载失败重试和页内历史回退。
@@ -100,6 +102,7 @@ class _WebLinkPageState extends State<WebLinkPage> {
               LinearProgressIndicator(
                 value: _progress == 0 ? null : _progress / 100,
                 minHeight: 2,
+                backgroundColor: Lumi.subtle,
               ),
             Expanded(
               child: _failed
@@ -119,20 +122,27 @@ class _WebLinkPageState extends State<WebLinkPage> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.cloud_off, size: 46, color: Color(0xFF97A5BB)),
+            const Icon(Icons.cloud_off, size: 46, color: Lumi.inkMuted),
             const SizedBox(height: 14),
             const Text(
               '页面加载失败',
-              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+                color: Lumi.ink,
+              ),
             ),
             const SizedBox(height: 8),
             Text(
               '请检查网络后重试\n${widget.url}',
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 12.5, color: Color(0xFF7B8AA3)),
+              style: const TextStyle(fontSize: 12.5, color: Lumi.inkSecondary),
             ),
             const SizedBox(height: 18),
-            FilledButton.tonal(onPressed: _reload, child: const Text('重新加载')),
+            SizedBox(
+              width: 180,
+              child: LumiPrimaryButton(label: '重新加载', onPressed: _reload),
+            ),
           ],
         ),
       ),

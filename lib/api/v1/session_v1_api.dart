@@ -37,8 +37,25 @@ class SessionV1Api {
 
   /// 上报会话事件（如错误、暂停、组完成），事件 Map 原样透传。
   Future<void> sendEvent(Map<String, Object?> event) async {
-    await _client.post('/api/v1/session/event', data: event);
+    final receipt = _dataAsMap(
+      await _client.post('/api/v1/session/event', data: event),
+    );
+    if (event.containsKey('event_id') &&
+        (receipt['event_id'] != event['event_id'] ||
+            receipt['session_id'] != event['session_id'] ||
+            receipt['seq'] != event['seq'])) {
+      throw const FormatException('训练事件缺少同场回执');
+    }
   }
+
+  Future<bool> supportsRecordReplay() async =>
+      _dataAsMap(
+        await _client.get('/api/v1/session/capabilities'),
+      )['record_protocol'] ==
+      1;
+  Future<Map<String, dynamic>> readRecordReport(String id) async => _dataAsMap(
+    await _client.get('/api/v1/reports/${Uri.encodeComponent(id)}'),
+  );
 
   /// 结束会话，参数 Map 透传（如 session_id、总结）。返回 data（可能含报告 id）。
   Future<Map<String, dynamic>> end({Map<String, Object?>? data}) async {

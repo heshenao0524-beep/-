@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import '../../app/lumi_design.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
@@ -160,7 +162,7 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
     return Scaffold(
       backgroundColor: _bg,
       body: AnnotatedRegion<SystemUiOverlayStyle>(
-        value: SystemUiOverlayStyle.light.copyWith(
+        value: SystemUiOverlayStyle.dark.copyWith(
           statusBarColor: Colors.transparent,
         ),
         child: Column(
@@ -576,21 +578,8 @@ class _DetailHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
+    return Padding(
       padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top),
-      decoration: const BoxDecoration(
-        gradient: _heroGradient,
-        borderRadius: BorderRadius.vertical(bottom: Radius.circular(24)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0xF20B1424),
-            blurRadius: 40,
-            offset: Offset(0, 22),
-            spreadRadius: -30,
-          ),
-        ],
-      ),
       child: SizedBox(
         height: 56,
         child: Stack(
@@ -599,9 +588,9 @@ class _DetailHeader extends StatelessWidget {
             const Text(
               '动作详情',
               style: TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
+                color: _ink,
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
               ),
             ),
             Positioned(
@@ -610,11 +599,12 @@ class _DetailHeader extends StatelessWidget {
                 onPressed: onBack,
                 tooltip: '返回',
                 icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 18),
-                color: Colors.white,
+                color: _ink,
                 style: IconButton.styleFrom(
                   fixedSize: const Size(38, 38),
                   padding: EdgeInsets.zero,
-                  backgroundColor: const Color(0x14FFFFFF),
+                  backgroundColor: Lumi.surface,
+                  side: const BorderSide(color: Lumi.hairline),
                   shape: const CircleBorder(),
                 ),
               ),
@@ -629,9 +619,9 @@ class _DetailHeader extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.right,
                   style: const TextStyle(
-                    color: Color(0x94FFFFFF),
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w600,
+                    color: Lumi.inkMuted,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),
@@ -1199,15 +1189,8 @@ class _BottomAction extends StatelessWidget {
         MediaQuery.paddingOf(context).bottom + 12,
       ),
       decoration: const BoxDecoration(
-        color: Color(0xF7FFFFFF),
+        color: Color(0xF0FFFFFF),
         border: Border(top: BorderSide(color: _line)),
-        boxShadow: [
-          BoxShadow(
-            color: Color(0x140E1726),
-            blurRadius: 20,
-            offset: Offset(0, -4),
-          ),
-        ],
       ),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -1230,8 +1213,8 @@ class _BottomAction extends StatelessWidget {
                     '加入今日动作',
                     style: TextStyle(
                       color: _brandInk,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ],
@@ -1268,75 +1251,26 @@ class _GradientButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          height: 49,
-          decoration: BoxDecoration(
-            gradient: _ctaGradient,
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x8C00C48C),
-                blurRadius: 30,
-                offset: Offset(0, 16),
-                spreadRadius: -14,
-              ),
-            ],
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Text(
-                label,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 13,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 1.2,
-                ),
-              ),
-              const SizedBox(width: 24),
-              const Icon(
-                Icons.arrow_forward_rounded,
-                size: 20,
-                color: Colors.white,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
+    return LumiPrimaryButton(label: label, onPressed: onTap);
   }
 }
 
 // ────────────────────────────────────────────────────────────────── 色板
 
-const _bg = Color(0xFFF4F7FB);
-const _ink = Color(0xFF0E1726);
-const _body = Color(0xFF5A6B85);
-const _hint = Color(0xFF97A5BB);
-const _line = Color(0xFFE6EBF3);
-const _brand = Color(0xFF00C48C);
-const _brandInk = Color(0xFF00A87A);
-const _blue = Color(0xFF2E7CF6);
-const _mint = Color(0xFFE8F9F3);
-const _sky = Color(0xFFEAF2FE);
+const _bg = Lumi.canvas;
+const _ink = Lumi.ink;
+const _body = Lumi.inkSecondary;
+const _hint = Lumi.inkMuted;
+const _line = Lumi.hairline;
+const _brand = Lumi.accent;
+const _brandInk = Lumi.skyTintInk;
+const _blue = Lumi.accent;
+const _mint = Lumi.skyTint;
+const _sky = Lumi.subtle;
 
-/// 品牌青绿 → 品牌蓝，用于主按钮、选中下划线、进度条。
+/// 进度条 / 选中下划线用的天蓝点缀。
 const _ctaGradient = LinearGradient(
-  colors: [_brand, _blue],
-  begin: Alignment.topLeft,
-  end: Alignment.bottomRight,
-);
-
-/// 深色标题栏：与首页品牌顶栏同一套深色渐变。
-const _heroGradient = LinearGradient(
-  colors: [Color(0xFF0B1424), Color(0xFF132238), Color(0xFF16304A)],
-  stops: [0, 0.58, 1],
-  begin: Alignment(-0.2, -1),
-  end: Alignment(0.2, 1),
+  colors: [Lumi.darkAccent, Lumi.accent],
+  begin: Alignment.centerLeft,
+  end: Alignment.centerRight,
 );

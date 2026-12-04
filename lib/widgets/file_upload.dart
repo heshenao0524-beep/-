@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../app/lumi_design.dart';
 import '../api/common_api.dart';
 
 typedef FileUploadRequest = Future<FileUploadItem> Function(String filePath);
@@ -187,7 +188,7 @@ class _FileUploadState extends State<FileUpload> {
       SnackBar(
         content: Text(message),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: const Color(0xFFD93025),
+        backgroundColor: Lumi.danger,
       ),
     );
   }
@@ -220,7 +221,7 @@ class _FileUploadState extends State<FileUpload> {
             _tipText,
             style: Theme.of(
               context,
-            ).textTheme.bodySmall?.copyWith(color: const Color(0xFF6B7280)),
+            ).textTheme.bodySmall?.copyWith(color: Lumi.inkSecondary),
           ),
         ],
         if (_files.isNotEmpty) ...[
