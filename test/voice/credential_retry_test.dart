@@ -102,5 +102,30 @@ void main() {
         expect(closed, ['socket']);
       },
     );
+
+    test(
+      'transient Qwen handshake server_error retries once with existing credential',
+      () async {
+        final forced = <bool>[];
+        var opens = 0;
+        final result = await connectWithCredentialRetry<String>(
+          fetch: ({bool forceRefresh = false}) async {
+            forced.add(forceRefresh);
+            return cred('st-same');
+          },
+          open: (c) async {
+            if (++opens == 1) {
+              throw StateError(
+                'An internal error has occurred, please try again later.',
+              );
+            }
+            return 'recovered';
+          },
+        );
+        expect(result, 'recovered');
+        expect(opens, 2);
+        expect(forced, [false, false]);
+      },
+    );
   });
 }

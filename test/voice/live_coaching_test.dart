@@ -1439,6 +1439,59 @@ void main() {
       reason: '多句倒数的字幕时间戳必须锚定整段起点 7440ms，且末拍在整段完成时完整发布',
     );
   });
+
+  test('用户语音确认在 SpeechStopped 前触发备用会话轮换进组：_userSpeaking 自动复位，组内纠错正常触发不丢弃', () async {
+    final sockets = <_Wire>[];
+    final b = QwenLiveBridge(
+      audioSink: FakeSink(),
+      transportFactory: ({required credential, required model}) async {
+        final t = _Wire();
+        sockets.add(t);
+        return t;
+      },
+      credentialFetch: stubCredential,
+    );
+    addTearDown(b.close);
+
+    await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+    b.setListenMode(ListenMode.full);
+    b.pushMicAudio(Uint8List(640)); // 激活多连接 standby 预热
+    await wait(30);
+    expect(sockets.length, greaterThanOrEqualTo(2));
+
+    // 用户说“准备好了”，旧会话刚触发 SpeechStarted（550ms SpeechStopped 尚未到期）：
+    sockets.first.input('准备好了', 400);
+    await wait(10);
+
+    // 高优显式倒数在 550ms 内立即轮换到备用会话：
+    b.setListenMode(ListenMode.countdown);
+    b.sendObservation(
+      '带他倒数 3、2、1，开始',
+      respond: true,
+      priority: ObservationPriority.high,
+    );
+    await wait(20);
+    final cdSocket = sockets[1];
+    cdSocket.voice('好，那我们开始。三…… 二…… 一…… 开始。', 100, signalPcm(400 * 48));
+    await wait(1800);
+
+    // 倒数结束进入做组（guiding），等待上行语音保持窗（2.1s）自然过期后触发组中纠错观察：
+    b.setListenMode(ListenMode.full);
+    await wait(600);
+    final promptsBefore = sockets.fold<int>(0, (sum, s) => sum + s.prompts.length);
+    b.sendObservation(
+      '[观察] 观察到：耸肩\n[需要回应] 提醒他沉肩发力',
+      respond: true,
+      priority: ObservationPriority.coaching,
+    );
+    await wait(50);
+    final promptsAfter = sockets.fold<int>(0, (sum, s) => sum + s.prompts.length);
+    expect(
+      promptsAfter,
+      greaterThan(promptsBefore),
+      reason: '旧会话退役后 _userSpeaking 必须清零，不得将组中纠错静默吞掉',
+    );
+  });
 }
 
 class _ReachedDial implements Exception {

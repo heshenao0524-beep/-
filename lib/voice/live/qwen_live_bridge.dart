@@ -561,7 +561,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   void _onLinkLost(LiveSession session) {
     if (_closed || !identical(_session, session)) return;
     // configure() already owns handshake failure and its one recovery path.
-    if (!_connected && _instructionHandoff != null) return;
+    if (!_connected) return;
     _retireStandby();
     linaLog(logArea, '连接断开，自动重连');
     final wasConnected = _connected;
@@ -759,11 +759,22 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     _phase = _ResponsePhase.creating;
     _expectLiveToolReply = false;
     final optionalInSet = reply.optionalInSet;
-    final observation = reply.corrections.isEmpty ? reply.liveText : correctionText;
+    final hasCorrections = reply.corrections.isNotEmpty;
+    final observation = !hasCorrections ? reply.liveText : correctionText;
     final promptText = optionalInSet && observation != null
-        ? [?_setProgress, '现场动作观察：$observation'].join('\n')
+        ? [
+            ?_setProgress,
+            hasCorrections
+                ? '此刻新发生的现场动作纠错观察（请直接用简短自然的一句话提醒他调整身体动作，不念内部标签）：$observation'
+                : '现场动作观察：$observation',
+          ].join('\n')
         : observation;
-    final timeout = optionalInSet ? silenceYieldWait : const Duration(seconds: 7);
+    final correctionWait = silenceYieldWait == const Duration(milliseconds: 1100)
+        ? const Duration(milliseconds: 2200)
+        : silenceYieldWait;
+    final timeout = optionalInSet
+        ? (hasCorrections ? correctionWait : silenceYieldWait)
+        : const Duration(seconds: 7);
     if (_canPromptDirectly(session)) {
       session.promptObservation(
         promptText,
@@ -827,6 +838,8 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     }
     final wasInstructionSent = _instructionSent;
     _retireSession();
+    // 旧会话销毁后不再发 SpeechStopped，须同步复位 _userSpeaking，避免后续组内纠错与报数被误判为用户仍在说话而静默丢弃。
+    _userSpeaking = false;
     _instructionSent = wasInstructionSent;
     _session = successor;
     _sub = successor.events.listen(_onEvent);
@@ -1184,7 +1197,18 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   @override
   void pushMicAudio(Uint8List pcm16) {
     if (_closed || !_connected || pcm16.isEmpty) return;
-    if (_listenMode == ListenMode.muted) return;
+    if (_listenMode == ListenMode.muted) {
+      // 训练收尾道别（sayFarewell）处于 muted：绝不上传人声也不触发打断，
+      // 但在途必答轮次仍需 16kHz 静音帧驱动千问双工时间轴把道别语音完整播完。
+      if (!_responseBusy && !_rotatingForPrompt) return;
+      final silence = Uint8List(pcm16.length);
+      if (_rotatingForPrompt) {
+        if (_handoffMicFrames.length >= 50) _handoffMicFrames.removeAt(0);
+        _handoffMicFrames.add(silence);
+      }
+      _session?.appendAudio(silence);
+      return;
+    }
     _hasLiveMic = true;
     final guardMediaEcho =
         mediaSpeakerEchoGuard &&

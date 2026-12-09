@@ -410,6 +410,8 @@ class _SessionPageState extends State<SessionPage> {
           }
         }),
       );
+    } else if (s == TrainingState.prepareDemo && prev != s && _coach == null) {
+      unawaited(_ensureCoach());
     }
     if (s == TrainingState.prepareReadyCheck) {
       unawaited(_maybeAskReady());

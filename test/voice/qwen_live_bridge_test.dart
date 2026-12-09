@@ -151,6 +151,25 @@ void main() {
       await b.close();
     });
 
+    test('握手遇千问瞬态 server_error：单次退避重试成功且不触发重连竞态作废', () async {
+      final transient = FakeTransport()
+        ..sessionError = {
+          'type': 'server_error',
+          'code': 'internal_error',
+          'message': 'An internal error has occurred, please try again later.',
+        };
+      final ok = FakeTransport();
+      final b = QwenLiveBridge(
+        transportFactory: transportChain(transient, ok),
+        audioSink: FakeSink(),
+        credentialFetch: stubCredential,
+      );
+      addTearDown(b.close);
+      await b.connect(systemPrompt: 'p', tools: const []);
+      expect(transient.sentOf('session.update'), hasLength(1));
+      expect(ok.sentOf('session.update'), hasLength(1));
+    });
+
     test('建连过程中 close：晚到的通道也要关掉', () async {
       final gate = Completer<void>();
       final t = FakeTransport();
@@ -358,6 +377,25 @@ void main() {
       bridge.setListenMode(ListenMode.full);
       bridge.pushMicAudio(pcm);
       expect(transport.sentOf('session.input_audio.append'), hasLength(2));
+    });
+
+    test('收尾道别处于 muted 时：空闲不传音，在途道别语音仅推纯静音帧驱动双工时钟且屏蔽人声', () {
+      final loudUserVoice = Uint8List(640)..fillRange(0, 640, 88);
+      bridge.setListenMode(ListenMode.muted);
+      bridge.pushMicAudio(loudUserVoice);
+      expect(transport.sentOf('session.input_audio.append'), isEmpty);
+
+      bridge.sendObservation(
+        '训练结束道别',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      bridge.pushMicAudio(loudUserVoice);
+      final sent = transport.sentOf('session.input_audio.append');
+      expect(sent, hasLength(1));
+      final payload = base64Decode(sent.single['audio'] as String);
+      expect(payload, hasLength(640));
+      expect(payload.every((b) => b == 0), isTrue);
     });
   });
 
