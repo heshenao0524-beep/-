@@ -1302,8 +1302,21 @@ void main() {
       expect(raw.every((byte) => byte == 0), isTrue, reason: '外放发声期上行必须送连续静音帧防回声');
     }
 
-    // 2) 200ms 播完 + 260ms 房间混响尾音结束后，用户开口说话立即原样上行
-    await wait(490);
+    // 2) 200ms 播完后 1100ms（三星深缓冲扬声器尾音排空期）仍保持静音防回声；1550ms 尾音窗口结束后恢复真实收音
+    await wait(1100);
+    final sentDuringDeepBufferTail = active.sent.length;
+    b.pushMicAudio(speakerEcho);
+    final tailFrame = active.sent
+        .skip(sentDuringDeepBufferTail)
+        .where((m) => m['type'] == 'session.input_audio.append')
+        .single;
+    expect(
+      base64Decode(tailFrame['audio'] as String).every((byte) => byte == 0),
+      isTrue,
+      reason: '1.1s 硬件缓冲尾音排空期内仍须上行静音帧，防止尾词（如“点来”）漏入外放麦克风引发自言自语',
+    );
+
+    await wait(720);
     final sentBeforeUser = active.sent.length;
     final userReply = pcm16WithAmp(640, 1900);
     b.pushMicAudio(userReply);
@@ -1314,7 +1327,7 @@ void main() {
     expect(
       base64Decode(appendedUser['audio'] as String).any((byte) => byte != 0),
       isTrue,
-      reason: '教练外放播完后须立即恢复真实麦克风收音',
+      reason: '教练外放与尾音窗口结束后须立即恢复真实麦克风收音',
     );
 
     // 3) 戴上耳机（headset）：即使教练正在播报，麦克风音频也原样全双工上行并支持随时开口打断
@@ -1329,7 +1342,7 @@ void main() {
       'start_ms': 2000,
       'end_ms': 3000,
     });
-    await wait(320);
+    await wait(530);
     final sentBeforeHeadsetVoice = active.sent.length;
     for (var i = 0; i < 12; i++) {
       b.pushMicAudio(userReply);
@@ -1491,6 +1504,48 @@ void main() {
       greaterThan(promptsBefore),
       reason: '旧会话退役后 _userSpeaking 必须清零，不得将组中纠错静默吞掉',
     );
+  });
+
+  test('外放大空间残余句尾回声（如“慢点来”→“点来”）自动拦截不自问自答，真实控制指令照常放行', () async {
+    final w = _Wire(), sink = FakeSink();
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      transportFactory: transportFor(w),
+      credentialFetch: stubCredential,
+      mediaSpeakerEchoGuard: true,
+      speakerEchoTailMs: 300,
+    )..currentAudioRoute = AudioOutputRoute.speaker;
+    addTearDown(b.close);
+
+    final userTexts = <String>[];
+    final coachReplies = <String>[];
+    final sub = b.events.listen((e) {
+      if (e is UserTranscript) userTexts.add(e.text);
+      if (e is CoachReplyComplete) coachReplies.add(e.text);
+    });
+    addTearDown(sub.cancel);
+
+    await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+    b.setListenMode(ListenMode.full);
+
+    // 教练刚说完“好，那咱们继续，慢点来。”
+    b.sendObservation('鼓励一句', respond: true, priority: ObservationPriority.high);
+    w.voice('好，那咱们继续，慢点来。', 100, signalPcm(200 * 48));
+    await wait(800);
+    expect(coachReplies, ['好，那咱们继续，慢点来。']);
+
+    // 模拟大房间残余尾音回声“点来。”被服务端转写并试图自发接话：
+    w.input('点来。', 1200);
+    await wait(600);
+    expect(userTexts, isEmpty, reason: '教练自身句尾回声“点来。”不得当作用户发言上报');
+    w.voice('别着急，按你的节奏来。', 1850, signalPcm(200 * 48));
+    await wait(700);
+    expect(coachReplies, ['好，那咱们继续，慢点来。'], reason: '由自身残余尾音触发的自言自语回复必须被当场拦截清空');
+
+    // 用户真实开口说控制指令“先暂停一下”：绝不拦截
+    w.input('先暂停一下', 2600);
+    await wait(620);
+    expect(userTexts, ['先暂停一下']);
   });
 }
 

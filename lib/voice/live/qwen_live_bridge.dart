@@ -49,6 +49,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     this.connectTimeout = liveConnectTimeout,
     this.logArea = 'train',
     this.mediaSpeakerEchoGuard = false,
+    this.speakerEchoTailMs = 1550,
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
@@ -77,6 +78,9 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   /// 当未佩戴耳机（外放）且扬声器正在发出教练人声及房间混响尾音时，上行送静音帧防自激回声；
   /// 戴耳机时（AudioOutputRoute.headset）自动关闭防护，保持全双工随时插话。
   final bool mediaSpeakerEchoGuard;
+
+  /// 外放发声结束后继续上行静音帧的声学尾音窗口（覆盖 Android AudioTrack 硬件缓冲排空、房间混响与 AudioRecord 采集队列延迟）。
+  final int speakerEchoTailMs;
 
   final String model;
 
@@ -253,6 +257,30 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   bool _monitorReadyMic = false;
   AudioOutputRoute currentAudioRoute = AudioOutputRoute.unknown;
   int _speakerEchoTailUntilMs = 0;
+  String _lastEchoRefNorm = '';
+  int _lastEchoRefUntilMs = 0;
+  int _suppressSelfEchoUntilMs = 0;
+  bool _currentResponseRequestedByUs = false;
+  static final _userCommandGuardPattern = RegExp(
+    r'(暂停|停下|先停|继续|恢复|再试|等一|等等|跳过|换个|结束|不练|疼|痛|不舒服|公斤|重量|几个|几下|几组|休息|再说|听不清|没)',
+  );
+
+  static String _normEchoText(String s) =>
+      s.replaceAll(RegExp(r'[^\u4e00-\u9fffA-Za-z0-9]'), '');
+
+  bool _isResidualSpeakerSelfEcho(String heard) {
+    if (!mediaSpeakerEchoGuard ||
+        currentAudioRoute == AudioOutputRoute.headset ||
+        _monitorReadyMic ||
+        _nowMs() > _lastEchoRefUntilMs ||
+        _lastEchoRefNorm.length < 2) {
+      return false;
+    }
+    final norm = _normEchoText(heard);
+    if (norm.length < 2 || norm.length > 8) return false;
+    if (_userCommandGuardPattern.hasMatch(norm)) return false;
+    return _lastEchoRefNorm.endsWith(norm);
+  }
   double _micNoiseFloor = 80.0;
   double _playbackEchoFloor = 120.0;
   int _replyFirstAudioAtMs = -1000000;
@@ -1167,8 +1195,8 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     _playOverTimer = null;
     final nowAtFlush = _nowMs();
     if (_playingUntilMs > nowAtFlush) {
-      _speakerEchoTailUntilMs = nowAtFlush + 100;
-    } else {
+      _speakerEchoTailUntilMs = mediaSpeakerEchoGuard ? nowAtFlush + 360 : nowAtFlush + 100;
+    } else if (!mediaSpeakerEchoGuard) {
       _speakerEchoTailUntilMs = 0;
     }
     _playingUntilMs = 0;
@@ -1563,6 +1591,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         // 我们自己要求的回复在 created 之前就占着槽；服务端自发的此刻还没有
         // （_newResponse 里才会给它补占一个）。
         final requestedByUs = _expectLiveToolReply || _slot.active != null;
+        _currentResponseRequestedByUs = requestedByUs;
         if (_readyReceipt != null && _expectLiveToolReply) _readyReplyId = responseId;
         _expectLiveToolReply = false;
         _newResponse(responseId);
@@ -1570,7 +1599,8 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         // 只要转写：用户说话触发的服务端自动回复，一开口就取消。
         // 我们自己要求的回复（开场、倒数、准备好了吗）照常说，
         // 否则摆放手机页和倒计时页教练永远开不了口。
-        if (_listenMode == ListenMode.countdown && !requestedByUs) {
+        if ((!requestedByUs && _nowMs() < _suppressSelfEchoUntilMs) ||
+            (_listenMode == ListenMode.countdown && !requestedByUs)) {
           _dropActive = true;
           _dropIncomingAudio = true;
           _slot.clear();
@@ -1633,6 +1663,16 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
           _onUserSpeech(itemId, bargeInCutServer: confirmedMidReplyBargeIn);
         }
       case UserHeard(text: final text, :final itemId) when text.isNotEmpty:
+        if (_isResidualSpeakerSelfEcho(text)) {
+          linaLog(logArea, '忽略外放扬声器残余尾音回声：$text');
+          _suppressSelfEchoUntilMs = _nowMs() + 1800;
+          if (_responseBusy && !_currentResponseRequestedByUs) {
+            final active = _slot.active;
+            cancelCurrentResponse();
+            if (active != null) _slot.release(active.id);
+          }
+          return;
+        }
         _lastUserSpeechAtMs = _nowMs();
         _leakRetried = false;
         linaLog(logArea, '听到用户：$text');
@@ -1821,7 +1861,12 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     final start = _playingUntilMs > now ? _playingUntilMs : now;
     _playingUntilMs = start + pcm.length ~/ _bytesPerMs;
     if (mediaSpeakerEchoGuard && _hasAudiblePcm(pcm)) {
-      _speakerEchoTailUntilMs = _playingUntilMs + 260;
+      _speakerEchoTailUntilMs = _playingUntilMs + speakerEchoTailMs;
+      final spokenSoFar = _normEchoText(stripStageCues(_transcript.toString()));
+      if (spokenSoFar.length >= 2) {
+        _lastEchoRefNorm = spokenSoFar;
+      }
+      _lastEchoRefUntilMs = _playingUntilMs + speakerEchoTailMs + 1800;
     }
     _queuedBytes += pcm.length;
     _replyBytes += pcm.length;
@@ -1945,6 +1990,13 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       }
       if (_firstAudioSeen) {
         _replyText = text;
+        if (mediaSpeakerEchoGuard && text.isNotEmpty) {
+          final norm = _normEchoText(text);
+          if (norm.length >= 2) _lastEchoRefNorm = norm;
+          final baseEnd = _playingUntilMs > _nowMs() ? _playingUntilMs : _nowMs();
+          final until = baseEnd + speakerEchoTailMs + 1800;
+          if (until > _lastEchoRefUntilMs) _lastEchoRefUntilMs = until;
+        }
         if (_replyBytes > 0 && !_events.isClosed) {
           _publishCountdownSubtitles(completed: true);
           final ms = _replyBytes ~/ _bytesPerMs;

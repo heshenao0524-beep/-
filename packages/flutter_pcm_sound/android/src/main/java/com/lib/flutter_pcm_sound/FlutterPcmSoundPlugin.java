@@ -144,7 +144,7 @@ public class FlutterPcmSoundPlugin implements
                     trackBufferBytes = ((trackBufferBytes + frameBytes - 1) / frameBytes) * frameBytes;
 
                     if (Build.VERSION.SDK_INT >= 23) { // Android 6 (Marshmallow) and above
-                        mAudioTrack = new AudioTrack.Builder()
+                        AudioTrack.Builder trackBuilder = new AudioTrack.Builder()
                             .setAudioAttributes(new AudioAttributes.Builder()
                                     .setUsage(voiceCommunication
                                             ? AudioAttributes.USAGE_VOICE_COMMUNICATION
@@ -157,8 +157,12 @@ public class FlutterPcmSoundPlugin implements
                                     .setChannelMask(channelConfig)
                                     .build())
                             .setBufferSizeInBytes(trackBufferBytes)
-                            .setTransferMode(AudioTrack.MODE_STREAM)
-                            .build();
+                            .setTransferMode(AudioTrack.MODE_STREAM);
+                        if (Build.VERSION.SDK_INT >= 26) {
+                            // 避免三星等系统将 USAGE_MEDIA 语音流放入 500ms+ FLAG_DEEP_BUFFER 音乐深缓冲池导致外放尾音滞后漏入麦克风。
+                            trackBuilder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
+                        }
+                        mAudioTrack = trackBuilder.build();
                     } else {
                         mAudioTrack = new AudioTrack(
                             AudioManager.STREAM_MUSIC,
