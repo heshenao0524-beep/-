@@ -940,11 +940,14 @@ class _SessionPageState extends State<SessionPage> {
         _link.value != CoachLink.ready) {
       return;
     }
+    _readyNeedsRetry = false;
     _flow.confirmReady();
     _startCountdown();
   }
 
   // ── prepareCountdown ──────────────────────────────────
+
+  bool _cdFromReadyContinuation = false;
 
   /// 倒数 3、2、1：教练语音带倒数，页面显示大数字，到 0 进入实时指导。
   void _startCountdown() {
@@ -956,6 +959,7 @@ class _SessionPageState extends State<SessionPage> {
     _cdStep = _cdLiveScheduled = -1;
     _cdRid = null;
     final coach = _coach;
+    _cdFromReadyContinuation = coach?.session.continuingReadyCall ?? false;
     // 收到确认不等于已经播了倒数。
     final voiceLed =
         coach != null &&
@@ -1000,12 +1004,19 @@ class _SessionPageState extends State<SessionPage> {
   void _countdownUnavailable() {
     if (_flow.state != TrainingState.prepareCountdown) return;
     _cancelCountdown();
+    _cdFromReadyContinuation = false;
     _cdMode = _CdMode.finished;
     _countdown = null;
+    final linkStillReady = _link.value == CoachLink.ready && !_coachMuted;
     // Do not speak again until the user chooses to retry, and never start a set silently.
     _readyAskedFor = _flow.exerciseIndex;
     _readyNeedsRetry = true;
     _machine.tryGo(TrainingState.prepareReadyCheck);
+    if (linkStillReady) {
+      _readyAudible = true;
+      _coach?.session.restoreReadyListening();
+    }
+    if (mounted) setState(() {});
   }
 
   /// 倒数结束，进入 guiding，训练页认出人就开始数。只会执行一次。
@@ -1054,9 +1065,43 @@ class _SessionPageState extends State<SessionPage> {
     if (_cdMode != _CdMode.anchored || e.responseId != _cdRid) return;
     final cues = countdownCues(e.text, e.audioMs);
     if (cues == null) {
+      // 双工连接上 confirm_ready 工具调用前后的垫话（如“好，那我们就开始。”）可能先独立成段落定；
+      // 用户本轮已明确确认准备好，若该衔接段尚未包含 3、2、1，则立即补发一次显式倒数引导，避免误退回准备页。
+      final coach = _coach;
+      if (_cdFromReadyContinuation &&
+          _flow.state == TrainingState.prepareCountdown &&
+          coach != null &&
+          _link.value == CoachLink.ready &&
+          !_coachMuted &&
+          !coach.voiceDegraded) {
+        _cdFromReadyContinuation = false;
+        _cdWait?.cancel();
+        _cdMode = _CdMode.waiting;
+        _cdStep = _cdLiveScheduled = -1;
+        _cdRid = null;
+        final requestedAt = coach.nowMs;
+        final run = ++_cdRun;
+        _cdWait = Timer(_cdAudioWait, () {
+          if (mounted && run == _cdRun) _countdownUnavailable();
+        });
+        coach.session.beginCountdown(
+          expiresAt: DateTime.now().add(_cdAudioWait),
+          onPlaybackStart: (rid) {
+            if (mounted && run == _cdRun && _cdMode == _CdMode.waiting) {
+              linaLog(
+                'coach',
+                '准备确认垫话后显式倒数首包已送播 rid=$rid，耗时${coach.nowMs - requestedAt}ms',
+              );
+              _onCountdownAudio(rid);
+            }
+          },
+        );
+        return;
+      }
       _countdownUnavailable();
       return;
     }
+    _cdFromReadyContinuation = false;
     _cdVerified = true;
     _cdWait?.cancel();
     _cdSchedule(cues);

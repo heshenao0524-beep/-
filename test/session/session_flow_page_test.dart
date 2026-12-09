@@ -109,6 +109,32 @@ class FakeBridge implements LiveBridge, TransientCueControl, InstructionPageBoun
   Future<void> close() async {}
 }
 
+class FakeLiveReadyBridge extends FakeBridge implements LiveReadyContinuation {
+  final Set<String> ownedReadyCalls = {'ready', 'ready-2'};
+  void Function(String)? readyAudioStart;
+  bool listeningForReady = false;
+
+  @override
+  void listenForReadyAnswer() {
+    listeningForReady = true;
+  }
+
+  @override
+  bool get recentlySentReadyAudio => true;
+
+  @override
+  bool ownsReadyCall(String callId) => ownedReadyCalls.contains(callId);
+
+  @override
+  void expectReadyAudio(
+    String callId,
+    void Function(String)? onStart,
+    DateTime? expiresAt,
+  ) {
+    readyAudioStart = onStart;
+  }
+}
+
 class FakeMic implements MicInput {
   @override
   Future<Stream<Uint8List>?> start() async =>
@@ -2343,5 +2369,61 @@ void main() {
       findsNothing,
       reason: '演示页字幕不得带入实时指导覆盖层',
     );
+  });
+
+  testWidgets('双工 confirm_ready 衔接段若只播出垫话未含 3-2-1，自动补发一次显式倒数顺利开组', (t) async {
+    final liveBridge = FakeLiveReadyBridge()..autoCountdown = false;
+    bridge = liveBridge;
+    await open(t);
+    await toReadyCheck(t);
+    await sayReady(t);
+    await t.pump();
+    expect(embedded!.runtime()!.machine.state, TrainingState.prepareCountdown);
+
+    // 模拟真机上 confirm_ready 前后垫话“那我们就开始。”先独立落定、未含 3-2-1：
+    liveBridge.readyAudioStart!('preamble-only');
+    liveBridge.controller.add(
+      const CoachReplyComplete('preamble-only', '那我们就开始。', 2560),
+    );
+    await t.pump();
+
+    // 不应误退回准备页报“语音未完成”，而应立即补发一次显式倒数观察并完成开组：
+    expect(embedded!.runtime()!.machine.state, TrainingState.prepareCountdown);
+    expect(find.text('重听准备提示'), findsNothing);
+    expect(liveBridge.observations.last.text, contains('3、2、1，开始'));
+
+    liveBridge.countdownPlayback!('explicit-cd');
+    liveBridge.controller.add(
+      const CoachReplyComplete('explicit-cd', '好，三、二、一，开始。', 2400),
+    );
+    await t.pump();
+    await t.pump(const Duration(seconds: 4));
+    await t.pump();
+    expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+  });
+
+  testWidgets('倒数超时退回准备页后，除点重听按钮外也允许用户远处直接再次开口确认开组', (t) async {
+    bridge.autoCountdown = false;
+    await open(t);
+    await toReadyCheck(t);
+    await sayReady(t);
+    // 第一次倒数超时未出声，退回准备页并展示重听提示：
+    await t.pump(const Duration(seconds: 6));
+    expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+    expect(find.text('重听准备提示'), findsOneWidget);
+
+    // 用户站在 2-3 米外直接再次开口说“准备好了”，无需走近点按钮即可再次触发 confirm_ready 开组：
+    bridge.autoCountdown = true;
+    bridge.controller.add(const UserSpeechStart());
+    bridge.controller.add(
+      const ToolCallEvent(
+        ToolCall(callId: 'ready-retry', name: 'confirm_ready', arguments: {}),
+      ),
+    );
+    await pumpAsync(t);
+    expect(find.text('重听准备提示'), findsNothing);
+    await t.pump(const Duration(seconds: 6));
+    await t.pump();
+    expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
   });
 }

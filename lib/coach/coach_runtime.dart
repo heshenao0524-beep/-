@@ -76,9 +76,9 @@ class RecordMicInput implements MicInput {
     numChannels: 1,
     streamBufferSize: readBytes,
     // 语音电话走系统通话模式（MODE_IN_COMMUNICATION + USAGE_VOICE_COMMUNICATION）开启硬件 AEC/降噪；
-    // 训练带练走普通媒体模式（MODE_NORMAL + USAGE_MEDIA），收音改用纯净语音识别通道（voiceRecognition）
-    // 且不开硬件 VoIP AEC（外放回声由 QwenLiveBridge.mediaSpeakerEchoGuard 门控），避免安卓 HAL 在非通话模式下
-    // 强挂 Voip_ECNS 触发 ec_ref 报错及与系统唤醒录音器争抢通道导致外放音质劣化。
+    // 训练带练走普通媒体模式（MODE_NORMAL + USAGE_MEDIA），收音改用标准麦克风源（mic）且不开硬件 VoIP AEC
+    //（外放回声由 QwenLiveBridge.mediaSpeakerEchoGuard 门控），既避免强挂 Voip_ECNS 污染外放音质，
+    // 又避免三星系统唤醒服务（Bixby）抢占 voiceRecognition 总线触发 restoreRecord_l 吞掉用户准备口令。
     echoCancel: voiceCommunication,
     noiseSuppress: voiceCommunication,
     audioInterruption: voiceCommunication
@@ -87,7 +87,7 @@ class RecordMicInput implements MicInput {
     androidConfig: AndroidRecordConfig(
       audioSource: voiceCommunication
           ? AndroidAudioSource.voiceCommunication
-          : AndroidAudioSource.voiceRecognition,
+          : AndroidAudioSource.mic,
       audioManagerMode: voiceCommunication
           ? AudioManagerMode.modeInCommunication
           : AudioManagerMode.modeNormal,

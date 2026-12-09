@@ -47,10 +47,12 @@ public class FlutterPcmSoundPlugin implements
     private volatile boolean mShouldCleanup = false;
 
     private AudioTrack mAudioTrack;
+    private int mSampleRate = 24000;
     private int mNumChannels;
     private int mMinBufferSize;
     private boolean mDidSetup = false;
     private volatile boolean writeFailed;
+    private volatile long playoutEndNs = 0L;
     // Enabled only by the manual, microphone-free output probe. No samples are retained.
     private volatile boolean probe;
     private final CRC32 writtenCrc = new CRC32();
@@ -106,6 +108,7 @@ public class FlutterPcmSoundPlugin implements
                 }
                 case "setup": {
                     int sampleRate = call.argument("sample_rate");
+                    mSampleRate = sampleRate;
                     mNumChannels = call.argument("num_channels");
                     int frameBytes = Math.max(2, mNumChannels * 2);
                     writeBlockBytes = Math.max(1, sampleRate / 50) * frameBytes;
@@ -176,6 +179,7 @@ public class FlutterPcmSoundPlugin implements
                     // reset
                     mSamples.clear();
                     pendingBytes = 0;
+                    playoutEndNs = 0L;
                     writeFailed = false;
                     synchronized (writtenCrc) { writtenCrc.reset(); writtenBytes = 0; }
                     mShouldCleanup = false;
@@ -259,6 +263,7 @@ public class FlutterPcmSoundPlugin implements
                             pendingBytes = 0;
                         }
                         synchronized (trackLock) {
+                            playoutEndNs = 0L;
                             if (mAudioTrack != null) {
                                 mAudioTrack.pause(); // flush is a no-op while playing
                                 mAudioTrack.flush();
@@ -322,11 +327,17 @@ public class FlutterPcmSoundPlugin implements
     private void playbackThreadLoop() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
 
+        final long bytesPerSec = Math.max(1L, (long) mSampleRate * Math.max(1, mNumChannels) * 2L);
         PcmBlockWriter.Output output = (bytes, offset, length) -> {
             int n = mAudioTrack.write(bytes, offset, length);
-            if (probe && n > 0) synchronized (writtenCrc) {
-                writtenCrc.update(bytes, offset, n);
-                writtenBytes += n;
+            if (n > 0) {
+                long nowNs = System.nanoTime();
+                long baseNs = Math.max(nowNs, playoutEndNs);
+                playoutEndNs = baseNs + (n * 1_000_000_000L) / bytesPerSec;
+                if (probe) synchronized (writtenCrc) {
+                    writtenCrc.update(bytes, offset, n);
+                    writtenBytes += n;
+                }
             }
             return n;
         };
@@ -335,20 +346,27 @@ public class FlutterPcmSoundPlugin implements
             Block data;
             try {
                 boolean wasPlaying;
+                long waitMs = 260L;
                 synchronized (trackLock) {
                     wasPlaying = mAudioTrack != null &&
                         mAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
+                    if (wasPlaying) {
+                        long remMs = Math.max(0L, (playoutEndNs - System.nanoTime()) / 1_000_000L);
+                        // 环形缓冲内仍有已写入但未播完的语音时，必须等其将近播完再判定句末空闲，
+                        // 避免逗号停顿期间（~300ms）提前触发 stop()/play() 抖动。
+                        waitMs = Math.max(240L, remMs - 15L);
+                    }
                 }
                 if (wasPlaying) {
-                    data = mSamples.poll(260, TimeUnit.MILLISECONDS);
+                    data = mSamples.poll(waitMs, TimeUnit.MILLISECONDS);
                     if (data == null) {
                         synchronized (trackLock) {
+                            long remMs = Math.max(0L, (playoutEndNs - System.nanoTime()) / 1_000_000L);
                             if (!mShouldCleanup &&
                                 mSamples.isEmpty() &&
+                                remMs <= 25L &&
                                 mAudioTrack != null &&
                                 mAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
-                                // MODE_STREAM 下 stop() 会将环形缓冲内剩余样本完整播完后平顺停机，
-                                // 避免空缓冲挂着 PLAYSTATE_PLAYING 触发 AudioFlinger 欠载停用重启咔哒声。
                                 mAudioTrack.stop();
                             }
                         }

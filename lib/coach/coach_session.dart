@@ -128,6 +128,16 @@ class CoachSession {
     _readyPromptPlayed = _readyUserTurn = false;
   }
 
+  /// 倒数未完成退回准备页且此前准备提示已播出时，允许用户直接再次开口确认（不强制必须走近点重听按钮）。
+  void restoreReadyListening() {
+    if (machine.state != TrainingState.prepareReadyCheck) return;
+    _readyPromptPlayed = true;
+    _readyUserTurn = false;
+    if (bridge case final LiveReadyContinuation live) {
+      live.listenForReadyAnswer();
+    }
+  }
+
   late final StreamSubscription<BridgeEvent> _events;
   bool _safetyActive = false;
 
@@ -870,7 +880,7 @@ class CoachSession {
             if (machine.state == TrainingState.prepareCountdown && continuingReadyCall) {
               bridge.sendToolResult(call.callId, {
                 'ok': true,
-                'next': '训练页已进入倒数，接着带他数三、二、一、开始；已经数到哪就从那里接，不用重来。',
+                'next': '训练页已进入倒数阶段，现在必须立刻在语音里完整数出“3、2、1，开始”（不能只说开始而省略3、2、1倒数）；已经数到哪就从那里接完，不用重来。',
               });
               return;
             }
