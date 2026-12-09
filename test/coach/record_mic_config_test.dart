@@ -36,16 +36,16 @@ void main() {
     );
   });
 
-  test('训练带练录音保持系统普通媒体模式（MODE_NORMAL），不切入通话模式且不抢占媒体音频焦点', () {
+  test('训练带练录音保持系统普通媒体模式（MODE_NORMAL），走纯净语音识别源且不挂硬件 VoIP AEC 以免污染外放音质', () {
     final cfg = RecordMicInput.mediaConfig;
     final android = cfg.androidConfig;
 
     expect(android.audioManagerMode, AudioManagerMode.modeNormal);
-    expect(android.audioSource, AndroidAudioSource.voiceCommunication);
+    expect(android.audioSource, AndroidAudioSource.voiceRecognition);
     expect(android.speakerphone, isFalse);
     expect(cfg.audioInterruption, AudioInterruptionMode.none);
-    expect(cfg.echoCancel, isTrue);
-    expect(cfg.noiseSuppress, isTrue);
+    expect(cfg.echoCancel, isFalse);
+    expect(cfg.noiseSuppress, isFalse);
   });
 
   group('SystemAudioRoute 原生通道', () {

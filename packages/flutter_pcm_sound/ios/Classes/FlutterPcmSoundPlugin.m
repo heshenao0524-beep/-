@@ -130,7 +130,7 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
                 return;
             }
 
-            // 语音通话用 VoiceChat；远距离免提带练（playAndRecord + voice_communication=NO）用 VideoChat 放大扬声器音量并保留系统回声消除；纯媒体播放切回 Default。
+            // 语音通话用 VoiceChat；远距离免提带练（playAndRecord + voice_communication=NO）用 VideoChat 放大扬声器音量并保留系统回声消除；纯语音外放（文本对话页）用 SpokenAudio 优化人声频响。
             BOOL voiceCommunication = [args[@"voice_communication"] boolValue];
             NSError *modeError = nil;
             if ([iosAudioCategory isEqualToString:@"playAndRecord"]) {
@@ -139,7 +139,7 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
                     : AVAudioSessionModeVideoChat;
                 [[AVAudioSession sharedInstance] setMode:targetMode error:&modeError];
             } else {
-                [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeDefault error:&modeError];
+                [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeSpokenAudio error:&modeError];
             }
             if (modeError) {
                 NSLog(@"Error setting AVAudioSession mode: %@", modeError);
@@ -359,14 +359,15 @@ static OSStatus RenderCallback(void *inRefCon,
 
     NSUInteger totalFeeds = 0;
     NSUInteger remainingFrames;
-    NSUInteger feedThreshold = 0;
+    NSInteger feedThreshold = 0;
 
     @synchronized (instance.mSamples) {
 
         // clear
         memset(ioData->mBuffers[0].mData, 0, ioData->mBuffers[0].mDataByteSize);
 
-        NSUInteger bytesToCopy = MIN(ioData->mBuffers[0].mDataByteSize, [instance.mSamples length]);
+        NSUInteger frameBytes = MAX((NSUInteger)2, (NSUInteger)instance.mNumChannels * sizeof(short));
+        NSUInteger bytesToCopy = (MIN(ioData->mBuffers[0].mDataByteSize, [instance.mSamples length]) / frameBytes) * frameBytes;
         
         // provide samples
         memcpy(ioData->mBuffers[0].mData, [instance.mSamples bytes], bytesToCopy);
@@ -376,14 +377,10 @@ static OSStatus RenderCallback(void *inRefCon,
         [instance.mSamples replaceBytesInRange:range withBytes:NULL length:0];
 
         // grab shared data
-        remainingFrames = [instance.mSamples length] / (instance.mNumChannels * sizeof(short));
+        remainingFrames = [instance.mSamples length] / frameBytes;
         totalFeeds = instance.mTotalFeeds;
-        feedThreshold = (NSUInteger)instance.mFeedThreshold;
+        feedThreshold = (NSInteger)instance.mFeedThreshold;
     }
-
-    // check for events
-    BOOL isLowBufferEvent = (remainingFrames <= feedThreshold) && (instance.mLastLowBufferFeed != totalFeeds);
-    BOOL isZeroCrossingEvent = (remainingFrames == 0) && (instance.mLastZeroFeed != totalFeeds);
 
     // stop running, if needed
     if (remainingFrames == 0) {
@@ -395,14 +392,20 @@ static OSStatus RenderCallback(void *inRefCon,
         });
     }
 
-    // send events
-    if (isLowBufferEvent || isZeroCrossingEvent) {
-        if(isLowBufferEvent) {instance.mLastLowBufferFeed = totalFeeds;}
-        if(isZeroCrossingEvent) {instance.mLastZeroFeed = totalFeeds;}
-        NSDictionary *response = @{@"remaining_frames": @(remainingFrames)};
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [instance.mMethodChannel invokeMethod:@"OnFeedSamples" arguments:response];
-        });
+    if (feedThreshold >= 0) {
+        // check for events
+        BOOL isLowBufferEvent = (remainingFrames <= (NSUInteger)feedThreshold) && (instance.mLastLowBufferFeed != totalFeeds);
+        BOOL isZeroCrossingEvent = (remainingFrames == 0) && (instance.mLastZeroFeed != totalFeeds);
+
+        // send events
+        if (isLowBufferEvent || isZeroCrossingEvent) {
+            if(isLowBufferEvent) {instance.mLastLowBufferFeed = totalFeeds;}
+            if(isZeroCrossingEvent) {instance.mLastZeroFeed = totalFeeds;}
+            NSDictionary *response = @{@"remaining_frames": @(remainingFrames)};
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [instance.mMethodChannel invokeMethod:@"OnFeedSamples" arguments:response];
+            });
+        }
     }
 
     return noErr;

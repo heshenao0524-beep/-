@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
+import 'package:flutter_lina/voice/live/voice_pcm_conditioner.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -182,6 +184,100 @@ void main() {
     await settle();
     expect(engine.log.where((e) => e.startsWith('setup')), hasLength(2));
     expect(engine.log, contains('feed:6'));
+  });
+
+  group('VoicePcmConditioner 声学柔化与防削顶调理', () {
+    Uint8List sineWave(int sr, double hz, double amp, int samples) {
+      final out = Uint8List(samples * 2);
+      final bd = ByteData.sublistView(out);
+      for (var i = 0; i < samples; i++) {
+        final v = (amp * math.sin(2.0 * math.pi * hz * i / sr)).round().clamp(
+          -32768,
+          32767,
+        );
+        bd.setInt16(i * 2, v, Endian.little);
+      }
+      return out;
+    }
+
+    double rmsAfterWarmup(Uint8List pcm, {int skipSamples = 400}) {
+      final bd = ByteData.sublistView(pcm);
+      final total = pcm.length ~/ 2;
+      var sum = 0.0;
+      var count = 0;
+      for (var i = skipSamples; i < total; i++) {
+        final s = bd.getInt16(i * 2, Endian.little).toDouble();
+        sum += s * s;
+        count++;
+      }
+      return math.sqrt(sum / math.max(1, count));
+    }
+
+    test('句首阶跃起音施加 5ms 微淡入消除爆音，flush/reset 后重新生效', () {
+      final cond = VoicePcmConditioner(
+        sampleRate: 24000,
+        voiceCommunication: false,
+      );
+      final step = Uint8List(400);
+      final inBd = ByteData.sublistView(step);
+      for (var i = 0; i < 200; i++) {
+        inBd.setInt16(i * 2, 10000, Endian.little);
+      }
+      final out = ByteData.sublistView(cond.process(step));
+      // 首采样被余弦微淡入显著压低，避免 0 -> 10000 垂直阶跃咔哒声；5ms（120 采样）后恢复饱满幅度。
+      expect(out.getInt16(0, Endian.little).abs(), lessThan(500));
+      expect(out.getInt16(160 * 2, Endian.little).abs(), greaterThan(7000));
+
+      cond.reset();
+      final outAfterReset = ByteData.sublistView(cond.process(step));
+      expect(outAfterReset.getInt16(0, Endian.little).abs(), lessThan(500));
+    });
+
+    test('保留 320Hz 人声基频饱满度，温和衰减 3.4kHz/6.5kHz 刺耳齿音且限制极端高幅峰值不削顶', () {
+      final condWarm = VoicePcmConditioner(
+        sampleRate: 24000,
+        voiceCommunication: false,
+      );
+      final warmIn = sineWave(24000, 320.0, 9000.0, 2400);
+      final warmOut = condWarm.process(warmIn);
+
+      final condHarsh = VoicePcmConditioner(
+        sampleRate: 24000,
+        voiceCommunication: false,
+      );
+      final harshIn = sineWave(24000, 3400.0, 9000.0, 2400);
+      final harshOut = condHarsh.process(harshIn);
+
+      final condSibilant = VoicePcmConditioner(
+        sampleRate: 24000,
+        voiceCommunication: false,
+      );
+      final sibIn = sineWave(24000, 6800.0, 9000.0, 2400);
+      final sibOut = condSibilant.process(sibIn);
+
+      final warmRms = rmsAfterWarmup(warmOut);
+      final harshRms = rmsAfterWarmup(harshOut);
+      final sibRms = rmsAfterWarmup(sibOut);
+      // 3.4kHz 刺耳区与 6.8kHz 齿音区能量明显低于 320Hz 基频温暖区
+      expect(harshRms, lessThan(warmRms * 0.78));
+      expect(sibRms, lessThan(warmRms * 0.80));
+
+      // 极端过热输入（峰值 30000，约 -0.8 dBFS）被软拐点平滑压在 18500 安全余量内，绝不触发扬声器饱和
+      final condHot = VoicePcmConditioner(
+        sampleRate: 24000,
+        voiceCommunication: false,
+      );
+      final hotOut = ByteData.sublistView(
+        condHot.process(sineWave(24000, 400.0, 30000.0, 2400)),
+      );
+      var maxAbs = 0;
+      for (var i = 0; i < hotOut.lengthInBytes; i += 2) {
+        final v = hotOut.getInt16(i, Endian.little).abs();
+        if (v > maxAbs) maxAbs = v;
+      }
+      expect(maxAbs, lessThanOrEqualTo(18500));
+      expect(maxAbs, greaterThan(14000));
+    });
   });
 }
 

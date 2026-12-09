@@ -74,7 +74,10 @@ class _DemoPageState extends State<DemoPage> {
       if (mounted) setState(() {});
       return;
     }
-    final c = VideoPlayerController.networkUrl(Uri.parse(url));
+    final c = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+    );
     _controller = c;
     try {
       await c.initialize();

@@ -5,6 +5,7 @@ import 'package:flutter_pcm_sound/flutter_pcm_sound.dart';
 
 import '../../utils/lina_log.dart';
 import 'audio_sink.dart';
+import 'voice_pcm_conditioner.dart';
 
 /// 底层流式 PCM 播放引擎。抽出来是为了单测不依赖原生插件。
 abstract interface class PcmEngine {
@@ -30,7 +31,14 @@ class PcmPlayerSink implements AudioSink {
     this.sampleRate = 24000,
     bool voiceCommunication = true,
     bool? iosPlayAndRecord,
-  }) : _engine =
+    bool conditionSpeech = true,
+  }) : _conditioner = conditionSpeech
+           ? VoicePcmConditioner(
+               sampleRate: sampleRate,
+               voiceCommunication: voiceCommunication,
+             )
+           : null,
+       _engine =
            engine ??
            FlutterPcmEngine(
              voiceCommunication: voiceCommunication,
@@ -39,6 +47,7 @@ class PcmPlayerSink implements AudioSink {
 
   final PcmEngine _engine;
   final int sampleRate;
+  final VoicePcmConditioner? _conditioner;
 
   Future<void>? _setup;
   int _generation = 0;
@@ -55,7 +64,8 @@ class PcmPlayerSink implements AudioSink {
           if (generation != _generation) return;
           await (_setup ??= _engine.setup(sampleRate: sampleRate, channels: 1));
           if (generation != _generation) return;
-          await _engine.feed(pcm16);
+          final conditioned = _conditioner?.process(pcm16) ?? pcm16;
+          await _engine.feed(conditioned);
         })
         .catchError((Object error) {
           linaLog('pcm', '音频提交失败：${error.runtimeType}，此段未确认送入播放器');
@@ -70,6 +80,7 @@ class PcmPlayerSink implements AudioSink {
     // 只清缓冲，播放通道不重建（重建会在打断瞬间卡一下录音）。
     // Last submitted is not last heard: do not synthesize stale audio after clear.
     _tail = _tail.then((_) async {
+      _conditioner?.reset();
       if (_setup == null) return;
       await _engine.clear();
     }).catchError((Object _) {
@@ -126,7 +137,8 @@ class FlutterPcmEngine implements PcmEngine {
           ? IosAudioCategory.playAndRecord
           : IosAudioCategory.playback,
     );
-    await FlutterPcmSound.setFeedThreshold(sampleRate ~/ 10);
+    // 流式推送架构不使用拉取式低缓冲回调，传 -1 关闭原生端每帧向主线程反向抛送 OnFeedSamples。
+    await FlutterPcmSound.setFeedThreshold(-1);
     _owner = this;
   });
 

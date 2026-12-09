@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 import java.io.StringWriter;
 import java.io.PrintWriter;
@@ -106,10 +107,12 @@ public class FlutterPcmSoundPlugin implements
                 case "setup": {
                     int sampleRate = call.argument("sample_rate");
                     mNumChannels = call.argument("num_channels");
-                    writeBlockBytes = Math.max(1, sampleRate / 50) * mNumChannels * 2;
+                    int frameBytes = Math.max(2, mNumChannels * 2);
+                    writeBlockBytes = Math.max(1, sampleRate / 50) * frameBytes;
                     // Lina 改动：语音通话用途。录音端开了回声消除（语音通话录音源）时，
                     // 播放也必须走通话通道，系统才知道扬声器里放的是什么、把它从
-                    // 麦克风里减掉。默认仍是媒体播放，和原插件一致。
+                    // 麦克风里减掉。训练与文本对话走媒体外放通道，但内容类型统一声明为 SPEECH，
+                    // 避免系统按音乐（CONTENT_TYPE_MUSIC）开启多段高频动态压缩将顶置听筒推至冲程饱和而刺耳。
                     Boolean voice = call.argument("voice_communication");
                     boolean voiceCommunication = voice != null && voice;
 
@@ -130,22 +133,27 @@ public class FlutterPcmSoundPlugin implements
                         return;
                     }
 
+                    // 千问 Live 下行按 160~200ms 网络分包实时到达，相机/姿态推理期间主线程还会有短时调度抖动；
+                    // 1x mMinBufferSize（约 80ms）会导致句中与句尾频繁欠载重启产生高频爆音。分配约 640ms 环形缓冲，
+                    // 打断时仍由 pause()+flush() 在毫秒级立即清空，不增加首包与打断延迟。
+                    int targetBufferBytes = (sampleRate * 16 / 25) * frameBytes;
+                    int trackBufferBytes = Math.max(mMinBufferSize * 6, targetBufferBytes);
+                    trackBufferBytes = ((trackBufferBytes + frameBytes - 1) / frameBytes) * frameBytes;
+
                     if (Build.VERSION.SDK_INT >= 23) { // Android 6 (Marshmallow) and above
                         mAudioTrack = new AudioTrack.Builder()
                             .setAudioAttributes(new AudioAttributes.Builder()
                                     .setUsage(voiceCommunication
                                             ? AudioAttributes.USAGE_VOICE_COMMUNICATION
                                             : AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(voiceCommunication
-                                            ? AudioAttributes.CONTENT_TYPE_SPEECH
-                                            : AudioAttributes.CONTENT_TYPE_MUSIC)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                                     .build())
                             .setAudioFormat(new AudioFormat.Builder()
                                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                                     .setSampleRate(sampleRate)
                                     .setChannelMask(channelConfig)
                                     .build())
-                            .setBufferSizeInBytes(mMinBufferSize)
+                            .setBufferSizeInBytes(trackBufferBytes)
                             .setTransferMode(AudioTrack.MODE_STREAM)
                             .build();
                     } else {
@@ -154,7 +162,7 @@ public class FlutterPcmSoundPlugin implements
                             sampleRate,
                             channelConfig,
                             AudioFormat.ENCODING_PCM_16BIT,
-                            mMinBufferSize,
+                            trackBufferBytes,
                             AudioTrack.MODE_STREAM);
                     }
 
@@ -191,17 +199,24 @@ public class FlutterPcmSoundPlugin implements
                     }
 
                     byte[] buffer = call.argument("buffer");
+                    int frameBytes = Math.max(2, mNumChannels * 2);
+                    int validLength = buffer == null ? 0 : (buffer.length / frameBytes) * frameBytes;
+                    if (validLength <= 0) {
+                        result.success(true);
+                        break;
+                    }
 
                     // Split for better performance
-                    List<ByteBuffer> chunks = split(buffer, writeBlockBytes);
+                    List<ByteBuffer> chunks = split(buffer, validLength, writeBlockBytes);
 
-                    // Push samples
+                    // Push samples (increment pendingBytes before publishing blocks so the audio
+                    // thread waking on the first chunk never observes a negative byte count)
                     synchronized (mSamples) {
+                        pendingBytes += validLength;
+                        mTotalFeeds += 1;
                         for (ByteBuffer chunk : chunks) {
                             mSamples.add(new Block(chunk, generation));
                         }
-                        pendingBytes += buffer.length;
-                        mTotalFeeds += 1;
                     }
 
                     result.success(true);
@@ -247,7 +262,6 @@ public class FlutterPcmSoundPlugin implements
                             if (mAudioTrack != null) {
                                 mAudioTrack.pause(); // flush is a no-op while playing
                                 mAudioTrack.flush();
-                                mAudioTrack.play();
                             }
                         }
                     }
@@ -308,7 +322,6 @@ public class FlutterPcmSoundPlugin implements
     private void playbackThreadLoop() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_AUDIO);
 
-        synchronized (trackLock) { mAudioTrack.play(); }
         PcmBlockWriter.Output output = (bytes, offset, length) -> {
             int n = mAudioTrack.write(bytes, offset, length);
             if (probe && n > 0) synchronized (writtenCrc) {
@@ -321,8 +334,29 @@ public class FlutterPcmSoundPlugin implements
         while (!mShouldCleanup) {
             Block data;
             try {
-                // blocks indefinitely until new data
-                data = mSamples.take();
+                boolean wasPlaying;
+                synchronized (trackLock) {
+                    wasPlaying = mAudioTrack != null &&
+                        mAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING;
+                }
+                if (wasPlaying) {
+                    data = mSamples.poll(260, TimeUnit.MILLISECONDS);
+                    if (data == null) {
+                        synchronized (trackLock) {
+                            if (!mShouldCleanup &&
+                                mSamples.isEmpty() &&
+                                mAudioTrack != null &&
+                                mAudioTrack.getPlayState() == AudioTrack.PLAYSTATE_PLAYING) {
+                                // MODE_STREAM 下 stop() 会将环形缓冲内剩余样本完整播完后平顺停机，
+                                // 避免空缓冲挂着 PLAYSTATE_PLAYING 触发 AudioFlinger 欠载停用重启咔哒声。
+                                mAudioTrack.stop();
+                            }
+                        }
+                        continue;
+                    }
+                } else {
+                    data = mSamples.take();
+                }
                 synchronized (mSamples) {
                     if (data.generation == generation) pendingBytes -= data.pcm.remaining();
                 }
@@ -334,7 +368,10 @@ public class FlutterPcmSoundPlugin implements
             // write
             try {
                 synchronized (trackLock) {
-                    if (data.generation != generation || mShouldCleanup) continue;
+                    if (data.generation != generation || mShouldCleanup || mAudioTrack == null) continue;
+                    if (mAudioTrack.getPlayState() != AudioTrack.PLAYSTATE_PLAYING) {
+                        mAudioTrack.play();
+                    }
                     PcmBlockWriter.writeFully(data.pcm, output);
                 }
             } catch (RuntimeException e) {
@@ -349,37 +386,43 @@ public class FlutterPcmSoundPlugin implements
 
             // grab shared data
             synchronized (mSamples) {
-                remainingFrames = pendingBytes / (2 * mNumChannels);
+                remainingFrames = Math.max(0L, pendingBytes) / (2 * mNumChannels);
                 totalFeeds = mTotalFeeds;
                 feedThreshold = mFeedThreshold;
             }
 
-            // check for events
-            boolean isLowBufferEvent = (remainingFrames <= feedThreshold) && (mLastLowBufferFeed != totalFeeds);
-            boolean isZeroCrossingEvent = (remainingFrames == 0) && (mLastZeroFeed != totalFeeds);
+            if (feedThreshold >= 0) {
+                // check for events
+                boolean isLowBufferEvent = (remainingFrames <= feedThreshold) && (mLastLowBufferFeed != totalFeeds);
+                boolean isZeroCrossingEvent = (remainingFrames == 0) && (mLastZeroFeed != totalFeeds);
 
-            // send events
-            if (isLowBufferEvent || isZeroCrossingEvent) {
-                if (isLowBufferEvent) {mLastLowBufferFeed = totalFeeds;}
-                if (isZeroCrossingEvent) {mLastZeroFeed = totalFeeds;}
-                mainThreadHandler.post(() -> invokeFeedCallback(remainingFrames));
+                // send events
+                if (isLowBufferEvent || isZeroCrossingEvent) {
+                    if (isLowBufferEvent) {mLastLowBufferFeed = totalFeeds;}
+                    if (isZeroCrossingEvent) {mLastZeroFeed = totalFeeds;}
+                    mainThreadHandler.post(() -> invokeFeedCallback(remainingFrames));
+                }
             }
         }
 
         synchronized (trackLock) {
-            mAudioTrack.stop();
-            mAudioTrack.flush();
-            mAudioTrack.release();
-            mAudioTrack = null;
+            if (mAudioTrack != null) {
+                if (mAudioTrack.getPlayState() != AudioTrack.PLAYSTATE_STOPPED) {
+                    mAudioTrack.pause();
+                }
+                mAudioTrack.flush();
+                mAudioTrack.release();
+                mAudioTrack = null;
+            }
         }
     }
 
 
-    private List<ByteBuffer> split(byte[] buffer, int maxSize) {
+    private List<ByteBuffer> split(byte[] buffer, int validLength, int maxSize) {
         List<ByteBuffer> chunks = new ArrayList<>();
         int offset = 0;
-        while (offset < buffer.length) {
-            int length = Math.min(buffer.length - offset, maxSize);
+        while (offset < validLength) {
+            int length = Math.min(validLength - offset, maxSize);
             ByteBuffer b = ByteBuffer.wrap(buffer, offset, length);
             chunks.add(b);
             offset += length;
