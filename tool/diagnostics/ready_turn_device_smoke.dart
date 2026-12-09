@@ -8,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/app/cache.dart';
-import 'package:flutter_lina/coach/ready_turn.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_tools.dart';
 import 'package:flutter_lina/coach/coach_session.dart';
@@ -43,32 +42,15 @@ Future<void> main() async {
   final primary = QwenLiveBridge(audioSink: sink);
   try {
     if (!await account.restore()) throw StateError('login required');
-    // Keep the normal voice connection open; verify the same credentials can
-    // run the silent decision while a training conversation is connected.
     await primary.connect(
       systemPrompt: buildTrainingPrompt(
         const TrainingPromptInput(currentAction: '蝴蝶机夹胸'),
       ),
       tools: trainingTools,
     );
-    var passed = 0;
-    final samples = [
-      ('affirm', '准备好了。', ReadyDecision.confirm),
-      ('question', '必须要连着线吗？', ReadyDecision.converse),
-      ('withdraw', '可以开始了，哎等一下，先别开始。', ReadyDecision.converse),
-      ('paraphrase', '咱们来吧，我就位了。', ReadyDecision.confirm),
-    ];
-    for (final (label, text, expected) in samples) {
-      final timer = Stopwatch()..start();
-      final actual = await decideReadyWithQwen(text, '这组准备好了吗？');
-      if (actual == expected) passed++;
-      debugPrint(
-        '[ReadySmoke] $label expected=${expected.name} actual=${actual.name} ms=${timer.elapsedMilliseconds}',
-      );
-    }
     const pcm = String.fromEnvironment('READY_SMOKE_PCM');
-    if (pcm.isNotEmpty) await _checkVoice(primary, sink, base64Decode(pcm));
-    debugPrint('[ReadySmoke] done $passed/${samples.length}');
+    if (pcm.isEmpty) throw StateError('READY_SMOKE_PCM fixture required');
+    await _checkVoice(primary, sink, base64Decode(pcm));
   } catch (e) {
     debugPrint('[ReadySmoke] stopped ${e.runtimeType}');
   } finally {
@@ -90,7 +72,6 @@ Future<void> _checkVoice(
     machine: machine,
     bridge: bridge,
     orchestrator: Orchestrator(bridge: bridge, machine: machine),
-    readyVerifier: ReadyTurnVerifier(),
   );
   final asked = Completer<CoachReplyComplete>(),
       countdown = Completer<CoachReplyComplete>();
@@ -117,7 +98,7 @@ Future<void> _checkVoice(
     verdictMs = stopwatch.elapsedMilliseconds;
     sink.capture = BytesBuilder();
     coach.beginCountdown(
-      expiresAt: DateTime.now().add(const Duration(seconds: 2)),
+      expiresAt: DateTime.now().add(const Duration(seconds: 5)),
       onPlaybackStart: (rid) {
         countdownId = rid;
         firstPcmMs = stopwatch.elapsedMilliseconds;

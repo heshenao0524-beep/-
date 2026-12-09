@@ -6,7 +6,7 @@ import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'credential_retry.dart';
 import 'qwen_live_bridge.dart' show stripStageCues;
-import 'live_bridge.dart' show defaultLiveModel, resolveCoachVoice;
+import 'live_bridge.dart' show defaultLiveModel;
 import 'live_session.dart';
 import 'live_socket.dart';
 
@@ -21,7 +21,6 @@ class LiveChatClient {
     required this.instructions,
     required this.tools,
     required this.onToolCall,
-    this.voice,
     TransportFactory? transportFactory,
     Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
@@ -50,9 +49,6 @@ class LiveChatClient {
   )
   onToolCall;
 
-  /// null 不指定音色；空字符串采用 Lumi 默认音色（青柚）。
-  final String? voice;
-
   final String model;
 
   /// 单轮问答（含工具往返）的总超时。
@@ -74,6 +70,7 @@ class LiveChatClient {
   Timer? _idleTimer;
   bool _connected = false;
   bool _disposed = false;
+  bool _singleSharedTransport = false;
 
   /// 最近对话历史（最多 [historyLimit] 条）：空闲休眠或重连时作为静默背景带给新会话。
   final List<Map<String, Object?>> _history = [];
@@ -112,6 +109,7 @@ class LiveChatClient {
 
   /// 这一轮发起过工具调用：当前分段结束时等工具结果驱动的下一段。
   bool _turnHadToolCall = false;
+  int _inFlightTools = 0;
 
   /// 当前是否有可用的连接。断开或出错后为 false，上层据此重建会话。
   bool get isConnected => _connected && !_disposed;
@@ -122,22 +120,6 @@ class LiveChatClient {
     String text, {
     void Function(String partial)? onTextDelta,
   }) => _serialized(() => _askText(text, onTextDelta: onTextDelta));
-
-  /// An isolated, read-only classifier may return a self-delimiting result.
-  /// Do not reuse its socket: the corresponding spoken audio may still be in
-  /// flight. Plain chat and incomplete frames still wait for normal completion.
-  Future<String> askTextOnce(
-    String text, {
-    required bool Function(String) isCompleteFrame,
-  }) => _serialized(() async {
-    try {
-      return await _askText(text, isCompleteFrame: isCompleteFrame);
-    } finally {
-      await dispose();
-    }
-  });
-
-  bool Function(String)? _frameComplete;
 
   /// 预置已有对话上下文（如恢复当天本地历史或重建客户端时保留屏幕上的最近问答）。
   void seedHistory(Iterable<({String role, String text})> messages) {
@@ -284,7 +266,6 @@ class LiveChatClient {
             await session.configure(
               instructions: _effectiveInstructions(),
               tools: _toLiveTools(tools),
-              voice: resolveCoachVoice(voice),
             );
           } catch (_) {
             if (identical(_session, session)) _resetConnection();
@@ -323,6 +304,60 @@ class LiveChatClient {
     linaLog('chat', '实时会话已建立');
   }
 
+  Future<void> _rotateForCleanPrompt() async {
+    final oldSession = _session;
+    if (oldSession == null || _disposed) return;
+    var sameTransport = false;
+    LiveTransport? fresh;
+    await connectWithCredentialRetry<void>(
+      fetch: _credentialFetch,
+      timeout: connectTimeout,
+      open: (credential) async {
+        final t = await _transportFactory(credential: credential, model: model);
+        if (identical(t, oldSession.transport)) {
+          sameTransport = true;
+          return;
+        }
+        fresh = t;
+      },
+      onLate: (_) {},
+    );
+    if (sameTransport) {
+      _singleSharedTransport = true;
+      return;
+    }
+    final nextTransport = fresh;
+    if (nextTransport == null) return;
+    if (_disposed) {
+      await nextTransport.close();
+      throw StateError('LiveChatClient 已释放');
+    }
+    _resetConnection();
+    final gen = ++_connectGen;
+    final session = LiveSession(
+      transport: nextTransport,
+      logArea: 'chat',
+      history: _history,
+    );
+    _session = session;
+    _sub = session.events.listen(_onEvent);
+    session.closed.then((_) => _onLinkLost(session));
+    try {
+      await session.configure(
+        instructions: _effectiveInstructions(),
+        tools: _toLiveTools(tools),
+      );
+    } catch (_) {
+      if (identical(_session, session)) _resetConnection();
+      rethrow;
+    }
+    if (_disposed || gen != _connectGen) {
+      if (identical(_session, session)) _resetConnection();
+      throw StateError('连接已作废');
+    }
+    _connected = true;
+  }
+
   /// 工具定义转服务端的 function 嵌套格式（页面给的是扁平 Map）。
   static List<Map<String, Object?>> _toLiveTools(
     List<Map<String, Object?>> tools,
@@ -340,15 +375,18 @@ class LiveChatClient {
 
   Future<String> _askText(
     String text, {
-    bool Function(String)? isCompleteFrame,
     void Function(String partial)? onTextDelta,
   }) async {
     await _ensureConnected();
     await _waitSettled();
+    if (_session != null &&
+        !_session!.canPromptCleanly &&
+        !_singleSharedTransport) {
+      await _rotateForCleanPrompt();
+    }
     final completer = Completer<String>();
     final gen = _beginTurn(completer, speak: null, onTextDelta: onTextDelta);
     final session = _session!;
-    _frameComplete = tools.isEmpty ? isCompleteFrame : null;
     session.createItem(role: 'user', text: text);
     _startTurn(gen);
     // Live's duplex timeline is driven by 16 kHz input even for typed turns.
@@ -378,7 +416,6 @@ class LiveChatClient {
       );
     } finally {
       clock.cancel();
-      _frameComplete = null;
       _armIdleTimer();
     }
   }
@@ -554,6 +591,7 @@ class LiveChatClient {
     _reply.clear();
     _segment.clear();
     _turnHadToolCall = false;
+    _inFlightTools = 0;
     return gen;
   }
 
@@ -573,6 +611,7 @@ class LiveChatClient {
     _reply.clear();
     _segment.clear();
     _turnHadToolCall = false;
+    _inFlightTools = 0;
     _gen++;
     _resetConnection();
   }
@@ -596,15 +635,6 @@ class LiveChatClient {
             '${_reply.toString()}${_segment.toString()}',
           );
           if (preview.isNotEmpty) onDelta(preview);
-        }
-        final complete = _frameComplete;
-        final pending = _pending;
-        if (complete != null && pending != null && !pending.isCompleted) {
-          final frame = _segment.toString();
-          if (complete(frame)) {
-            _onTextDelta = null;
-            pending.complete(frame);
-          }
         }
       case CoachAudioDelta(:final pcm):
         if (!_acceptContent) return;
@@ -650,6 +680,7 @@ class LiveChatClient {
   void _onToolCall(String callId, String name, Map<String, Object?> arguments) {
     if (callId.isEmpty || name.isEmpty) return;
     _turnHadToolCall = true;
+    _inFlightTools++;
     final gen = _gen;
     final session = _session;
     linaLog('chat', '教练调用工具：$name');
@@ -659,6 +690,8 @@ class LiveChatClient {
         result = await onToolCall(name, arguments);
       } catch (_) {
         result = {'ok': false, 'reason': '没有保存成功'};
+      } finally {
+        if (gen == _gen && _inFlightTools > 0) _inFlightTools--;
       }
       // 超时后晚到的结果：这一轮已作废，不再写回。
       if (_disposed ||
@@ -675,23 +708,31 @@ class LiveChatClient {
     // 迟到/重复的 done：没有跟踪中的回复。
     if (_phase == _ResponsePhase.idle) return;
     final late = _ownerGen != _gen;
-    _phase = _ResponsePhase.idle;
-    // 当前分段结束：放行等着的下一问。
-    _notifySettled();
     if (late) {
+      _phase = _ResponsePhase.idle;
+      _notifySettled();
       _segment.clear();
       return;
     }
     _reply.write(_segment.toString());
     _segment.clear();
     if (status != 'completed') {
+      _turnHadToolCall = false;
+      _inFlightTools = 0;
+      _phase = _ResponsePhase.idle;
+      _notifySettled();
       _failPending(status == 'cancelled' ? '回复被取消' : '回复未完成');
       return;
     }
-    final hadTool = _turnHadToolCall;
+    final hadTool = _turnHadToolCall || _inFlightTools > 0;
     _turnHadToolCall = false;
-    // 这条分段发起了工具调用：等工具结果回传驱动的下一轮输出再完成。
-    if (hadTool) return;
+    // 这条分段发起了工具调用：保持 creating 等待工具结果驱动的下一轮输出再放行下一问。
+    if (hadTool) {
+      _phase = _ResponsePhase.creating;
+      return;
+    }
+    _phase = _ResponsePhase.idle;
+    _notifySettled();
 
     final pending = _pending;
     _pending = null;
@@ -733,6 +774,8 @@ class LiveChatClient {
     _sub = null;
     _reply.clear();
     _segment.clear();
+    _turnHadToolCall = false;
+    _inFlightTools = 0;
     _phase = _ResponsePhase.idle;
     _failSettledWaiters('连接已断开');
     final session = _session;

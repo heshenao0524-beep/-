@@ -38,8 +38,6 @@ class ReviewSummary {
 
   /// 出现次数最多的错误；没有错误时为 null。
   String? get mainError => hasError ? errorDetails.first.name : null;
-  List<int> get mainErrorReps =>
-      hasError ? errorDetails.first.reps : const <int>[];
 
   bool get hasError => errorDetails.isNotEmpty;
 

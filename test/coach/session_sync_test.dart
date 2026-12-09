@@ -131,6 +131,18 @@ void main() {
       expect(snapshot.actualWeights, {'squat': 40.0});
     });
 
+    test('unknown count survives a journal round trip without inventing zero', () {
+      for (final bad in [null, '', -1, 'oops', 1.5]) {
+        final s = SessionSnapshot.fromJson({'current_rep': bad});
+        expect(s.currentRep, 0); // detector offset only
+        expect(s.recordedRep, isNull);
+        expect(SessionSnapshot.fromJson(s.toJson()).recordedRep, isNull);
+      }
+      for (final v in [0, '0', 0.0]) {
+        expect(SessionSnapshot.fromJson({'current_rep': v}).recordedRep, 0);
+      }
+    });
+
     test('状态字段用 8 状态名小写', () {
       expect(sessionStatusName(TrainingState.guiding), 'guiding');
       expect(sessionStatusName(TrainingState.resting), 'resting');
@@ -139,39 +151,15 @@ void main() {
     });
   });
 
-  group('本地存储', () {
-    test('save / load / clear 按用户隔离', () async {
-      final store = SessionSnapshotStore(FakeKV());
-      const snapshot = SessionSnapshot(sessionId: 's-1', status: 'guiding');
-      await store.save('u1', snapshot);
+  group('本地存储（旧版只读兼容）', () {
+    test('load 按用户隔离且损坏数据安全返回 null', () async {
+      final kv = FakeKV();
+      final store = SessionSnapshotStore(kv);
+      kv.map['lina_session_snapshot_v1_u1'] =
+          '{"session_id":"s-1","status":"guiding"}';
       expect((await store.load('u1'))?.sessionId, 's-1');
       expect(await store.load('u2'), isNull, reason: '换账号不串');
-      await store.clear('u1');
-      expect(await store.load('u1'), isNull);
-    });
-
-    test('记下保存时间；旧版本没有时间返回 null；clear 一起清', () async {
-      final kv = FakeKV();
-      final store = SessionSnapshotStore(kv);
-      expect(await store.savedAt('u1'), isNull);
-      final before = DateTime.now();
-      await store.save('u1', const SessionSnapshot(sessionId: 's'));
-      final at = await store.savedAt('u1');
-      expect(at, isNotNull);
-      expect(
-        at!.isBefore(before.subtract(const Duration(seconds: 1))),
-        isFalse,
-      );
-      await store.clear('u1');
-      expect(await store.savedAt('u1'), isNull);
-      expect(kv.map, isEmpty);
-    });
-
-    test('未登录不落盘；存储损坏返回 null 不抛', () async {
-      final kv = FakeKV();
-      final store = SessionSnapshotStore(kv);
-      await store.save('', const SessionSnapshot(sessionId: 'x'));
-      expect(kv.map, isEmpty);
+      expect(await store.load(''), isNull);
       kv.map['lina_session_snapshot_v1_u1'] = '{broken';
       expect(await store.load('u1'), isNull);
     });
@@ -210,32 +198,6 @@ void main() {
       );
     });
 
-    test('隔了 12 小时的本地快照不问；没有保存时间就不按时间判断', () {
-      final now = DateTime(2026, 12, 1, 12);
-      const progressed = SessionSnapshot(sessionId: 's', currentRep: 5);
-      expect(shouldOfferRecovery(progressed, now: now), isTrue);
-      expect(
-        shouldOfferRecovery(
-          progressed,
-          savedAt: now.subtract(const Duration(hours: 2)),
-          now: now,
-        ),
-        isTrue,
-      );
-      expect(
-        shouldOfferRecovery(
-          progressed,
-          savedAt: now.subtract(const Duration(hours: 13)),
-          now: now,
-        ),
-        isFalse,
-      );
-      expect(
-        shouldOfferRecovery(const SessionSnapshot(sessionId: 's'), now: now),
-        isFalse,
-      );
-    });
-
     test('有会话 id 且未完成才可恢复', () {
       expect(recoverableSnapshot(null), isFalse);
       expect(
@@ -254,23 +216,6 @@ void main() {
           const SessionSnapshot(sessionId: 's', status: 'guiding'),
         ),
         isTrue,
-      );
-    });
-
-    test('本地优先，本地没有才用服务端', () {
-      const local = SessionSnapshot(sessionId: 'local', status: 'resting');
-      const remote = SessionSnapshot(sessionId: 'remote', status: 'guiding');
-      expect(
-        pickRecoverySnapshot(local: local, remote: remote)?.sessionId,
-        'local',
-      );
-      expect(pickRecoverySnapshot(remote: remote)?.sessionId, 'remote');
-      expect(pickRecoverySnapshot(), isNull);
-      const done = SessionSnapshot(sessionId: 'local', status: 'completed');
-      expect(
-        pickRecoverySnapshot(local: done, remote: remote)?.sessionId,
-        'remote',
-        reason: '本地已完成不算未完成会话',
       );
     });
   });
@@ -309,6 +254,20 @@ void main() {
       expect(sync.snapshot.sessionId, startsWith('local-'));
       final saved = journalSnapshot((await journal.list('u1')).single);
       expect(saved.sessionId, sync.snapshot.sessionId);
+    });
+
+    test('attached coach cannot overwrite the active flow count or set', () async {
+      await sync.begin(machine: machine, exercises: const [_squat]);
+      sync.updateProgress(setIndex: 2, rep: 4, state: TrainingState.forcedPause);
+      final release = SessionSync.observeCoach(machine, 'u1', () => {
+        'reps': 0, 'set': 1, 'set_observations': ['recent'],
+      });
+      addTearDown(release);
+      expect(SessionSync.currentProgress('u1'), containsPair('reps', 4));
+      expect(SessionSync.currentProgress('u1'), containsPair('set', 2));
+      expect(SessionSync.currentProgress('u1'), containsPair('set_observations', ['recent']));
+      expect(SessionSync.currentProgress('different-owner'), isNull);
+      await sync.waitUploads();
     });
 
     test('进度变化合并进快照并上报；重量按动作 code 记', () async {

@@ -26,7 +26,7 @@ class ForcedPausePage extends StatelessWidget {
 
   final String exerciseName;
   final int setIndex;
-  final int doneReps;
+  final int? doneReps;
   final int targetReps;
 
   /// 再试：从暂停的次数接着做（forcedPause → guiding）。
@@ -48,7 +48,10 @@ class ForcedPausePage extends StatelessWidget {
   /// 用户主动暂停（语音 pause）：文案区别于错误强制暂停。
   final bool byUser;
 
-  int get _left => (targetReps - doneReps) < 0 ? 0 : targetReps - doneReps;
+  int get _left {
+    final remaining = targetReps - (doneReps ?? 0);
+    return remaining > 0 ? remaining : 0;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -80,7 +83,9 @@ class ForcedPausePage extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          '$exerciseName · 第 $setIndex 组 · 已完成 $doneReps / $targetReps 次',
+                          doneReps == null
+                              ? '$exerciseName · 第 $setIndex 组 · 已完成次数未记录'
+                              : '$exerciseName · 第 $setIndex 组 · 已完成 $doneReps / $targetReps 次',
                           key: const ValueKey('forced-where'),
                           style: const TextStyle(
                             fontSize: 12,
@@ -134,7 +139,9 @@ class ForcedPausePage extends StatelessWidget {
                 children: [
                   LimeButton(
                     title: '再试',
-                    subtitle: _left == 0
+                    subtitle: doneReps == null
+                        ? '继续这一组'
+                        : _left == 0
                         ? '从第 $doneReps 次继续'
                         : '从第 $doneReps 次继续，还有 $_left 次',
                     icon: Icons.play_arrow,
@@ -230,7 +237,7 @@ class ForcedPausePage extends StatelessWidget {
               ),
               const SizedBox(width: 14),
               Text(
-                '${doneReps.toString().padLeft(2, '0')} / $targetReps 次',
+                "${doneReps?.toString().padLeft(2, '0') ?? '—'} / $targetReps 次",
                 key: const ValueKey('forced-progress'),
                 style: const TextStyle(
                   fontSize: 20,

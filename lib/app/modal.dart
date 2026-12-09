@@ -5,8 +5,6 @@ class Modal {
 
   final BuildContext _context;
 
-  static OverlayEntry? _loadingEntry;
-
   static Modal of(BuildContext context) => Modal._(context);
 
   void msg(String content) => _showMessage(content);
@@ -41,23 +39,6 @@ class Modal {
       color: const Color(0xFF16A34A),
     );
   }
-
-  Future<void> alertWarning(String content, {String title = '系统提示'}) {
-    return _alert(
-      content,
-      title: title,
-      icon: Icons.warning_amber_rounded,
-      color: const Color(0xFFD97706),
-    );
-  }
-
-  void notify(String content) => msg(content);
-
-  void notifyError(String content) => msgError(content);
-
-  void notifySuccess(String content) => msgSuccess(content);
-
-  void notifyWarning(String content) => msgWarning(content);
 
   Future<bool> confirm(
     String content, {
@@ -118,46 +99,6 @@ class Modal {
         );
       },
     );
-  }
-
-  void loading(String content) {
-    closeLoading();
-    final overlay = Overlay.of(_context, rootOverlay: true);
-    _loadingEntry = OverlayEntry(
-      builder: (_) => ColoredBox(
-        color: const Color(0xB3000000),
-        child: Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(16),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: CircularProgressIndicator(strokeWidth: 2.5),
-                ),
-                const SizedBox(width: 16),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 240),
-                  child: Text(content),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-    overlay.insert(_loadingEntry!);
-  }
-
-  void closeLoading() {
-    _loadingEntry?.remove();
-    _loadingEntry = null;
   }
 
   void _showMessage(String content, {Color? backgroundColor}) {

@@ -13,10 +13,7 @@ abstract interface class PcmEngine {
   /// 追加一段 PCM16 小端数据到播放缓冲。
   Future<void> feed(Uint8List pcm16);
 
-  /// 立刻停止并丢弃已送入引擎但未播放的数据。
-  Future<void> reset();
-
-  /// 丢弃还没播的数据，引擎保持可用（打断用这个，不要 reset）。
+  /// 丢弃还没播的数据，引擎保持可用。
   Future<void> clear();
 
   Future<void> release();
@@ -31,7 +28,7 @@ class PcmPlayerSink implements AudioSink {
   PcmPlayerSink({
     PcmEngine? engine,
     this.sampleRate = 24000,
-    bool voiceCommunication = false,
+    bool voiceCommunication = true,
   }) : _engine =
            engine ?? FlutterPcmEngine(voiceCommunication: voiceCommunication);
 
@@ -40,11 +37,12 @@ class PcmPlayerSink implements AudioSink {
 
   Future<void>? _setup;
   int _generation = 0;
+  bool _disposed = false;
   Future<void> _tail = Future<void>.value();
 
   @override
   void write(Uint8List pcm16) {
-    if (pcm16.isEmpty) return;
+    if (_disposed || pcm16.isEmpty || pcm16.length.isOdd) return;
     final generation = _generation;
     // 串行送入，保证音频顺序；代际变化后的数据直接丢弃。
     _tail = _tail
@@ -77,20 +75,35 @@ class PcmPlayerSink implements AudioSink {
 
   Future<void> dispose() async {
     _generation++;
-    await _engine.release();
+    if (_disposed) return;
+    _disposed = true;
+    await _tail;
+    if (_setup != null) await _engine.release();
   }
 }
 
 /// 真实引擎：flutter_pcm_sound（本地修改版，见 packages/flutter_pcm_sound）。
 class FlutterPcmEngine implements PcmEngine {
-  FlutterPcmEngine({this.voiceCommunication = false});
+  FlutterPcmEngine({this.voiceCommunication = true});
 
   /// 用语音通话通道播放。录音端开了回声消除时必须这样，系统才能把扬声器里
   /// Lumi 的声音从麦克风里减掉；否则外放时她会被自己的声音打断。
   final bool voiceCommunication;
 
+  // The plugin has one native track per Flutter engine, not one per page.
+  // Serialize ownership as well as calls: an old page's late flush/release
+  // must never clear or write to the new coach's track.
+  static FlutterPcmEngine? _owner;
+  static Future<void> _nativeTail = Future<void>.value();
+  static Future<void> _native(Future<void> Function() f) {
+    final task = _nativeTail.then((_) => f());
+    _nativeTail = task.catchError((Object _) {});
+    return task;
+  }
+
   @override
-  Future<void> setup({required int sampleRate, required int channels}) async {
+  Future<void> setup({required int sampleRate, required int channels}) => _native(() async {
+    _owner = null;
     // 插件默认每送一段音频就打一行日志，刷屏且没用。
     await FlutterPcmSound.setLogLevel(LogLevel.error);
     await FlutterPcmSound.setup(
@@ -103,26 +116,27 @@ class FlutterPcmEngine implements PcmEngine {
           : IosAudioCategory.playback,
     );
     await FlutterPcmSound.setFeedThreshold(sampleRate ~/ 10);
-  }
+    _owner = this;
+  });
 
   @override
-  Future<void> feed(Uint8List pcm16) async {
+  Future<void> feed(Uint8List pcm16) => _native(() async {
+    if (!identical(_owner, this)) return;
     // Already native PCM16LE. Keep slice boundaries without decoding and
     // re-encoding thousands of samples on the UI isolate per packet.
     final bytes = ByteData.sublistView(pcm16, 0, pcm16.length & ~1);
     await FlutterPcmSound.feed(PcmArrayInt16(bytes: bytes));
-  }
+  });
 
   @override
-  Future<void> reset() async {
+  Future<void> clear() => _native(() async {
+    if (identical(_owner, this)) await FlutterPcmSound.clear();
+  });
+
+  @override
+  Future<void> release() => _native(() async {
+    if (!identical(_owner, this)) return;
+    _owner = null;
     await FlutterPcmSound.release();
-  }
-
-  @override
-  Future<void> clear() => FlutterPcmSound.clear();
-
-  @override
-  Future<void> release() async {
-    await FlutterPcmSound.release();
-  }
+  });
 }

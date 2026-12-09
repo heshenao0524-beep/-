@@ -98,34 +98,4 @@ class ExerciseApi {
     }
     return ExercisePoints(exerciseId: exerciseId);
   }
-
-  /// 分页查询动作列表，支持 pageNum、pageSize、code、name、view、status。
-  Future<Map<String, dynamic>> listExercise(Map<String, Object?> query) {
-    return _client.get('/business/exercise/list', queryParameters: query);
-  }
-
-  /// 查询动作详情。
-  Future<Map<String, dynamic>> getExercise(Object id) {
-    return _client.get('/business/exercise/$id');
-  }
-
-  /// 按动作编码查询，例如 pec_fly_handle。
-  Future<Map<String, dynamic>> getExerciseByCode(String code) {
-    return _client.get('/business/exercise/code/${Uri.encodeComponent(code)}');
-  }
-
-  /// 新增动作。
-  Future<Map<String, dynamic>> addExercise(Map<String, Object?> data) {
-    return _client.post('/business/exercise', data: data);
-  }
-
-  /// 修改动作。
-  Future<Map<String, dynamic>> updateExercise(Map<String, Object?> data) {
-    return _client.put('/business/exercise', data: data);
-  }
-
-  /// 删除动作，多个 id 用逗号分隔；规则由外键级联删除。
-  Future<Map<String, dynamic>> delExercise(Object ids) {
-    return _client.delete('/business/exercise/$ids');
-  }
 }

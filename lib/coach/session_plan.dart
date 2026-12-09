@@ -98,7 +98,6 @@ class SetResult {
   final bool forcedPause;
 
   bool get completed => reps >= targetReps;
-  int get errorTypes => errors.length;
 
   /// 出现错误的次数合计（同一次动作多个错误只算一次）。
   int get repsWithErrors => {for (final r in errors.values) ...r}.length;

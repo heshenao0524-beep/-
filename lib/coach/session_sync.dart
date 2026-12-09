@@ -1,14 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
 import '../api/v1/session_v1_api.dart';
 import '../app/app_session.dart';
 import '../models/v1/session_snapshot.dart';
 import '../utils/lina_log.dart';
+import 'action_coverage.dart';
 import 'session_plan.dart';
 import 'training_journal.dart';
 import 'training_delivery.dart';
-import 'package:flutter/foundation.dart';
-import 'action_coverage.dart';
 import 'training_state.dart';
 import 'training_state_machine.dart';
 
@@ -27,31 +28,6 @@ bool snapshotHasProgress(SessionSnapshot snapshot) =>
     snapshot.currentActionIndex > 0 ||
     snapshot.currentSet > 1 ||
     snapshot.currentRep > 0;
-
-/// 本地快照超过这么久就不再问：隔天打开 App 看到「是否恢复上次训练」没有意义。
-const recoveryMaxAge = Duration(hours: 12);
-
-/// 要不要弹「是否恢复上次训练」。[savedAt] 只有本地快照才有，缺失就不按时间判断。
-bool shouldOfferRecovery(
-  SessionSnapshot snapshot, {
-  DateTime? savedAt,
-  required DateTime now,
-}) {
-  if (!snapshotHasProgress(snapshot)) return false;
-  if (savedAt != null && now.difference(savedAt) > recoveryMaxAge) return false;
-  return true;
-}
-
-/// 恢复时本地优先：端侧每次进度变化都落盘，比服务端快照更新；
-/// 本地没有（换机、清缓存）才用服务端 recover 的结果。
-SessionSnapshot? pickRecoverySnapshot({
-  SessionSnapshot? local,
-  SessionSnapshot? remote,
-}) {
-  if (recoverableSnapshot(local)) return local;
-  if (recoverableSnapshot(remote)) return remote;
-  return null;
-}
 
 /// Stable client identity and ordered local commits; the network is a separate consumer.
 class SessionSync {
@@ -125,11 +101,12 @@ class SessionSync {
       return {
         'stage': s.status,
         if (i >= 0 && i < sync._names.length) 'action': sync._names[i],
-        if (s.currentSet > 0) 'set': s.currentSet,
-        'reps': s.currentRep,
         'consecutive_errors': s.consecutiveErrors,
         'exercise_weights_kg': s.actualWeights,
         if (coach != null && coach.owner == owner) ...coach.read(),
+        // The flow owns the set and count; a late coach attachment is not a reset.
+        if (s.currentSet > 0) 'set': s.currentSet,
+        'reps': s.recordedRep,
       };
     }
     for (final entry in _coaches.entries.toList().reversed) {
@@ -247,6 +224,7 @@ class SessionSync {
         final sid = r['remote_session_id'];
         if (_snapshotDirty &&
             sid != null &&
+            snapshot.recordedRep != null &&
             !_ended &&
             !_detached &&
             _owner == _userId()) {
@@ -427,7 +405,7 @@ class SessionSync {
       sessionId: sessionId ?? s.sessionId,
       currentActionIndex: actionIndex ?? s.currentActionIndex,
       currentSet: setIndex ?? s.currentSet,
-      currentRep: rep ?? s.currentRep,
+      currentRep: rep ?? s.recordedRep,
       consecutiveErrors: consecutiveErrors ?? s.consecutiveErrors,
       actualWeights: weights ?? s.actualWeights,
       status: state == null ? s.status : sessionStatusName(state),
@@ -438,7 +416,7 @@ class SessionSync {
       a.sessionId == b.sessionId &&
       a.currentActionIndex == b.currentActionIndex &&
       a.currentSet == b.currentSet &&
-      a.currentRep == b.currentRep &&
+      a.recordedRep == b.recordedRep &&
       a.consecutiveErrors == b.consecutiveErrors &&
       a.status == b.status &&
       a.actualWeights.length == b.actualWeights.length &&

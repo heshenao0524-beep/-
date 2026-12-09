@@ -1,10 +1,10 @@
 import 'dart:async';
 
+import '../models/v1/session_snapshot.dart';
 import '../utils/lina_log.dart';
 import '../voice/live/live_bridge.dart';
 import 'action_coverage.dart';
 import 'coach_config.dart';
-import 'cue_scheduler.dart';
 import 'observation_builder.dart';
 import 'perception_event.dart';
 import 'set_stats.dart';
@@ -30,7 +30,7 @@ class Orchestrator {
   final ObservationBuilder builder;
   final DateTime Function() _clock;
 
-  late SetStats stats = _newStats();
+  SetStats stats = SetStats();
   int setIndex = 1;
   int targetReps = 12;
   double? weightKg;
@@ -59,23 +59,36 @@ class Orchestrator {
   /// 这个动作的要领（一条一句），组中带教用。
   List<String> keyPoints = const [];
 
-  late final CueScheduler _cues = CueScheduler(minGapReps: config.minGapReps);
+  /// 逐下报数优先采用当前组、当前场的明确要求，再回退到档案偏好。
+  bool _savedEveryRepCount = false;
+  bool? _sessionEveryRepCount;
+  bool? _setEveryRepCount;
 
-  /// 每种错误上次让她开口的时间：同一种错误隔一会儿再提，不连环催。
-  final Map<String, DateTime> _errorSpokenAt = {};
-  int _setEpoch = 0;
+  bool get prefersEveryRepCount =>
+      _setEveryRepCount ?? _sessionEveryRepCount ?? _savedEveryRepCount;
+  set prefersEveryRepCount(bool value) => _savedEveryRepCount = value;
+
+  void setRepCountPreference(bool everyRep, {required bool thisSetOnly}) {
+    if (thisSetOnly) {
+      _setEveryRepCount = everyRep;
+    } else {
+      _setEveryRepCount = null;
+      _sessionEveryRepCount = everyRep;
+    }
+  }
+
+  // 同一次、同项、同侧的重复检测不是新变化；不同次数不按时间压掉。
+  final Set<(int, String, String?)> _seenErrors = {};
+  DateTime? _lastTranscriptAt;
 
   /// 等待同一项后续正式 PASS 的问题和次数。
   final Map<String, int> _lastIssueRep = {};
 
-  /// 在顶点播报前就已确认改正的项（repIndex -> ruleLabel），供 CueScheduler 走 fixed 正向反馈。
-  final Map<int, String> _recoveredByRep = {};
+  /// 先到的正式改善与同一次的顶点、错误或收尾一起交给模型。
+  final Map<int, Set<String>> _improvementsByRep = {};
 
   /// 正在等待异步腕部模型（最长 300ms）补齐裁决的次数，避免先夸“没错”紧接着报塌腕。
   final Set<int> _wristPendingReps = {};
-
-  /// 用户明确说「我没犯这个错」的那些问题。这一组里不再提，只记着他不认。
-  final Set<String> _disputed = {};
 
   /// 他不认这个问题：本组后面不再提，已经排着要说的也撤掉。
   /// [name] 是他说的名字（可能不是完整标签），按包含关系对上已出现过的标签；
@@ -89,24 +102,55 @@ class Orchestrator {
         break;
       }
     }
-    _disputed.add(label);
     stats.dispute(label);
     _pendingCorrections.removeWhere((e) => e.errorType == label);
+    _latestFacts.remove(label);
+    for (final facts in _improvementsByRep.values) {
+      facts.remove(label);
+    }
+    _improvementsByRep.removeWhere((_, facts) => facts.isEmpty);
     linaLog('coach', '用户反驳：$label，本组不再提');
     return label;
   }
 
-  /// 最近一条感知事件（错误或正面反馈），给提示词变量 {latest_event} 用。
-  String? _latestEvent;
+  /// 最近一条检测事实，供查询当前进度与重连快照使用。
+  Map<String?, String> _latestFacts = {}; // 无标签的事实只说明进度。
 
-  /// 连续做对的次数：出现错误清零，干净的一次加一。
-  int _consecutiveCorrect = 0;
+  String? get latestEvent =>
+      _latestFacts.isEmpty ? null : _latestFacts.values.join('；');
 
-  SetStats _newStats() => SetStats();
+  /// The page's current snapshot is authoritative when a plan is attached.
+  /// A standalone counter has no page snapshot and uses the detector count.
+  ({int set, int? reps}) workoutProgress(SessionSnapshot? snapshot) => (
+    set: snapshot?.currentSet ?? setIndex,
+    reps: snapshot == null ? repCount : snapshot.recordedRep,
+  );
 
-  String? get latestEvent => _latestEvent;
-
-  int get consecutiveCorrect => _consecutiveCorrect;
+  /// Delegation reads the workout as it stands; it cannot advance a rep,
+  /// resume a set or register a preference on the user's behalf.
+  String currentWorkoutFacts(
+    String action, {
+    required bool perceptionSuspended,
+    SessionSnapshot? progress,
+  }) {
+    final (:set, :reps) = workoutProgress(progress);
+    final stage = machine.state;
+    final detecting = stage == TrainingState.guiding && !perceptionSuspended;
+    final status = stage == TrainingState.guiding && perceptionSuspended
+        ? '仍在这一组，当前未接收动作检测'
+        : stageHint;
+    return [
+      '这是当前训练进度的只读查询结果，不代表已执行其他任务。只选和用户问题有关的事实，用自己的话回应。',
+      '当前动作：$action。$status。',
+      if (stage == TrainingState.guiding || stage == TrainingState.forcedPause)
+        reps == null
+            ? '第$set组，本组次数未记录。'
+            : '第$set组，本组计数$reps次。',
+      if (detecting && latestEvent != null) '最近一次检测反馈：$latestEvent。',
+      ?coverageNote(coverage),
+      '查历史或更改训练需另用相应工具；查不到就说明，不编造。',
+    ].join(' ');
+  }
 
   /// 当前状态的一句话说明，给观察与重连快照用。只陈述事实。
   String get stageHint => switch (machine.state) {
@@ -120,12 +164,21 @@ class Orchestrator {
     TrainingState.completed => '训练已结束',
   };
 
-  /// 记录教练说过的话，观察里会带最近几句，帮助教练换说法。
+  /// 转写是对话历史，不是当前动作的裁决，也不是扬声器播完的回执。
   void noteCoachUtterance(String text) {
+    if (machine.state != TrainingState.guiding || text.trim().isEmpty) return;
+    _lastTranscriptAt = _clock();
     _recent.add(text);
     while (_recent.length > config.recentUtterances) {
       _recent.removeAt(0);
     }
+  }
+
+  int? get _secondsSinceTranscript {
+    final last = _lastTranscriptAt;
+    if (last == null) return null;
+    final elapsed = _clock().difference(last);
+    return elapsed.isNegative ? null : elapsed.inSeconds;
   }
 
   /// 开始一组。
@@ -136,31 +189,29 @@ class Orchestrator {
     required int targetReps,
     double? weightKg,
     bool continuing = false,
+    int startFrom = 0,
   }) {
     this.targetReps = targetReps;
     this.weightKg = weightKg ?? this.weightKg;
-    repCount = 0;
+    repCount = startFrom;
     discardPendingCues();
     if (!continuing) {
-      stats = _newStats();
-      _errorSpokenAt.clear();
+      stats = SetStats();
+      _seenErrors.clear();
+      _lastIssueRep.clear();
+      _recent.clear();
+      _lastTranscriptAt = null;
+      _setEveryRepCount = null;
     }
-    _consecutiveCorrect = 0;
-    _lastIssueRep.clear();
-    _recoveredByRep.clear();
-    _latestEvent = null;
-    _disputed.clear();
-    _cues.reset();
+    _latestFacts.clear();
   }
 
-  /// 离开指导或销毁会话时，旧组的定时器、待说的纠错与迟到的播放回执都失效。
+  /// 离开指导或销毁会话时，旧组的定时器与待说的纠错都失效。
   void discardPendingCues() {
-    _setEpoch++;
     _holdTimer?.cancel();
     _holdTimer = null;
     _heldPeak = null;
-    _heldImprovements.clear();
-    _recoveredByRep.clear();
+    _improvementsByRep.clear();
     _wristPendingReps.clear();
     _pendingCorrections.clear();
     _lastSubmittedCorrections = const [];
@@ -184,27 +235,30 @@ class Orchestrator {
         final issue = _lastIssueRep[e.ruleLabel];
         if (issue == null ||
             issue >= e.repIndex ||
-            _disputed.contains(e.ruleLabel)) {
+            stats.isDisputed(e.ruleLabel)) {
           return;
         }
         _lastIssueRep.remove(e.ruleLabel);
-        final fact = '第${e.repIndex}次，刚才的「${e.ruleLabel}」这项通过了检查';
-        if (_heldPeak?.repIndex == e.repIndex) {
-          // SDK 的正式判定和结束事件常在同一帧。合进那一次的观察，
-          // 免得刚告诉她“改正了”，下一条普通报数又指示她“别再提”。
-          _heldImprovements.add(fact);
+        if (_heldPeak?.repIndex == e.repIndex ||
+            (e.repIndex > repCount && _errorAt(e.repIndex) == null) ||
+            _pendingCorrections.any((error) => error.repIndex == e.repIndex)) {
+          (_improvementsByRep[e.repIndex] ??= {}).add(e.ruleLabel);
           return;
         }
-        if (e.repIndex > repCount) {
-          // 改正信号早于该次顶点到达：记下交给本次 CueScheduler 的 recoveredFrom 正反馈。
-          _recoveredByRep[e.repIndex] = e.ruleLabel;
-          return;
-        }
-        _latestEvent = fact;
+        _latestFacts = {e.ruleLabel: _pastImprovement(e.repIndex, e.ruleLabel)};
         bridge.sendObservation(
-          '[观察] 第$setIndex组，$_latestEvent。只对这项变化给反馈，不推断整个动作都标准。',
+          builder.rulePass(
+            setIndex: setIndex,
+            currentCount: repCount,
+            event: e,
+            recentUtterances: _recent,
+            secondsSinceTranscript: _secondsSinceTranscript,
+            last: targetReps > 0 && e.repIndex >= targetReps,
+            everyRepCount: prefersEveryRepCount,
+          ),
           respond: true,
           priority: ObservationPriority.coaching,
+          maxOutputTokens: config.errorReplyTokens,
           expiresAt: _clock().add(config.errorObservationTtl),
         );
       case PersonEvent():
@@ -226,36 +280,22 @@ class Orchestrator {
       );
       return;
     }
-    stats.addError(e.errorType, e.repIndex, side: e.side);
-    if (_disputed.contains(e.errorType)) {
+    stats.addError(e.errorType, e.repIndex);
+    if (stats.isDisputed(e.errorType)) {
       // 他说过没犯：记录照留（复盘要看），但不再拿它去打扰他。
       linaLog('coach', '纠错静音：${e.errorType} 第${e.repIndex}次，他已经反驳过');
       return;
     }
+    if (!_seenErrors.add((e.repIndex, e.errorType, e.side))) return;
     if (e.repIndex > (_lastIssueRep[e.errorType] ?? 0)) {
       _lastIssueRep[e.errorType] = e.repIndex;
     }
-    _consecutiveCorrect = 0;
     final side = switch (e.side) {
       'left' => '（左侧）',
       'right' => '（右侧）',
       _ => '',
     };
-    _latestEvent = '第${e.repIndex}次出现${e.errorType}$side';
-    final last = _errorSpokenAt[e.errorType];
-    if (last != null && _clock().difference(last) < config.errorCooldown) {
-      // 本次已有判定，只是不重复刚播的提醒，不必再等 verdictWait。
-      _finishVerdictBatch(e.repIndex);
-      return;
-    }
-    if (_pendingCorrections.any(
-      (x) =>
-          x.repIndex == e.repIndex &&
-          x.errorType == e.errorType &&
-          x.side == e.side,
-    )) {
-      return;
-    }
+    _latestFacts = {e.errorType: '第${e.repIndex}次出现${e.errorType}$side'};
     final first = _pendingCorrections.isEmpty;
     _pendingCorrections.add(e);
     if (first) scheduleMicrotask(_sendCorrections);
@@ -273,10 +313,11 @@ class Orchestrator {
     _lastSubmittedCorrections = errors;
     final now = _clock();
     _submittedAt = now;
-    final epoch = _setEpoch;
-    String? improvement;
+    final improvements = {
+      for (final rep in errors.map((e) => e.repIndex).toSet())
+        rep: ?_improvementsByRep.remove(rep),
+    };
     if (errors.any((e) => e.repIndex == _heldPeak?.repIndex)) {
-      improvement = _takeHeldImprovement();
       _holdTimer?.cancel();
       _holdTimer = null;
       _heldPeak = null;
@@ -286,15 +327,18 @@ class Orchestrator {
       '纠错提交：第$setIndex组 ${errors.map((e) => '第${e.repIndex}次 ${e.errorType}').join('、')}',
     );
     bridge.sendObservation(
-      builder.correction(setIndex: setIndex, errors: errors, improvement: improvement),
+      builder.correction(
+        setIndex: setIndex,
+        currentCount: repCount,
+        errors: errors,
+        stats: stats,
+        improvements: improvements,
+        recentUtterances: _recent,
+        secondsSinceTranscript: _secondsSinceTranscript,
+        everyRepCount: prefersEveryRepCount,
+      ),
       respond: true,
       priority: ObservationPriority.coaching,
-      onPlaybackStart: (_) {
-        if (epoch != _setEpoch || !machine.state.acceptsFormErrors) return;
-        for (final error in errors) {
-          _errorSpokenAt[error.errorType] = _clock();
-        }
-      },
       maxOutputTokens: config.errorReplyTokens,
       expiresAt: now.add(config.errorObservationTtl),
     );
@@ -316,10 +360,11 @@ class Orchestrator {
         // 这个编号已经给过教练了（恢复后重新对齐、迟到的确认）：不再报第二遍，
         // 同一个次数不会出现两次。
         if (e.repIndex <= repCount) return;
-        if (_pendingCorrections.isNotEmpty && _pendingCorrections.every((c) => c.repIndex < e.repIndex)) {
+        repCount = e.repIndex;
+        if (_pendingCorrections.isNotEmpty &&
+            _pendingCorrections.every((c) => c.repIndex < e.repIndex)) {
           _sendCorrections();
         }
-        repCount = e.repIndex;
         // 向心时长随顶点事件一起到（适配器在顶点算出来），要在报数前记下，
         // 这样本次的用时也在本次的观察里。
         final ms = e.concentricMs;
@@ -344,21 +389,16 @@ class Orchestrator {
         if (ms != null && e.repIndex <= repCount) {
           stats.addConcentric(e.repIndex, ms);
         }
-      case RepPhase.start:
-        break;
     }
   }
 
   /// 压着没说的一次顶点（没有错误的那种），等纠错结果。
   RepPhaseEvent? _heldPeak;
-  final List<String> _heldImprovements = [];
   Timer? _holdTimer;
 
-  String? _takeHeldImprovement() {
-    if (_heldImprovements.isEmpty) return null;
-    final fact = _heldImprovements.join('；');
-    _heldImprovements.clear();
-    return fact;
+  /// 暂停识别恢复对齐时清空挂起的腕部等待标记，防止半截动作残留旧编号。
+  void clearPendingWrist() {
+    _wristPendingReps.clear();
   }
 
   /// 异步腕部模型尚未给出本次裁决时暂缓释放顶点观察（仍受 verdictWait 总超时兜底）。
@@ -394,81 +434,70 @@ class Orchestrator {
       _sendCorrections();
       return;
     }
-    final improvement = _takeHeldImprovement();
     if (e == null) return;
     _heldPeak = null;
     if (machine.state != TrainingState.guiding) return;
-    _settlePeak(e, improvement: improvement);
+    _settlePeak(e);
   }
 
   /// 记下这一次的结论（有没有检测到错误），再交给教练。
-  void _settlePeak(RepPhaseEvent e, {String? improvement}) {
-    if (_errorAt(e.repIndex) != null) {
-      if (improvement != null) {
-        _latestEvent = improvement;
-        _announcePeak(e, improvement: improvement);
-      }
-      return;
-    }
-    switch (coverage) {
-      case ActionCoverage.live:
-        final assessed = stats.evaluatedReps.contains(e.repIndex);
-        _consecutiveCorrect = assessed ? _consecutiveCorrect + 1 : 0;
-        _latestEvent = assessed ? '第${e.repIndex}次完成，未检测到错误' : '第${e.repIndex}次完成，暂未收到有效评估';
-      case ActionCoverage.postRep:
-        _latestEvent = '第${e.repIndex}次完成，暂未收到纠错（纠错在动作结束后才出）';
-      case ActionCoverage.none:
-        _latestEvent = '第${e.repIndex}次完成（本动作没有形态检测）';
-    }
-    if (improvement != null) _latestEvent = improvement;
-    _announcePeak(e, improvement: improvement);
-  }
-
-  /// 非纠错轮次只交代进度和带教要点。
-  void _announcePeak(RepPhaseEvent e, {String? improvement}) {
-    final recovered = _recoveredByRep.remove(e.repIndex);
-    final cue = improvement == null && config.cuesEnabled
-        ? _cues.next(
-            repIndex: e.repIndex,
-            targetReps: targetReps,
-            consecutiveCorrect: _consecutiveCorrect,
-            coverage: coverage,
-            recoveredFrom: recovered,
-            pace: stats.paceSeconds,
-            keyPoints: keyPoints,
-          )
-        : null;
-    final highlight = improvement != null || cue?.kind == 'fixed';
+  void _settlePeak(RepPhaseEvent e) {
+    if (_errorAt(e.repIndex) != null) return;
+    final progress = '第${e.repIndex}次完成';
+    final improvements = _improvementsByRep.remove(e.repIndex);
+    final improvement = improvements
+        ?.map(ObservationBuilder.improvementFact)
+        .join('；');
+    _latestFacts = improvements == null
+        ? {
+            null: stats.hasDisputedErrorAt(e.repIndex)
+                ? progress
+                : switch (coverage) {
+                    ActionCoverage.live =>
+                      stats.evaluatedReps.contains(e.repIndex)
+                          ? '$progress，未检测到错误'
+                          : '$progress，暂未收到有效评估',
+                    ActionCoverage.postRep => '$progress，暂未收到纠错（纠错在动作结束后才出）',
+                    ActionCoverage.none => '$progress（本动作没有形态检测）',
+                  },
+          }
+        : {
+            for (final label in improvements)
+              label: _pastImprovement(e.repIndex, label),
+          };
+    final important = improvement != null;
+    // 权限不是台词：空闲时可说也可不说。是否忙、观察是否过期由语音桥判断。
     bridge.sendObservation(
       builder.peak(
         setIndex: setIndex,
         repIndex: e.repIndex,
+        currentCount: repCount,
         targetReps: targetReps,
         stats: stats,
-        recentUtterances: List.unmodifiable(_recent),
+        recentUtterances: _recent,
+        secondsSinceTranscript: _secondsSinceTranscript,
         improvement: improvement,
-        coachingCue: cue?.text,
+        keyPoints: keyPoints,
         coverageNote: coverageNote(coverage),
         growth: growth,
+        everyRepCount: prefersEveryRepCount,
       ),
       respond: true,
-      priority: highlight
+      priority: important
           ? ObservationPriority.coaching
           : ObservationPriority.normal,
-      maxOutputTokens: highlight
+      maxOutputTokens: important
           ? config.errorReplyTokens
-          : cue == null
-          ? config.maxSetReplyTokens
-          : config.cueReplyTokens,
+          : config.maxSetReplyTokens,
       expiresAt: _clock().add(
-        highlight
-            ? config.errorObservationTtl
-            : cue == null
-            ? config.peakObservationTtl
-            : config.cueObservationTtl,
+        important ? config.errorObservationTtl : config.peakObservationTtl,
       ),
     );
   }
+
+  // Unlike a live cue, a snapshot or summary may outlive this rep.
+  static String _pastImprovement(int rep, String label) =>
+      '第$rep次：${ObservationBuilder.improvementFact(label)}';
 
   /// 一组结束：请教练一句收尾。状态迁移（guiding → resting）由页面的
   /// SessionFlow.finishSet 在收尾语音说完后执行，这里不动状态机。
@@ -479,7 +508,12 @@ class Orchestrator {
     // 最后一次还压着没说：收尾话本来就会讲这一组，不再单独说一句再被收尾打断
     // （高优先级撞高优先级会在回复刚创建时取消，真机上收尾话因此丢过）。
     final held = _heldPeak;
-    final improvement = _takeHeldImprovement();
+    final improvements = [
+      for (final entry in _improvementsByRep.entries)
+        if (entry.key <= (reps ?? repCount))
+          for (final label in entry.value) _pastImprovement(entry.key, label),
+    ];
+    _improvementsByRep.clear();
     _holdTimer?.cancel();
     _holdTimer = null;
     _heldPeak = null;
@@ -494,11 +528,9 @@ class Orchestrator {
     final now = _clock();
     final recent = [
       for (final e in _lastSubmittedCorrections)
-        if (now.difference(_submittedAt!) <
-            config.errorObservationTtl)
-          e,
+        if (now.difference(_submittedAt!) < config.errorObservationTtl) e,
       ..._takeCorrections(),
-    ].where((e) => e.repIndex <= repCount && !_disputed.contains(e.errorType));
+    ].where((e) => e.repIndex <= repCount && !stats.isDisputed(e.errorType));
     _lastSubmittedCorrections = const [];
     bridge.sendObservation(
       builder.setEnd(
@@ -509,7 +541,7 @@ class Orchestrator {
         weightKg: weightKg,
         growth: growth,
         clean: clean,
-        improvement: held != null && held.repIndex <= repCount ? improvement : null,
+        improvement: improvements.isEmpty ? null : improvements.join('；'),
         recentCorrections: recent,
       ),
       respond: true,

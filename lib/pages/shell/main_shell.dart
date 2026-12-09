@@ -69,11 +69,11 @@ class _MainShellState extends State<MainShell> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    const pages = [
-      HomePage(),
-      ExerciseLibraryPage(),
-      AiCoachPage(embedded: true),
-      MinePage(),
+    final pages = [
+      const HomePage(),
+      const ExerciseLibraryPage(),
+      AiCoachPage(embedded: true, active: _currentIndex == AppTabs.coach),
+      const MinePage(),
     ];
 
     String userId = '';

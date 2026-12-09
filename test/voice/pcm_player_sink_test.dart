@@ -7,7 +7,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 class FakeEngine implements PcmEngine {
   final log = <String>[];
-  final fadeBytes = <List<int>>[];
   Completer<void>? gate;
 
   @override
@@ -20,15 +19,7 @@ class FakeEngine implements PcmEngine {
     final g = gate;
     if (g != null) await g.future;
     log.add('feed:${pcm16.length}');
-    final data = ByteData.sublistView(pcm16);
-    fadeBytes.add([
-      for (var i = 0; i + 1 < pcm16.length; i += 2)
-        data.getInt16(i, Endian.little),
-    ]);
   }
-
-  @override
-  Future<void> reset() async => log.add('reset');
 
   @override
   Future<void> clear() async => log.add('clear');
@@ -53,8 +44,36 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
     final buffer = Uint8List.fromList([77, 0x34, 0x12, 0x76, 0xff, 88]);
-    await FlutterPcmEngine().feed(Uint8List.sublistView(buffer, 1, 5));
+    final player = FlutterPcmEngine();
+    await player.setup(sampleRate: 24000, channels: 1);
+    await player.feed(Uint8List.sublistView(buffer, 1, 5));
+    await player.release();
     expect(fed, [0x34, 0x12, 0x76, 0xff]);
+  });
+  test('all coach sinks use the same voice route; stale pages cannot feed, flush or release their successor', () async {
+    const ch = MethodChannel('flutter_pcm_sound/methods');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(ch, (c) async { calls.add(c); return null; });
+    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+    final old = PcmPlayerSink(), current = PcmPlayerSink();
+    old.write(bytes(4));
+    await settle();
+    current.write(bytes(6));
+    await settle();
+    for (final c in calls.where((c) => c.method == 'setup')) {
+      expect(c.arguments['voice_communication'], true);
+      expect(c.arguments['ios_audio_category'], 'playAndRecord');
+    }
+    final before = calls.length;
+    old.write(bytes(8));
+    await old.flush();
+    await old.dispose();
+    current.write(bytes(10));
+    await settle();
+    expect(calls.skip(before).map((c) => c.method), ['feed']);
+    expect(calls.last.arguments['buffer'], bytes(10));
+    await current.dispose();
   });
   test('first write sets up 24k mono, then feeds in order', () async {
     final engine = FakeEngine();

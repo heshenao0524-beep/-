@@ -106,23 +106,8 @@ class SdkPerceptionAdapter {
     _lowConfSinceMs = null;
   }
 
-  /// 他说数错了：对外的次数改成 [n]，之后接着往上。
-  ///
-  /// 以“SDK 已确认完成的次数”为基准，和训练页屏幕上的计数同一个口径
-  /// （屏幕按 completed_reps 数）。用顶点数当基准的话，改的那一刻有一次动作做到一半，
-  /// 屏幕和教练就会差一次。
-  void correctCountTo(int n) {
-    _offset = n - _completed;
-    // 改之前的几次动作，迟到的纠错不能再记到新的编号上。
-    _ignoreRepsUpTo = _completed;
-  }
-
-  /// 小于等于它的 SDK 次数编号是改次数之前的，不再处理。
-  int _ignoreRepsUpTo = 0;
-
   void reset({int startFrom = 0}) {
     _offset = startFrom;
-    _ignoreRepsUpTo = 0;
     _resync = false;
     _completed = 0;
     _peaks = 0;
@@ -162,13 +147,6 @@ class SdkPerceptionAdapter {
     if (phase != null) {
       if (phase == effortPhase && _lastPhase != effortPhase) {
         _effortStartMs = nowMs;
-        out.add(
-          RepPhaseEvent(
-            nowMs,
-            phase: RepPhase.start,
-            repIndex: _offset + _peaks + 1,
-          ),
-        );
       }
       // 用力相 -> 回位相：这一次动作的顶点。
       // 每一次动作最多报一个顶点，编号跟着 SDK 确认的次数走：真机上动作中途的抖动、
@@ -319,7 +297,7 @@ class SdkPerceptionAdapter {
       final number = completed is int
           ? (counted ? completed : null)
           : _numberFor(repId);
-      if (number == null || number < 1 || number <= _ignoreRepsUpTo) continue;
+      if (number == null || number < 1) continue;
       final formal = e['coach_rule_results'];
       if (formal is Map) {
         for (final r in formal.entries) {
@@ -368,7 +346,7 @@ class SdkPerceptionAdapter {
       final repId = e['repId'];
       if (repId is! int) continue;
       final number = _numberFor(repId);
-      if (number == null || number <= _ignoreRepsUpTo) continue;
+      if (number == null || number < 1) continue;
       final label = errorLabel(code);
       final side = _sideOf(e['side'], '${e['message'] ?? ''}');
       // 和动作结束的汇总去重：同一次动作同一个说法、同一侧不重复发
@@ -380,6 +358,13 @@ class SdkPerceptionAdapter {
           errorType: label,
           repIndex: _offset + number,
           side: side,
+          // For elbow height the SDK serializes its measured direction in
+          // `side`. This is neither an anatomical side nor a ready-made cue.
+          detail: switch ((code, e['side'])) {
+            ('elbow_height_open', 'low') => '手肘位置偏低',
+            ('elbow_height_open', 'high') => '手肘位置偏高',
+            _ => null,
+          },
           cue: _cueOf(e['message']),
           severity: e['severity'] == null ? null : '${e['severity']}',
         ),
@@ -388,7 +373,6 @@ class SdkPerceptionAdapter {
   }
 
   /// 规则自带的提示语：只取像中文句子的；英文标识符不能进观察。
-  /// 大白话身体调法由 ObservationBuilder.plainActionGuide 配对提供。
   static String? _cueOf(Object? message) {
     final m = '$message'.trim();
     if (m.isEmpty || m == 'null') return null;
@@ -422,7 +406,7 @@ class SdkPerceptionAdapter {
   }) {
     if (left != true && right != true) return null;
     final number = _numberFor(repId);
-    if (number == null || number <= _ignoreRepsUpTo) return null;
+    if (number == null || number < 1) return null;
     if (!_reported.add('$number:塌腕:')) return null;
     final side = (left == true && right == true)
         ? null
@@ -432,13 +416,16 @@ class SdkPerceptionAdapter {
       errorType: '塌腕',
       repIndex: _offset + number,
       side: side,
+      // 腕部事件来自 dorsiflexion 分类。方向有依据，但没有实测角度。
+      detail: '手腕向手背一侧弯折',
+      cue: '手背与小臂保持一条直线',
     );
   }
 
   /// 将 SDK 的 [repId] 换算为教练侧对外次数编号（含续做偏移）；未计入次数时返回 null。
   int? repIndexForSdkRepId(int repId) {
     final number = _numberFor(repId);
-    if (number == null || number <= _ignoreRepsUpTo) return null;
+    if (number == null || number < 1) return null;
     return _offset + number;
   }
 
@@ -456,7 +443,7 @@ class SdkPerceptionAdapter {
     }
     if (!normalObserved) return null;
     final number = _numberFor(repId);
-    if (number == null || number <= _ignoreRepsUpTo) return null;
+    if (number == null || number < 1) return null;
     if (!_reported.add('pass:$number:塌腕')) return null;
     return RulePassEvent(nowMs, ruleLabel: '塌腕', repIndex: _offset + number);
   }

@@ -317,7 +317,6 @@ void main() {
       },
     );
     expect(r.completed, isFalse);
-    expect(r.errorTypes, 2);
     expect(r.repsWithErrors, 3);
   });
 }

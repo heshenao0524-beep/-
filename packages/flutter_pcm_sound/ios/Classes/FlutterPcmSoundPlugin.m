@@ -110,7 +110,18 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
             
             // Set the AVAudioSession category based on the string value
             NSError *error = nil;
-            [[AVAudioSession sharedInstance] setCategory:category error:&error];
+            if ([iosAudioCategory isEqualToString:@"playAndRecord"]) {
+                // 边播边录（训练、通话）：不带选项的 setCategory 会把录音端配好的选项清零，
+                // 没戴耳机时声音缩回听筒、戴着 AirPods 也可能被断开。
+                // 有耳机走耳机（含耳机麦克风，HFP 优先），没耳机走底部扬声器。
+                AVAudioSessionCategoryOptions options =
+                    AVAudioSessionCategoryOptionDefaultToSpeaker |
+                    AVAudioSessionCategoryOptionAllowBluetooth |
+                    AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+                [[AVAudioSession sharedInstance] setCategory:category withOptions:options error:&error];
+            } else {
+                [[AVAudioSession sharedInstance] setCategory:category error:&error];
+            }
             if (error) {
                 NSLog(@"Error setting AVAudioSession category: %@", error);
                 result([FlutterError errorWithCode:@"AVAudioSessionError" 

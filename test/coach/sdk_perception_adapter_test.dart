@@ -287,7 +287,6 @@ void main() {
         500,
       );
       expect(reps(out).map((e) => '${e.phase.name}${e.repIndex}'), [
-        'start10',
         'peak10',
         'end10',
       ]);
@@ -389,6 +388,22 @@ void main() {
         100,
       );
       expect(formErrors(out).single.cue, isNull);
+    });
+
+    test('SDK 的肘部高低是测量事实，不是左右或固定台词', () {
+      for (final (code, side, expected) in [
+        ('elbow_height_open', 'low', '手肘位置偏低'),
+        ('elbow_height_open', 'high', '手肘位置偏高'),
+        ('elbow_height_open', 'unknown', null),
+        ('open_over', 'high', null),
+      ]) {
+        final e = formErrors(newAdapter().onFrame(
+          withErrors([live(code, side: side)]), 100,
+        )).single;
+        expect(e.detail, expected);
+        expect(e.side, isNull);
+        expect(e.cue, isNull);
+      }
     });
 
     test('同一次动作左右两边各有一个问题是两条，不合并成一条', () {
@@ -618,97 +633,6 @@ void main() {
     });
   });
 
-  group('he corrects the count', () {
-    // 真实的 SDK：顶点在相位翻转时到，completed_reps 稍后才确认这一次。
-    late SdkPerceptionAdapter a;
-    var t = 0;
-    var completed = 0;
-
-    setUp(() {
-      a = newAdapter();
-      t = 0;
-      completed = 0;
-    });
-
-    /// 做到顶点（还没被 SDK 确认）。返回这一次的顶点编号。
-    int peak() {
-      var index = -1;
-      for (final p in ['PUSHING', 'RETURNING']) {
-        t += 800;
-        final out = a.onFrame(frame(phase: p, completed: completed), t);
-        for (final e in reps(out)) {
-          if (e.phase == RepPhase.peak) index = e.repIndex;
-        }
-      }
-      return index;
-    }
-
-    /// SDK 确认这一次做完了。返回屏幕会显示的次数（也就是 completed_reps）。
-    int confirm() {
-      t += 400;
-      completed++;
-      a.onFrame(frame(phase: 'RETURNING', completed: completed), t);
-      return completed;
-    }
-
-    test('after a rep is confirmed, the next peak is his number plus one', () {
-      expect(peak(), 1);
-      confirm();
-      expect(peak(), 2);
-      confirm();
-      expect(peak(), 3);
-      confirm();
-      a.correctCountTo(2); // 他说只做了 2 次，屏幕改成 2
-      expect(peak(), 3, reason: '下一次就是他的第 3 次');
-    });
-
-    test('with a rep in flight, the coach and the screen still agree', () {
-      // 屏幕数 completed_reps。教练数顶点。改的那一刻第 4 次已经到顶点、还没确认。
-      for (var i = 0; i < 3; i++) {
-        peak();
-        confirm();
-      }
-      expect(peak(), 4, reason: '第 4 次到顶点，还没确认');
-      a.correctCountTo(2); // 屏幕：2
-      var screen = 2;
-      // 第 4 次确认：屏幕数到 3，教练的下一次顶点要是第 4 次。
-      screen += 1;
-      confirm();
-      expect(screen, 3);
-      expect(peak(), screen + 1, reason: '屏幕 3 之后，下一次是第 4 次');
-      confirm();
-      screen += 1;
-      expect(peak(), screen + 1);
-    });
-
-    test('raising the count works the same way', () {
-      peak();
-      confirm();
-      a.correctCountTo(7);
-      expect(peak(), 8);
-    });
-
-    test('late errors for reps from before the correction are ignored', () {
-      for (var i = 0; i < 5; i++) {
-        peak();
-        confirm();
-      }
-      a.correctCountTo(3);
-      // 第 5 次的纠错迟到了（腕部模型要等一会儿）：不能记到新编号的第 3 次上。
-      expect(a.wristError(t, repId: 5, left: true), isNull);
-      // 改之后做的第 6 次不受影响。
-      expect(a.wristError(t, repId: 6, left: true)?.repIndex, 4);
-    });
-
-    test('reset forgets the correction', () {
-      peak();
-      confirm();
-      a.correctCountTo(1);
-      a.reset();
-      expect(a.wristError(t, repId: 1, left: true)?.repIndex, 1);
-    });
-  });
-
   group('SDK rep_id is not the number of reps done', () {
     // SDK（typed_evaluator.dart _emit）：rep_id 每发一次非预览事件就加一，
     // left_censored 也加；completed_reps 只在 complete_* 时加。
@@ -832,7 +756,7 @@ void main() {
       expect(a.wristError(t, repId: 2, left: true)?.repIndex, 1);
     });
 
-    test('numbers stay aligned for later reps and after a correction', () {
+    test('numbers stay aligned for later reps', () {
       for (var i = 1; i <= 3; i++) {
         step('PUSHING', completed: i - 1);
         step('RETURNING', completed: i - 1);
@@ -850,9 +774,6 @@ void main() {
         );
         expect(out.whereType<FormErrorEvent>().single.repIndex, i);
       }
-      a.correctCountTo(2);
-      // 迟到的第 3 次（SDK rep_id 4）属于改之前，不能记到新编号上。
-      expect(a.wristError(t, repId: 4, left: true), isNull);
     });
   });
 

@@ -76,14 +76,6 @@ void main() {
       expect((await s.snapshot()).preferences, ['偏好乙', '偏好丙']);
     });
 
-    test('can be removed when the user changes his mind', () async {
-      final s = service();
-      await s.addPreference('组中少说点');
-      await s.addPreference('多鼓励我');
-      await s.removePreferenceContaining('少说');
-      expect((await s.snapshot()).preferences, ['多鼓励我']);
-    });
-
     test('blank input and over-long input are handled', () async {
       final s = service();
       await s.addPreference('   ');
@@ -520,15 +512,6 @@ void main() {
     test('equal after normalizing, or close in length and contained', () {
       expect(memoryTextSimilar(' Ab  Cd ', 'ab cd'), isTrue);
       expect(memoryTextSimilar('组中少说点', '组中少说点吧'), isTrue);
-    });
-
-    test('removePreferenceContaining ignores a too-short keyword', () async {
-      final s = service();
-      await s.addPreference('组中少说点');
-      await s.addPreference('多鼓励我');
-      await s.removePreferenceContaining('');
-      await s.removePreferenceContaining('说');
-      expect((await s.snapshot()).preferences, hasLength(2));
     });
   });
 }

@@ -17,7 +17,6 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 /// 「准备好了吗」那条观察。示范页、摆放手机页的开场观察排在它前面。
@@ -31,13 +30,25 @@ class Obs {
   final bool respond;
 }
 
-class FakeBridge implements LiveBridge {
+class FakeBridge implements LiveBridge, TransientCueControl, InstructionPageBoundary, WorkoutTransitionFeedback {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   bool acknowledgePage = true;
+  bool autoCountdown = true;
   void Function(String rid)? countdownPlayback;
   final toolResults = <String, Map<String, Object?>>{};
   final modes = <ListenMode>[];
+  String? voicedCall;
+  @override
+  bool hasPlayableCall(String callId) => voicedCall == callId;
+  int stageDiscards = 0;
+  Completer<bool>? handoff;
+  @override
+  Future<bool>? leaveInstructionPage() {
+    discardStageSpeech();
+    return handoff?.future;
+  }
+  int trainingCueDiscards = 0;
 
   @override
   Stream<BridgeEvent> get events => controller.stream;
@@ -61,6 +72,12 @@ class FakeBridge implements LiveBridge {
     observations.add(Obs(text, respond, fromPage));
     if (text.contains('3、2、1，开始')) {
       countdownPlayback = onPlaybackStart;
+      if (autoCountdown) {
+        scheduleMicrotask(() {
+          onPlaybackStart?.call('auto-cd');
+          controller.add(const CoachReplyComplete('auto-cd', '好，三、二、一，开始', 2000));
+        });
+      }
       return;
     }
     if (respond && (!fromPage || acknowledgePage)) onPlaybackStart?.call('fake-reply');
@@ -69,12 +86,17 @@ class FakeBridge implements LiveBridge {
   @override
   void cancelCurrentResponse() {}
   @override
+  void discardTrainingCues() => trainingCueDiscards++;
+  @override
+  void discardStageSpeech() => stageDiscards++;
+  @override
   void setListenMode(ListenMode mode) => modes.add(mode);
   @override
   void sendToolResult(
     String callId,
     Map<String, Object?> result, {
     bool respond = true,
+    bool continueTransition = false,
   }) {
     toolResults[callId] = result;
     toolReplies[callId] = respond;
@@ -93,17 +115,6 @@ class FakeMic implements MicInput {
       StreamController<Uint8List>().stream;
   @override
   Future<void> dispose() async {}
-}
-
-/// 替身系统 TTS：立即完成，不碰平台通道。真实 FlutterTts 在测试里 stop()
-/// 永远不返回，dispose 会留下 5 秒超时计时器，测试结束时被判挂起。
-class NoTts implements TrainingSpeechEngine {
-  @override
-  Future<void> initialize() async {}
-  @override
-  Future<void> speak(String text) async {}
-  @override
-  Future<void> stop() async {}
 }
 
 const _action = {
@@ -185,10 +196,7 @@ void main() {
         bridgeOverride: bridge,
         mic: FakeMic(),
         machine: machine,
-        localSpeech: TrainingSpeech(
-          engine: NoTts(),
-          cooldown: const Duration(milliseconds: 1500),
-        ),
+
       );
     };
   }
@@ -196,6 +204,7 @@ void main() {
   Future<void> open(
     WidgetTester t, {
     List<PlannedExercise>? exercises,
+    Map<String, dynamic>? restored,
     String? videoUrl,
     Widget Function(String url)? demoVideoBuilder,
   }) async {
@@ -210,6 +219,7 @@ void main() {
       MaterialApp(
         home: SessionPage(
           exercises: list,
+          restored: restored,
           exerciseModels: [
             for (final e in list)
               Exercise(code: e.code, name: e.name, videoUrl: videoUrl),
@@ -348,6 +358,54 @@ void main() {
     unawaited(bridge.controller.close());
   });
 
+  for (final n in [4, 0, null]) {
+    testWidgets(
+      'restored paused page shows measured count $n before speaking',
+      (t) async {
+        await open(
+          t,
+          restored: {
+            'attempt': 1,
+            'events': <Map<String, dynamic>>[],
+            'snapshot': <String, dynamic>{
+              'status': 'forcedpause',
+              'current_set': 2,
+              'current_rep': ?n,
+            },
+          },
+        );
+        await pumpAsync(t);
+        expect(
+          find.textContaining(
+            '第 2 组 · ${n == null ? '已完成次数未记录' : '已完成 $n / 12 次'}',
+          ),
+          findsOneWidget,
+        );
+        if (n == null) {
+          expect(find.textContaining('从第 0 次继续'), findsNothing);
+          return;
+        }
+        await t.tap(find.text('再试'));
+        await t.pump();
+        expect(embedded!.startFromRep, n);
+        final rt = embedded!.runtime()!;
+        expect(rt.session.orchestrator.setIndex, 2);
+        expect(rt.session.orchestrator.repCount, n);
+        rt.onSetStarted(12, startFrom: embedded!.startFromRep);
+        rt.session.onPerception(
+          RepPhaseEvent(0, phase: RepPhase.peak, repIndex: n + 1),
+        );
+        embedded!.onCount(n + 1);
+        await t.pump();
+        expect(rt.session.orchestrator.repCount, n + 1);
+        expect(find.text((n + 1).toString().padLeft(2, '0')), findsOneWidget);
+        await t.tap(find.byKey(const ValueKey('live-pause')));
+        await t.pump();
+        expect(find.textContaining('已完成 ${n + 1} / 12 次'), findsOneWidget);
+      },
+    );
+  }
+
   testWidgets('starts on the demo page and the coach opens with the demo intro', (
     t,
   ) async {
@@ -479,9 +537,36 @@ void main() {
       expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
     });
 
+    testWidgets('教练倒数却没有准备确认：不开组，可手动重问而不代替用户同意', (t) async {
+      await open(t);
+      await toReadyCheck(t);
+      bridge.controller.add(const CoachReplyComplete('chat', '没关系，你慢慢来。', 1600));
+      await t.pump();
+      await t.pump();
+      expect(find.text('重听准备提示'), findsNothing);
+      bridge.controller.add(const UserSpeechStart());
+      bridge.controller.add(const UserTranscript('我准备好了，可以开始'));
+      bridge.controller.add(const CoachReplyComplete('without-tool', '好，三、二、一，开始。', 4160));
+      await t.pump();
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+      expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
+      expect(find.text('重听准备提示'), findsOneWidget);
+      final beforeTap = bridge.observations.length;
+      await t.pump(const Duration(seconds: 8));
+      expect(bridge.observations.length, beforeTap, reason: '不自动重说或重发同意');
+      await t.tap(find.text('重听准备提示'));
+      await t.pump();
+      expect(bridge.observations.length, beforeTap + 1);
+      expect(bridge.observations.last.text, contains('准备好了吗'));
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+      expect(find.text('重听准备提示'), findsNothing);
+    });
+
     testWidgets('the numbers follow the coach voice, not a fixed clock', (
       t,
     ) async {
+      bridge.autoCountdown = false;
       await open(t);
       await toReadyCheck(t);
       await sayReady(t);
@@ -516,31 +601,64 @@ void main() {
       expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     });
 
-    testWidgets('no voice: wait two seconds, then one number a second', (
-      t,
-    ) async {
+    testWidgets('有字幕音频时间戳就逐拍带练，不等整段生成完成', (t) async {
+      bridge.autoCountdown = false;
       await open(t);
       await toReadyCheck(t);
       await sayReady(t);
-      await t.pump();
-      await t.pump(const Duration(seconds: 2));
-      expect(find.text('3'), findsOneWidget);
-      bridge.countdownPlayback!('too-late');
-      bridge.controller.add(const CoachReplyComplete('too-late', '3、2、1，开始', 4100));
-      await t.pump();
-      await t.pump(const Duration(seconds: 1));
-      expect(find.text('2'), findsOneWidget);
-      await t.pump(const Duration(seconds: 1));
-      expect(find.text('1'), findsOneWidget);
-      await t.pump(const Duration(seconds: 1));
-      await t.pump();
+      bridge.countdownPlayback!('my-cd');
+      bridge.controller.add(const CoachCountdownProgress('old', '好，三', 100));
+      bridge.controller.add(const CoachCountdownProgress('my-cd', '好，咱们开始', 200));
+      await t.pump(const Duration(milliseconds: 1000));
       expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
-      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+      for (final (text, ms, number) in [('好，三', 300, '3'), ('好，三、二', 650, '2'), ('好，三、二、一', 980, '1')]) {
+        bridge.controller.add(CoachCountdownProgress('my-cd', text, ms));
+        await t.pump();
+        await t.pump(Duration(milliseconds: ms + 150));
+        expect(find.text(number), findsOneWidget);
+      }
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareCountdown);
+      bridge.controller.add(const CoachCountdownProgress('my-cd', '好，三、二、一、开始！', 1400));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 1600));
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     });
 
-    testWidgets('a reply that is not a countdown still gets him into the set', (
+    testWidgets('无 Live 音频不静默启动，过期回执也不能开组', (t) async {
+      bridge.autoCountdown = false;
+      await open(t);
+      await toReadyCheck(t);
+      await sayReady(t);
+      final stale = bridge.countdownPlayback!;
+      await t.pump(const Duration(seconds: 6));
+      stale('late');
+      bridge.controller.add(const CoachReplyComplete('late', '好，三、二、一，开始', 2000));
+      await t.pump(const Duration(seconds: 4));
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+      expect(find.text('重听准备提示'), findsOneWidget);
+    });
+
+    testWidgets('倒数节拍已排队时连接丢失，重连后旧节拍不能开组', (t) async {
+      bridge.autoCountdown = false;
+      await open(t);
+      await toReadyCheck(t);
+      await sayReady(t);
+      bridge.countdownPlayback!('old-link');
+      bridge.controller.add(const CoachReplyComplete('old-link', '好，三、二、一，开始', 2500));
+      await t.pump();
+      bridge.controller.add(const ReconnectStarted());
+      await t.pump();
+      bridge.controller.add(const Reconnected());
+      await t.pump();
+      await t.pump(const Duration(seconds: 4));
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+    });
+
+    testWidgets('a reply without a countdown cannot start the set', (
       t,
     ) async {
+      bridge.autoCountdown = false;
       await open(t);
       await toReadyCheck(t);
       await sayReady(t);
@@ -551,7 +669,7 @@ void main() {
       await t.pump();
       await t.pump(const Duration(seconds: 4));
       await t.pump();
-      expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
     });
 
     testWidgets('the coach calling confirm_ready starts the same countdown', (
@@ -567,7 +685,6 @@ void main() {
       );
       await pumpAsync(t);
       expect(bridge.toolResults['go'], {'ok': true});
-      expect(find.text('已确认，跟 Lumi 倒数'), findsOneWidget);
       await throughCountdown(t);
       expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     });
@@ -944,19 +1061,19 @@ void main() {
       await intoSecondSet(t);
       final before = bridge.observations.length;
       embedded!.onAway?.call(true);
-      // 要持续不在一小会儿才让教练开口（检测一抖就丢人不算）。
-      await t.pump(const Duration(seconds: 7));
+      // 跨过跟踪器的离开确认；这不是要求教练在某个时间点说话。
+      await t.pump(const Duration(seconds: 2));
       embedded!.onAway?.call(false);
       final told = bridge.observations
           .skip(before)
           .where((o) => o.text.contains('他回到镜头前了'));
       expect(told, hasLength(1), reason: '回来的事实照样告诉教练');
-      // 刚因为离开开过口，20 秒内回来只记下事实，不再让她说一句（检测一抖动就不会连环开口）。
-      expect(told.single.respond, isFalse);
+      expect(told.single.respond, isTrue, reason: '回来不被旧冷却挡掉');
+      expect(told.single.text, isNot(contains('[需要回应]')));
       final left = bridge.observations
           .skip(before)
           .where((o) => o.text.contains('看不到他了'));
-      expect(left.single.respond, isTrue, reason: '第一次离开她要开口');
+      expect(left.single.respond, isTrue, reason: '离开也是一次可选机会');
     });
 
     testWidgets('the set number follows the page into the second set', (
@@ -1569,7 +1686,7 @@ void main() {
         hasLength(1),
       );
       expect(find.text('训练已暂停'), findsNothing);
-      expect(find.text('同类错误连续 4 次'), findsOneWidget);
+      expect(find.text('连续 4 次有动作偏差'), findsOneWidget);
     });
   });
 
@@ -1835,7 +1952,21 @@ void main() {
       expect(bridge.toolResults['c-skip_action']!['ok'], false);
     });
 
-    testWidgets('the same-error run is shown while it lasts, then it goes', (
+    testWidgets('wrist then elbow are not presented as the same mistake', (t) async {
+      await open(t);
+      await toSet(t);
+      cameraStartsSet(12);
+      errorRun(t, 1);
+      final session = embedded!.runtime()!.session;
+      session.onPerception(const RepPhaseEvent(2000, phase: RepPhase.peak, repIndex: 2));
+      session.onPerception(const FormErrorEvent(2500, errorType: '肘位偏低', repIndex: 2));
+      embedded!.onCount(2);
+      await t.pump();
+      expect(find.text('连续 2 次有动作偏差'), findsOneWidget);
+      expect(find.textContaining('同类错误'), findsNothing);
+    });
+
+    testWidgets('a run of form errors is shown while it lasts, then it goes', (
       t,
     ) async {
       await open(t);
@@ -1843,7 +1974,7 @@ void main() {
       cameraStartsSet(12);
       errorRun(t, 3);
       await t.pump();
-      expect(find.text('同类错误连续 3 次'), findsOneWidget);
+      expect(find.text('连续 3 次有动作偏差'), findsOneWidget);
       // 后面一次做对了：连续段断了。
       embedded!.runtime()!.session.onPerception(
         const RepPhaseEvent(4000, phase: RepPhase.peak, repIndex: 4),
@@ -1943,11 +2074,14 @@ void main() {
       expect(find.text('训练已暂停'), findsOneWidget);
       expect(embedded!.runtime()!.machine.state, TrainingState.forcedPause);
 
+      final discards = bridge.stageDiscards;
+      bridge.voicedCall = 'c-resume';
       call('resume');
       await pumpAsync(t);
       expect(bridge.toolResults['c-resume'], {'ok': true});
       expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
       expect(embedded!.startFromRep, 5);
+      expect(bridge.stageDiscards, discards, reason: 'the open voice answer owns this page transition');
     });
 
     testWidgets(
@@ -1958,10 +2092,13 @@ void main() {
         cameraStartsSet(12);
         call('pause');
         await pumpAsync(t);
+        final discards = bridge.stageDiscards;
+        bridge.voicedCall = 'unrelated-call';
         call('start_set');
         await pumpAsync(t);
         expect(bridge.toolResults['c-start_set'], {'ok': true});
         expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+        expect(bridge.stageDiscards, discards + 1, reason: 'an unrelated voice turn still expires on resume');
       },
     );
 
@@ -2090,10 +2227,7 @@ void main() {
                     bridgeOverride: bridge,
                     mic: FakeMic(),
                     machine: machine,
-                    localSpeech: TrainingSpeech(
-                      engine: NoTts(),
-                      cooldown: const Duration(milliseconds: 1500),
-                    ),
+
                   );
                 },
             setBuilder: (context, hooks) {
@@ -2155,5 +2289,59 @@ void main() {
   test('training prompt types are importable from the page layer', () {
     expect(const TrainingPromptInput().currentAction, '无');
     expect(TrainingState.values, isNotEmpty);
+  });
+
+  testWidgets('快速跳过机位：交接期间不发或重试旧页，只补当前准备问句', (t) async {
+    await open(t);
+    await pumpAsync(t);
+    bridge.handoff = Completer<bool>();
+    final before = bridge.observations.where((o) => o.respond).length;
+    await t.tap(find.text('看完了，摆放手机'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('开始摆放机位'));
+    await t.pumpAndSettle();
+    bridge.controller.add(const CoachTranscript('demo-old', '迟到的演示字幕'));
+    await t.pump(const Duration(seconds: 9));
+    expect(bridge.observations.where((o) => o.respond), hasLength(before));
+    bridge.handoff!.complete(true);
+    await t.pump();
+    final added = bridge.observations.where((o) => o.respond).skip(before);
+    expect(added.single.text, contains('准备好'));
+    expect(find.textContaining('迟到的演示字幕'), findsNothing);
+    await t.pump(const Duration(seconds: 9));
+    expect(bridge.observations.where((o) => o.respond), hasLength(before + 1));
+  });
+
+  testWidgets('演示页切入训练后清空旧阶段语音与演示字幕，绝不在做组页残留演示文案', (t) async {
+    await open(t);
+    await pumpAsync(t);
+    // 演示页收到长段介绍字幕。
+    bridge.controller.add(
+      const CoachTranscript('demo-r1', '这是演示页专属的动作轨迹讲解'),
+    );
+    await t.pump();
+
+    final discardsBeforeLeaveDemo = bridge.stageDiscards;
+    await t.tap(find.text('看完了，摆放手机'));
+    await t.pumpAndSettle();
+    expect(
+      bridge.stageDiscards,
+      greaterThan(discardsBeforeLeaveDemo),
+      reason: '离开演示页必须立刻清场上一页语音',
+    );
+
+    final discardsBeforeLeaveCamera = bridge.stageDiscards;
+    await t.tap(find.text('开始摆放机位'));
+    await t.pumpAndSettle();
+    expect(
+      bridge.stageDiscards,
+      greaterThan(discardsBeforeLeaveCamera),
+      reason: '离开机位引导页进入训练准备时必须清场机位语音',
+    );
+    expect(
+      find.textContaining('演示页专属的动作轨迹讲解'),
+      findsNothing,
+      reason: '演示页字幕不得带入实时指导覆盖层',
+    );
   });
 }

@@ -1,10 +1,9 @@
 import 'package:flutter_lina/coach/orchestrator.dart';
-import 'package:flutter_lina/coach/replay.dart';
-import 'package:flutter_lina/coach/replay_runner.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../support/coach_replay.dart';
 import 'orchestrator_test.dart' show FakeBridge;
 
 void main() {

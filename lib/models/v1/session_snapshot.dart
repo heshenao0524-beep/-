@@ -7,11 +7,11 @@ class SessionSnapshot {
     this.sessionId = '',
     this.currentActionIndex = 0,
     this.currentSet = 0,
-    this.currentRep = 0,
+    int? currentRep = 0,
     this.consecutiveErrors = 0,
     this.actualWeights = const {},
     this.status = '',
-  });
+  }) : recordedRep = currentRep;
 
   /// 会话 id。
   final String sessionId;
@@ -22,8 +22,11 @@ class SessionSnapshot {
   /// 当前组号。
   final int currentSet;
 
-  /// 当前次数。
-  final int currentRep;
+  /// 识别器的数值起点；不把这个兜底值当作已记录的次数告诉用户。
+  int get currentRep => recordedRep ?? 0;
+
+  /// 记录缺失或无效为 null；明确记录的 0 是有效进度。
+  final int? recordedRep;
 
   /// 连续错误计数（用于警告 / 强制暂停规则）。
   final int consecutiveErrors;
@@ -39,7 +42,7 @@ class SessionSnapshot {
       sessionId: json['session_id']?.toString() ?? '',
       currentActionIndex: _asInt(json['current_action_index']),
       currentSet: _asInt(json['current_set']),
-      currentRep: _asInt(json['current_rep']),
+      currentRep: _recordedCount(json['current_rep']),
       consecutiveErrors: _asInt(json['consecutive_errors']),
       actualWeights: _asWeightMap(json['actual_weights']),
       status: json['status']?.toString() ?? '',
@@ -52,12 +55,23 @@ class SessionSnapshot {
       'session_id': sessionId,
       'current_action_index': currentActionIndex,
       'current_set': currentSet,
-      'current_rep': currentRep,
+      'current_rep': recordedRep,
       'consecutive_errors': consecutiveErrors,
       'actual_weights': actualWeights,
       'status': status,
     };
   }
+}
+
+int? _recordedCount(Object? value) {
+  if (value is double &&
+      value.isFinite &&
+      value >= 0 &&
+      value == value.truncateToDouble()) {
+    return value.toInt();
+  }
+  final n = int.tryParse(value?.toString() ?? '');
+  return n != null && n >= 0 ? n : null;
 }
 
 int _asInt(Object? value) {

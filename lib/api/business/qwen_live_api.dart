@@ -1,24 +1,82 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter_dotenv/flutter_dotenv.dart';
+
 import '../../models/qwen_live_credential.dart';
 import '../../network/lina_api_client.dart';
+import '../../voice/live/live_endpoint.dart';
 
 /// 千问实时语音临时凭证（`POST /app/qwen/realtime/credential`）。
 ///
 /// 后台 `QwenRealtimeController` 用永久 Key 换取最长 30 分钟的临时凭证，
 /// 临时 Key 只在短连接期间有效，客户端不要持久化。
 class QwenLiveApi {
-  const QwenLiveApi(this._client);
+  const QwenLiveApi(this._client, {this.allowDevEnvKey = false});
 
-  static final instance = QwenLiveApi(LiNaApiClient.instance);
+  static final instance = QwenLiveApi(
+    LiNaApiClient.instance,
+    allowDevEnvKey: true,
+  );
 
   final LiNaApiClient _client;
+  final bool allowDevEnvKey;
 
   Future<QwenLiveCredential> fetchCredential() async {
+    final devKey = kDebugMode && allowDevEnvKey && dotenv.isInitialized
+        ? (dotenv.maybeGet('QIANWEN_API_KEY')?.trim() ?? '')
+        : '';
+    if (devKey.isNotEmpty) {
+      return _exchangeDevToken(devKey);
+    }
     final response = await _client.post('/app/qwen/realtime/credential');
     final data = response['data'];
     if (data is Map) {
       return QwenLiveCredential.fromJson(Map<String, Object?>.from(data));
     }
     throw const LiNaRequestException('获取实时语音凭证失败：服务端未返回凭证');
+  }
+
+  /// 仅 Debug 联调：后端未接通时，用 `.env` 中的 `QIANWEN_API_KEY` 向千问平台换取 30 分钟短期 `st-` 令牌，
+  /// 配合 [QwenLiveCredentialStore] 临期自动刷新续期。
+  Future<QwenLiveCredential> _exchangeDevToken(String apiKey) async {
+    final http = HttpClient()..connectionTimeout = const Duration(seconds: 10);
+    try {
+      final req = await http.postUrl(
+        Uri.parse(
+          'https://$qianwenLiveHost/api/v1/tokens?expire_in_seconds=1800',
+        ),
+      );
+      req.followRedirects = false;
+      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $apiKey');
+      req.contentLength = 0;
+      final res = await req.close().timeout(const Duration(seconds: 12));
+      final body = await utf8.decodeStream(res);
+      if (res.statusCode != 200) {
+        throw LiNaRequestException('千问临时凭证签发失败（HTTP ${res.statusCode}）');
+      }
+      final data = jsonDecode(body);
+      if (data is! Map) {
+        throw const LiNaRequestException('千问临时凭证响应格式异常');
+      }
+      final token = '${data['token'] ?? ''}'.trim();
+      final expiresAt = data['expires_at'] is int
+          ? data['expires_at'] as int
+          : int.tryParse('${data['expires_at'] ?? ''}') ?? 0;
+      if (!token.startsWith('st-') || expiresAt <= 0) {
+        throw const LiNaRequestException('未收到有效的千问短期 st- 凭证');
+      }
+      return QwenLiveCredential(
+        model: liveGatewayModel,
+        token: token,
+        expiresAt: expiresAt,
+        expiresIn: 1800,
+        websocketUrl: qianwenLiveUrl,
+      );
+    } finally {
+      http.close(force: false);
+    }
   }
 }
 

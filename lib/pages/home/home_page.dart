@@ -319,19 +319,25 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     setState(() => _startingAi = true);
+    try {
+      await _openGuidedPlan(items);
+    } finally {
+      if (mounted) setState(() => _startingAi = false);
+    }
+  }
+
+  Future<void> _openGuidedPlan(List<PlanTemplateItem> items) async {
     SessionLoadResult result;
     try {
       result = await (widget.sessionLoader ?? SessionLoader()).load(items);
     } catch (error, stackTrace) {
       logUiError('加载 AI 指导动作失败', error, stackTrace);
       if (mounted) {
-        setState(() => _startingAi = false);
         Modal.of(context).msg('动作没加载出来，再试一次');
       }
       return;
     }
-    if (!mounted) return;
-    setState(() => _startingAi = false);
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     if (result.isEmpty) {
       final why = result.skipped.isEmpty
           ? '今天没有支持 AI 指导的动作'
@@ -348,6 +354,7 @@ class _HomePageState extends State<HomePage> {
       );
       if (!go || !mounted) return;
     }
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
     // 按动作编码回填契约字段，保持加载器与流程页代码不动。
     final byCode = {
       for (final action in _todayPlan?.actions ?? const <PlannedAction>[])

@@ -63,7 +63,6 @@ void main() {
     Duration turnTimeout = const Duration(seconds: 60),
     Future<Map<String, Object?>> Function(String, Map<String, Object?>)?
     onToolCall,
-    String? voice,
   }) {
     final c = LiveChatClient(
       instructions: '你是 Lumi',
@@ -76,7 +75,6 @@ void main() {
         },
       ],
       onToolCall: onToolCall ?? (name, args) async => {'ok': true},
-      voice: voice,
       transportFactory: transportFor(t ?? transport),
       credentialFetch: fetch ?? stubCredential,
       turnTimeout: turnTimeout,
@@ -87,7 +85,7 @@ void main() {
 
   group('建连', () {
     test('Live duplex 配置、音色与扁平前台工具格式', () async {
-      final c = client(voice: 'longanxiaoxin');
+      final c = client();
       final asking = c.askText('你好');
       await settle();
       final session =
@@ -95,8 +93,8 @@ void main() {
       expect(session['model'], liveVoiceModel);
       expect(session['turn_detection'], {'type': 'duplex'});
       expect(session['delegation'], {'type': 'client'});
-      expect(session['instructions'], '你是 Lumi');
-      expect(session['voice'], 'longanxiaoxin');
+      expect(session['instructions'], contains('你是 Lumi'));
+      expect(session['voice'], 'qingyou');
       final tools = session['tools'] as List;
       expect((tools.single as Map)['type'], 'function');
       expect((tools.single as Map)['name'], 'save_preference');

@@ -80,43 +80,6 @@ void main() {
     expect(c.shown, 4);
   });
 
-  group('he says the count is wrong', () {
-    test('the shown count becomes his number and keeps counting from it', () {
-      final c = RepCounterOffset()..onSdkReps(8);
-      expect(c.shown, 8);
-      c.correctTo(7);
-      expect(c.shown, 7);
-      c.onSdkReps(9); // 识别器又数了一次
-      expect(c.shown, 8, reason: '从他说的 7 接着数');
-    });
-
-    test('it can also go up', () {
-      final c = RepCounterOffset()..onSdkReps(5);
-      c.correctTo(8);
-      expect(c.shown, 8);
-      c.onSdkReps(6);
-      expect(c.shown, 9);
-    });
-
-    test('while paused, the frozen number changes and resume keeps it', () {
-      final c = RepCounterOffset()..onSdkReps(5);
-      c.pause();
-      c.correctTo(4);
-      expect(c.shown, 4);
-      c.resume();
-      expect(c.shown, 4);
-      c.onSdkReps(6);
-      expect(c.shown, 5);
-    });
-
-    test('with a start-from offset it still lands on his number', () {
-      final c = RepCounterOffset(startFrom: 6)..onSdkReps(2);
-      expect(c.shown, 8);
-      c.correctTo(7);
-      expect(c.shown, 7);
-    });
-  });
-
   group('away and return', () {
     test('away pauses like a manual pause: late sdk reps do not count', () {
       final c = RepCounterOffset()..onSdkReps(3);

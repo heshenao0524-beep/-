@@ -34,9 +34,7 @@ ActionCoverage coverageFor(String? actionId) => switch (actionId) {
 String? coverageNote(ActionCoverage c) => switch (c) {
   ActionCoverage.live => null,
   ActionCoverage.postRep =>
-    '这个动作的纠错只在一次做完之后才出，而且不一定准：没收到纠错不等于动作标准，'
-        '别说「标准」「完美」这类要检测来支撑的话',
+    '这个动作的纠错只在一次做完之后才出，而且不一定准：没收到纠错不等于动作标准。',
   ActionCoverage.none =>
-    '这个动作没有形态检测，只有计数：不能判断他做得对不对，'
-        '只能按次数、节奏和动作要领带他',
+    '这个动作没有形态检测，只有计数，不能判断他做得对不对。',
 };

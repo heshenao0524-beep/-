@@ -7,11 +7,16 @@ import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/rep_counter_offset.dart';
+import 'package:flutter_lina/coach/perception_event.dart';
+import 'package:flutter_lina/coach/session_flow.dart';
+import 'package:flutter_lina/coach/session_plan.dart';
+import 'package:flutter_lina/coach/session_sync.dart';
+import 'package:flutter_lina/coach/training_state_machine.dart';
+import 'package:flutter_lina/voice/live/live_delegation.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../voice/fake_transport.dart';
@@ -100,15 +105,6 @@ class _CountingSink implements AudioSink {
   Future<void> flush() async => flushed++;
 }
 
-class _FakeEngine implements TrainingSpeechEngine {
-  @override
-  Future<void> initialize() async {}
-  @override
-  Future<void> speak(String text) async {}
-  @override
-  Future<void> stop() async {}
-}
-
 /// 走完准备四步到组中：报数只在 guiding 被接受。
 void toGuiding(CoachRuntime rt) {
   rt.machine
@@ -135,8 +131,111 @@ const _facts = OpeningFacts(
 Future<void> pump() => Future<void>.delayed(Duration.zero);
 
 void main() {
-  // 默认的系统 TTS / 录音插件要有测试绑定才能构造。
+  test('只响应明确的逐下报数要求，最近的报数偏好覆盖旧偏好', () {
+    expect(CoachRuntime.wantsEveryRepCount('每做一下就数一次'), isTrue);
+    expect(CoachRuntime.wantsEveryRepCount('温柔些；请逐个报数'), isTrue);
+    expect(CoachRuntime.wantsEveryRepCount('不用每一下都报数'), isFalse);
+    expect(CoachRuntime.wantsEveryRepCount('逐个报数；少报数'), isFalse);
+    expect(CoachRuntime.wantsEveryRepCount('帮我数数；多纠正动作'), isFalse);
+  });
+  // 录音插件需要测试绑定。
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final (set, n) in [(1, 2), (2, 4), (2, 0), (2, null)]) {
+    test(
+      'restored progress: first Live query sees set $set and count $n',
+      () async {
+        final m = TrainingStateMachine(initial: TrainingState.forcedPause);
+        final flow = SessionFlow(
+          machine: m,
+          exercises: const [PlannedExercise(name: '蝴蝶机夹胸', code: 'pec_fly')],
+          sync: SessionSync(
+            userId: () => '',
+            restored: {
+              'snapshot': <String, dynamic>{
+                'current_set': set,
+                'current_rep': ?n,
+                'status': 'forcedpause',
+              },
+              'events': <Map<String, dynamic>>[],
+              'attempt': 1,
+            },
+          ),
+        );
+        addTearDown(flow.dispose);
+        late QwenLiveBridge bridge;
+        late String atConnect;
+        const task = LiveDelegation('q', '训练进度', []);
+        final transports = <FakeTransport>[];
+        bridge = QwenLiveBridge(
+          audioSink: _CountingSink(),
+          credentialFetch: stubCredential,
+          transportFactory: ({required credential, required model}) async {
+            atConnect = await bridge.onLiveTask!(task);
+            final t = FakeTransport();
+            transports.add(t);
+            return t;
+          },
+        );
+        final rt = (await CoachRuntime.start(
+          action: _action,
+          prompt: const TrainingPromptInput(),
+          facts: _facts,
+          link: ValueNotifier(CoachLink.idle),
+          bridgeOverride: bridge,
+          mic: FakeMic(),
+          machine: m,
+        ))!;
+        addTearDown(rt.dispose);
+        expect(atConnect, contains('第$set组'));
+        if (n == null) {
+          expect(atConnect, isNot(contains('计数0次')));
+          expect(atConnect, contains('次数未记录'));
+          return;
+        }
+        expect(atConnect, contains('计数$n次'));
+        expect(flow.resumeFromRep, n);
+        expect(rt.machine.state, TrainingState.forcedPause);
+        expect(
+          transports.single.sent.where(
+            (v) => v['type'] == 'session.commentary.append',
+          ),
+          isEmpty,
+        );
+        flow.continueAfterForcedPause();
+        rt.onSetStarted(12, startFrom: flow.resumeFromRep);
+        rt.session.onPerception(
+          RepPhaseEvent(0, phase: RepPhase.peak, repIndex: n + 1),
+        );
+        rt.session.onPerception(
+          RepPhaseEvent(0, phase: RepPhase.end, repIndex: n + 1),
+        );
+        expect(flow.sync.snapshot.currentRep, n + 1);
+        transports.single.sessionError = {
+          'code': 'invalid_value',
+          'message': 'reopen for test',
+        };
+        await bridge.rollover(bridge.currentInstructions!());
+        expect(transports, hasLength(2));
+        expect(atConnect, contains('第$set组，本组计数${n + 1}次'));
+        flow.forcePause(atRep: n + 1);
+        expect(await bridge.onLiveTask!(task), contains('计数${n + 1}次'));
+        flow.restartSet();
+        expect(flow.resumeFromRep, 0);
+        expect(flow.sync.snapshot.currentRep, 0);
+        flow.confirmReady();
+        flow.countdownFinished();
+        rt.onSetStarted(12);
+        expect(await bridge.onLiveTask!(task), contains('第$set组，本组计数0次'));
+        flow.finishSet(SetResult(setIndex: set, reps: 12, targetReps: 12));
+        flow.next();
+        flow.confirmReady();
+        flow.countdownFinished();
+        rt.onSetStarted(12);
+        expect(await bridge.onLiveTask!(task), contains('第${set + 1}组，本组计数0次'));
+      },
+    );
+  }
 
   test(
     'start connects and marks ready; the opening is asked at the ready check',
@@ -260,12 +359,16 @@ void main() {
       bridgeOverride: bridge,
       mic: FakeMic(),
       tone: () {},
-      localSpeech: TrainingSpeech(engine: _FakeEngine()),
+
     ))!;
     rt.prompt = const TrainingPromptInput(
       goal: '增肌',
       injuryNotes: '膝盖旧伤',
+      coachingPreferences: '每一下都报数',
     );
+    expect(rt.session.orchestrator.prefersEveryRepCount, isTrue);
+    rt.prompt = rt.prompt.copyWith(userReportedState: '今天不用每一下都报数');
+    expect(rt.session.orchestrator.prefersEveryRepCount, isFalse);
     bridge.controller.add(const Disconnected('closed'));
     await Future<void>.delayed(const Duration(milliseconds: 1200));
     expect(bridge.rollovers, 1);
@@ -275,7 +378,7 @@ void main() {
   });
 
   test(
-    'a drop rebuilds the session, plays the tone and tells him where he is',
+    'a drop rebuilds the session, plays the tone and restores progress without a new speech turn',
     () async {
       final bridge = FakeBridge();
       final link = ValueNotifier(CoachLink.idle);
@@ -289,8 +392,9 @@ void main() {
         bridgeOverride: bridge,
         mic: FakeMic(),
         tone: () => tones++,
-        localSpeech: TrainingSpeech(engine: _FakeEngine()),
+
       ))!;
+      toGuiding(rt);
       bridge.observations.clear();
 
       bridge.controller.add(const Disconnected('closed'));
@@ -301,8 +405,8 @@ void main() {
       expect(link.value, CoachLink.ready);
       final obs = bridge.observations.single;
       expect(obs.text, contains('网络断了一下'));
-      expect(obs.text, contains('不要补说'));
-      expect(obs.text, contains('不用解释断线'));
+      expect(obs.text, contains('已经做了0次'));
+      expect(obs.respond, isFalse);
       await rt.dispose();
     },
   );
@@ -321,7 +425,7 @@ void main() {
         bridgeOverride: bridge,
         mic: FakeMic(),
         tone: () {},
-        localSpeech: TrainingSpeech(engine: _FakeEngine()),
+
       ))!;
       toGuiding(rt);
       rt.machine.go(TrainingState.resting);
@@ -537,7 +641,7 @@ void main() {
       'errors': errors,
     };
 
-    test('SDK correction reaches Qwen and plays without a rep peak', () async {
+    test('SDK errors on adjacent reps can change focus immediately after audio drains', () async {
       final transport = FakeTransport();
       final sink = _CountingSink();
       final rt = (await CoachRuntime.start(
@@ -577,11 +681,28 @@ void main() {
       expect(text, contains('耸肩'));
       expect(text, contains('右侧'));
       expect(text, contains('放松右肩'));
-      expect(text, contains('用自己的话'));
+      expect(text, isNot(contains('你的回合：')));
 
+      final drained = rt.bridge.events
+          .firstWhere((event) => event is CoachAudioEnd)
+          .timeout(const Duration(seconds: 3));
       transport.voice('右肩放松一点，再来。');
+      await drained;
       await pump();
       expect(sink.written, 1);
+
+      rt.onFrame(frame('PUSHING', errors: [
+        {'code': 'elbow_height_open', 'repId': 2, 'message': '肘抬高一点'},
+      ]));
+      await pump();
+      expect(transport.prompts, hasLength(2));
+      final next = transport.prompts.last;
+      expect(next, contains('观察到：手肘高度不对'));
+      expect(next, contains('检测所属动作：2'));
+      expect(next, contains('肘抬高一点'));
+      expect(next, contains('先前的教练转写'));
+      expect(next, isNot(contains('确认改善：')));
+      expect(sink.written, 1, reason: '传入观察本身不生成本地语音');
     });
 
     test('a wrist alert is told to the coach before the count', () async {

@@ -128,12 +128,6 @@ void main() {
     expect((await store.loadClips()).single.uploaded, isFalse);
   });
 
-  test('按远端 id 找回本地登记（复盘取轨迹用）', () async {
-    await store.updateClip(clip.copyWith(uploaded: true, remoteId: '42'));
-    expect((await store.clipByRemoteId('42'))?.id, 'c1');
-    expect(await store.clipByRemoteId('404'), isNull);
-  });
-
   test('removeClip 删除登记与本地文件', () async {
     await store.removeClip('c1');
     expect(await store.loadClips(), isEmpty);

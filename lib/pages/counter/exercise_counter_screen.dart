@@ -25,6 +25,7 @@ import '../../fitness/pose_frame.dart';
 import '../../fitness/rep_feedback.dart';
 import '../../fitness/wrist_feedback_gate.dart';
 import '../../fitness/wrist_frame_matcher.dart';
+import '../../memory/memory_models.dart';
 import '../../memory/memory_provider.dart';
 import '../../memory/memory_service.dart';
 import '../../models/exercise.dart';
@@ -224,6 +225,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   /// 暂停、恢复、续做的计数换算。独立使用时起始为 0，行为与原来一致。
   RepCounterOffset _counter = RepCounterOffset();
   Future<void>? _coachStarting;
+  bool _disposed = false;
 
   /// 嵌入时用流程页持有的运行时；独立使用时用自己创建的。
   CoachRuntime? get _coach => widget.embedded?.runtime() ?? _ownCoach;
@@ -788,32 +790,77 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
           _coachLink.value != CoachLink.unavailable) {
         _coachStarting ??= () async {
           // 单独打开识别页也是同一个 Lumi：和训练页一样读他的档案和记忆。
-          final ctx = await _standaloneContext();
-          _ownCoach = await widget.startCoach(
+          final (:memory, :context) = await _standaloneContext();
+          if (_disposed || !mounted) return;
+          final created = await widget.startCoach(
             action: action.action,
             link: _coachLink,
-            prompt: ctx.prompt,
-            facts: ctx.facts,
+            prompt: context.prompt,
+            facts: context.facts,
             // 独立计数页没有流程页：直接以 guiding 起步，认出人就开数、报数。
             machine: TrainingStateMachine(initial: TrainingState.guiding),
           );
+          if (_disposed || !mounted) {
+            await created?.dispose();
+            return;
+          }
+          if (created != null) {
+            final s = created.session;
+            s.isRecognitionPaused = () => _recognitionPaused;
+            s.onPauseRequested = () {
+              if (!_running || _recognitionPaused) return false;
+              _pauseRecognition();
+              return created.machine.pause();
+            };
+            s.onResumeRequested = () {
+              if (!_running || !_recognitionPaused) return false;
+              final ok =
+                  created.machine.state == TrainingState.guiding ||
+                  created.machine.resume();
+              if (ok) _resumeRecognition();
+              return ok;
+            };
+            s.onFinishRequested = (_) {
+              if (mounted && !_exitRequested) _requestExit();
+            };
+            s.onExerciseHistoryRequested = memory.exerciseHistory;
+            s.onMemoryRequested = (kind, text) async {
+              try {
+                if (kind == 'preference') {
+                  await memory.addPreference(
+                    text,
+                    source: MemorySource.training,
+                  );
+                } else {
+                  await memory.addBodyStatus(
+                    text,
+                    source: MemorySource.training,
+                  );
+                }
+                return true;
+              } catch (_) {
+                return false;
+              }
+            };
+          }
+          _ownCoach = created;
         }();
         await _coachStarting;
       }
-      if (!mounted || !_running) return;
+      if (_disposed || !mounted || !_running) return;
       _coach?.onSetStarted(
         emb?.targetReps ?? _defaultTargetReps,
         startFrom: emb?.startFromRep ?? 0,
       );
     } catch (_) {
       // 教练失败不影响训练。
-      _coachLink.value = CoachLink.unavailable;
+      if (!_disposed && mounted) _coachLink.value = CoachLink.unavailable;
     }
   }
 
   /// 单独使用时的教练上下文：和训练页走同一个 [CoachContextLoader]、同一份记忆库。
   /// 没有登录会话（预览或测试）时不记忆，训练照常。
-  Future<CoachContext> _standaloneContext() {
+  Future<({MemoryService memory, CoachContext context})> _standaloneContext() async {
     MemoryService memory;
     String? nickname;
     try {
@@ -823,7 +870,10 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     } catch (_) {
       memory = MemoryProvider.forUser('');
     }
-    return CoachContextLoader(memory: memory, fallbackNickname: nickname).load(
+    final loaded = await CoachContextLoader(
+      memory: memory,
+      fallbackNickname: nickname,
+    ).load(
       exerciseName: widget.exercise.name,
       exerciseCode: widget.exercise.code,
       // 目前页面只承载单个动作，按当天第一个动作处理。
@@ -831,6 +881,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       targetReps: _defaultTargetReps,
       totalSets: _defaultTotalSets,
     );
+    return (memory: memory, context: loaded);
   }
 
   bool _targetHandled = false;
@@ -1194,6 +1245,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
 
   @override
   void dispose() {
+    _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     widget.embedded?.recorder?.detachCamera(_controller);
     _generation++;
@@ -1209,8 +1261,12 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
     _gaugeVN.dispose();
     _tickVN.dispose();
     _repFeedback.reset();
-    unawaited(_ownCoach?.dispose() ?? Future<void>.value());
-    _coachLink.dispose();
+    unawaited(
+      Future.wait<void>([
+        ?_ownCoach?.dispose(),
+        ?_coachStarting,
+      ]).whenComplete(_coachLink.dispose),
+    );
     _correction.dispose();
     _informationScrollController.dispose();
     _controller.dispose();

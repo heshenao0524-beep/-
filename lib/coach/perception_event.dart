@@ -4,7 +4,7 @@ sealed class PerceptionEvent {
   final int t;
 }
 
-enum RepPhase { start, peak, end }
+enum RepPhase { peak, end }
 
 class RepPhaseEvent extends PerceptionEvent {
   const RepPhaseEvent(
@@ -30,13 +30,16 @@ class FormErrorEvent extends PerceptionEvent {
     required this.errorType,
     required this.repIndex,
     this.side,
-    this.confidence = 1.0,
+    this.detail,
     this.cue,
     this.severity,
   });
 
   final String errorType;
   final int repIndex;
+
+  /// 识别到的具体姿态，与可参考的调法分开。方向不明确时留空。
+  final String? detail;
 
   /// 规则自带的中文提示（比如「打开幅度别过大，两臂与肩成一线即可」）。教练要纠正时
   /// 可以参考，比一个笼统的标签具体；没有就为空。
@@ -47,7 +50,6 @@ class FormErrorEvent extends PerceptionEvent {
 
   /// 'left' / 'right'，没有左右之分时为 null。
   final String? side;
-  final double confidence;
 }
 
 /// A formal SDK verdict for this rule on this completed repetition, not a missing error.

@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_lina/app/training_activity.dart';
 import 'package:flutter_lina/call/call_models.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
@@ -135,19 +135,12 @@ void main() {
   late Future<QwenLiveCredential> Function({bool forceRefresh})
   fetchCredential;
   String? capturedInstructions;
-  String? capturedVoice;
   List<Map<String, Object?>>? capturedTools;
   Future<Map<String, Object?>> Function(String, Map<String, Object?>)?
   toolHandler;
 
   setUp(() {
-    // 页面里的朗读用原生 flutter_tts，测试环境没有，换成空实现。
     TestWidgetsFlutterBinding.ensureInitialized();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('flutter_tts'),
-          (call) async => 1,
-        );
     kv = MemoryKeyValueStore();
     memory = MemoryService(store: LocalMemoryStore(kv), userId: 'u1');
     makeTransport = _AutoReplyTransport.new;
@@ -155,29 +148,22 @@ void main() {
     fetchCredential = stubCredential;
     clientsBuilt = 0;
     capturedInstructions = null;
-    capturedVoice = null;
     capturedTools = null;
     toolHandler = null;
     schedules = FakeSchedule([]);
     sink = FakeSink();
   });
 
-  tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('flutter_tts'), null);
-  });
 
   LiveChatClient buildClient({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
     onToolCall,
-    String? voice,
   }) => LiveChatClient(
     instructions: instructions,
     tools: tools,
     onToolCall: onToolCall,
-    voice: voice,
     transportFactory: ({required credential, required model}) async {
       final t = makeTransport();
       transports.add(t);
@@ -215,18 +201,15 @@ void main() {
                 required instructions,
                 required tools,
                 required onToolCall,
-                voice,
               }) {
                 clientsBuilt++;
                 capturedInstructions = instructions;
-                capturedVoice = voice;
                 capturedTools = tools;
                 toolHandler = onToolCall;
                 return buildClient(
                   instructions: instructions,
                   tools: tools,
                   onToolCall: onToolCall,
-                  voice: voice,
                 );
               },
         ),
@@ -326,22 +309,14 @@ void main() {
   });
 
   group('the chat coach uses the same voice setting as training and calls', () {
-    test('an empty or default setting means no voice is specified', () {
-      expect(AiCoachPage.clientVoice(''), isNull);
-      expect(AiCoachPage.clientVoice('  '), isNull);
-      expect(AiCoachPage.clientVoice('default'), isNull);
-      expect(AiCoachPage.clientVoice('longanlingxin'), 'longanlingxin');
-    });
-
-    testWidgets('with nothing configured the session carries no voice field', (
+    testWidgets('the real session explicitly names the same Lumi speaker', (
       t,
     ) async {
       await open(t);
       await send(t, '你好');
-      expect(capturedVoice, isNull);
       final session =
           transports.single.sentOf('session.update').single['session'] as Map;
-      expect(session['voice'], isNull);
+      expect(session['voice'], 'qingyou');
     });
   });
 
@@ -796,7 +771,6 @@ void main() {
                   required instructions,
                   required tools,
                   required onToolCall,
-                  voice,
                 }) {
                   capturedInstructions = instructions;
                   return buildClient(

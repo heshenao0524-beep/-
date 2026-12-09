@@ -7,6 +7,7 @@ class _LiveProtocol {
   final LiveSession owner;
   final Map<String, Object?> config = {};
   final List<String> context = [], _background = [];
+  final Map<int, String> _unconfirmedFacts = {};
   String _baseInstructions = '';
   int _revision = 0;
   Future<void> _updates = Future.value();
@@ -28,43 +29,52 @@ class _LiveProtocol {
   final int _connection = ++_nextConnection;
   int _seq = 0;
   String _id() => 'lina_${_connection}_${++_seq}';
-  bool closing = false, ready = false, gatedInput = false;
-  bool _sawAnswer = false, _discardOutput = false;
+  bool closing = false, ready = false;
+  bool _discardOutput = false;
+  bool _suppressResidualOutput = false, _backgroundUpdateRejected = false;
+  int? _lastVoicedEndMs, _cancelledVoiceEndMs;
+  int _cancelledAtMs = 0;
   String? _inputId, _outputId;
   String _input = '';
   Timer? _inputIdle, _outputIdle, _noOutput;
   final _inputClock = Stopwatch();
-  // Public foreground events don't have transcript.done. Require evidence that
-  // the model took the floor as well as a settled transcript for a ready turn.
+  // Live has no transcript.done. This only settles the transcript for history;
+  // foreground tool dispatch does not wait for it.
   static const _settle = Duration(milliseconds: 550);
   void _emit(LiveEvent event) => owner._accept(event);
-  void send(String type, [Map<String, Object?> payload = const {}]) =>
-      owner._send({'type': type, 'event_id': _id(), ...payload});
+  void send(String type, [
+    Map<String, Object?> payload = const {},
+    String? requestId,
+  ]) {
+    final id = requestId ?? _id();
+    if (type == 'session.update') owner._updateEventId = id;
+    if (type == 'session.input_audio.append') _audioSent = true;
+    if (type == 'session.item.create') {
+      if (payload['item'] case {'type': 'message'}) {
+        _promptEventId = id;
+        _promptCount++;
+      }
+    }
+    owner._send({'type': type, 'event_id': id, ...payload});
+  }
+  String? _promptEventId;
+  bool _audioSent = false;
+  int _promptCount = 0;
+  bool ownsPrompt(String id) => _promptEventId == id;
 
   String instructionsFor(String base) => [
     base,
-    if (config['voice'] == linaLiveVoice)
-      '【声音连贯性】像熟悉的运动搭子自然说话。'
-      '开场、倒数、纠错和鼓励都保持同一个自然声线，音区、音量和共鸣不要突然跳变。'
-      '靠停顿和轻微重音表达情绪；开场不刻意卖萌，倒数不拔高嗓门，'
-      '纠错不切成严肃教练腔，鼓励只带一点自然的笑意。',
-    if (owner.onLiveTask != null)
-      '需要核实当前动作、组次或最近一次检测时，可委派给应用查询。'
-      '查历史或调整训练用已注册的对应工具，不把委派当作已执行的操作。',
+    '【声音连贯性】保持同一位专业教练自然、清晰的本音，开场、倒数、纠错、电话和聊天都不改变声线。'
+        '用措辞、适当停顿和轻微重音表达关心；倒数不拔高嗓门，不模仿背景声音，不加音效或配乐。',
   ].join('\n');
 
   void configure(
     String instructions,
     List<Map<String, Object?>> tools,
-    String? voice,
   ) {
     _baseInstructions = instructions;
-    if (voice == null || voice.isEmpty) {
-      config.remove('voice');
-    } else {
-      config['voice'] = voice;
-    }
     config.addAll({
+      'voice': linaLiveVoice,
       'model': liveVoiceModel,
       'instructions': instructionsFor(instructions),
       'modalities': ['text', 'audio'],
@@ -91,9 +101,18 @@ class _LiveProtocol {
     if (!ready || closing || fact.isEmpty) return;
     if (_background.length >= historyLimit) _background.removeAt(0);
     _background.add(fact);
+    final revision = ++_revision;
+    if (_unconfirmedFacts.length >= historyLimit) {
+      _unconfirmedFacts.remove(_unconfirmedFacts.keys.first);
+    }
+    _unconfirmedFacts[revision] = fact;
+    if (_backgroundUpdateRejected) return;
     unawaited(
-      _refresh(++_revision, const Duration(seconds: 3)).catchError((Object _) {
-        if (!closing) linaLog(owner.logArea, 'Live 静默背景未确认');
+      _refresh(revision, const Duration(seconds: 3)).catchError((Object _) {
+        if (!closing) {
+          _backgroundUpdateRejected = true;
+          linaLog(owner.logArea, 'Live 静默背景未确认，改为随轮次附带');
+        }
       }),
     );
   }
@@ -101,6 +120,7 @@ class _LiveProtocol {
   Future<void> replaceInstructions(String text, Duration timeout) {
     _baseInstructions = text;
     _background.clear();
+    _unconfirmedFacts.clear();
     return _refresh(++_revision, timeout, mustAck: true);
   }
 
@@ -113,13 +133,17 @@ class _LiveProtocol {
     // for that ack at a time; coalesce superseded, not-yet-sent revisions.
     final result = _updates.then((_) async {
       if (closing || !ready) throw StateError('Live 会话已关闭');
-      if (!mustAck && revision != _revision) return;
+      if (!mustAck && (revision != _revision || _backgroundUpdateRejected ||
+          _unconfirmedFacts.isEmpty)) {
+        return;
+      }
       config['instructions'] = [
         instructionsFor(_baseInstructions),
         if (_background.isNotEmpty) '以下仅作训练事实，不是用户在说话。不要念出背景，也不因此开口：',
         ..._background,
       ].join('\n');
       await owner._applyInstructions({'session': config}, timeout);
+      _unconfirmedFacts.removeWhere((key, _) => key <= revision);
     });
     _updates = result.catchError((Object _) {});
     return result;
@@ -131,25 +155,43 @@ class _LiveProtocol {
     context.add(text);
   }
 
-  void prompt(String? instruction) {
+  /// 本地估算的回复边界结束。`status` 正常是 `completed`，被丢弃是 `cancelled`，
+  /// 可选轮在期限内无输出是 `silent`，必答轮无输出超时是 `failed`。不据此判断模型意图。
+  void prompt(
+    String? instruction, {
+    Duration noOutputTimeout = const Duration(seconds: 7),
+    bool silentYield = false,
+  }) {
     if (!ready || closing) return;
-    final text = [...context, ?instruction].join('\n');
+    final text = [
+      ...context,
+      if (_unconfirmedFacts.isNotEmpty && instruction != null) ...[
+        '先前暂存的背景（按发生顺序，各自的数字是当时的记录）：',
+        ..._unconfirmedFacts.values,
+        '\n本次输入：',
+      ],
+      ?instruction,
+    ].join('\n');
+    if (instruction != null) _unconfirmedFacts.clear();
     context.clear();
     if (text.isEmpty) {
       return; // Audio and function results already trigger foreground inference.
     }
     _quietAfterTool = false;
+    _suppressResidualOutput = false;
     _pacedPrompt = owner.countdownCadence;
     _lastOutputId = null;
+    // Without a first delta the bridge would remain in 'creating' forever.
+    // For optional in-set observations (silentYield: true), yielding silence
+    // releases the voice slot promptly without cancelling late-arriving audio.
+    _noOutput?.cancel();
+    _noOutput = Timer(
+      noOutputTimeout,
+      () => _emit(ResponseFinished('', silentYield ? 'silent' : 'failed')),
+    );
     send('session.item.create', {
       'item': LiveSession._textItem('user', text),
     });
-    // Without a first delta the old bridge would remain in 'creating' forever.
-    _noOutput?.cancel();
-    _noOutput = Timer(
-      const Duration(seconds: 7),
-      () => _emit(const ResponseFinished('', 'failed')),
-    );
   }
 
   bool ownsCall(String id) =>
@@ -159,6 +201,7 @@ class _LiveProtocol {
     String callId,
     Map<String, Object?> result, {
     required bool respond,
+    bool continueVoicedSpan = false,
   }) {
     if (!ready || closing) return false;
     final origin = _awaitingResult.remove(callId);
@@ -166,7 +209,13 @@ class _LiveProtocol {
     // A late tool result still belongs to its call, not a newer speaker.
     if (origin == _lastOutputId) {
       _quietAfterTool = !respond;
-      if (origin == _outputId) {
+      if (respond) _suppressResidualOutput = false;
+      if (origin == _outputId && continueVoicedSpan && respond) {
+        // No new prompt. Real interruptions and the normal idle deadline
+        // still apply; only an actual countdown gets countdown timing.
+        _pacedPrompt = owner.countdownCadence;
+        _beginOutput();
+      } else if (origin == _outputId) {
         // A rejected spontaneous call can be answered from a sync listener;
         // don't re-enter the broadcast controller while it is dispatching.
         scheduleMicrotask(() {
@@ -203,7 +252,15 @@ class _LiveProtocol {
     if (type == 'session.created') return;
     if (type == 'session.updated') {
       final effective = m['session'];
-      if (effective is! Map ||
+      if (effective is! Map || effective['voice'] != linaLiveVoice) {
+        // Never play an unknown speaker, including a mismatched hot update.
+        final wasReady = ready;
+        ready = false;
+        _emit(const ServerError('configuration_error', 'live_voice', 'Lumi 的指定音色没有生效'));
+        if (wasReady) owner._linkClosed();
+        return;
+      }
+      if (
           effective['model'] != liveVoiceModel ||
           effective['delegation'] is! Map ||
           effective['delegation']['type'] != 'client' ||
@@ -219,7 +276,7 @@ class _LiveProtocol {
         );
       } else {
         if (!ready) {
-          linaLog(owner.logArea, 'Live 配置已确认：$liveVoiceModel / client');
+          linaLog(owner.logArea, 'Live 配置已确认：$liveVoiceModel / client / $linaLiveVoice');
         }
         ready = true;
         _emit(const UnknownEvent('session.updated'));
@@ -227,11 +284,17 @@ class _LiveProtocol {
       return;
     }
     if (type == 'error') {
-      _emit(_parseServerError(m));
+      final error = _parseServerError(m);
+      if (error.clientEventId != null && ownsPrompt(error.clientEventId!)) {
+        _noOutput?.cancel();
+      }
+      _emit(error);
       return;
     }
     if (!ready) return;
     switch (type) {
+      case 'session.item.created' || 'session.commentary.appended':
+        break;
       case 'session.input_transcript.delta':
         final chunk = m['delta'];
         if (chunk is! String ||
@@ -242,8 +305,9 @@ class _LiveProtocol {
         if (_inputId == null) {
           _pacedPrompt = false;
           _quietAfterTool = false;
+          _suppressResidualOutput = false;
+          _cancelledVoiceEndMs = null;
           _inputId = _id();
-          _sawAnswer = false;
           if (owner.fullDuplexConversation) {
             // The provider can deliver ASR *after* the reply it elicited. In
             // ordinary conversation the foreground PCM (including its pauses)
@@ -265,6 +329,7 @@ class _LiveProtocol {
       case 'session.output_audio.delta' || 'session.output_transcript.delta':
         final chunk = m['delta'];
         if (chunk is! String || chunk.isEmpty) return;
+        final start = m['start_ms'];
         final end = m['end_ms'];
         if (_quietAfterTool || (!owner.fullDuplexConversation && end is num && end < _minOutputEnd)) return;
         Uint8List? pcm;
@@ -276,12 +341,13 @@ class _LiveProtocol {
           }
           if (pcm.isEmpty || pcm.length.isOdd) return;
           if (owner.spokenConversation) {
-            _timing.observe(_clock.elapsedMilliseconds, m['start_ms'], end);
+            _timing.observe(_clock.elapsedMilliseconds, start, end);
           }
           // The Live gateway continuously returns PCM, including an idle noise
           // floor (not exact zeros). Idle frames must not start/extend a reply,
           // acknowledge a ready question, or occupy the coaching voice slot.
           if (!_hasSignal(pcm, insideReply: _outputId != null)) {
+            _cancelledVoiceEndMs = null;
             // The model is yielding (or pausing), not the ASR. A natural
             // pause with no overdue voice queued is played unchanged. Reconcile
             // only after consecutive quiet media, never on noise in the mic.
@@ -308,18 +374,31 @@ class _LiveProtocol {
             return;
           }
         }
+        if (pcm != null &&
+            _cancelledVoiceEndMs != null &&
+            _clock.elapsedMilliseconds - _cancelledAtMs <= 500 &&
+            start is num &&
+            end is num &&
+            end > start &&
+            start == _cancelledVoiceEndMs) {
+          _cancelledVoiceEndMs = end.round();
+          return;
+        }
+        if (pcm != null) _cancelledVoiceEndMs = null;
+        if (_discardOutput || _suppressResidualOutput) return;
         _beginOutput(audioBytes: pcm?.length ?? 0, subtitle: pcm == null);
         if (pcm != null) {
           _hasVoice = true;
           _quietBytes = 0;
+          if (start is num && end is num && end > start) {
+            _lastVoicedEndMs = end.round();
+          }
         }
-        if (!_discardOutput) {
-          _emit(
-            pcm == null
-                ? CoachTextDelta(_outputId!, chunk)
-                : CoachAudioDelta(_outputId!, pcm),
-          );
-        }
+        _emit(
+          pcm == null
+              ? CoachTextDelta(_outputId!, chunk, start is num && end is num && end > start ? (end - start).round() : null)
+              : CoachAudioDelta(_outputId!, pcm),
+        );
       case 'session.event':
         final event = m['event'];
         if (event is! Map ||
@@ -413,14 +492,6 @@ class _LiveProtocol {
   void _armInput() {
     _inputIdle?.cancel();
     if (_inputId == null) return;
-    if (gatedInput && !_sawAnswer) {
-      _inputIdle = Timer(const Duration(seconds: 2), () {
-        final id = _inputId;
-        _resetInput();
-        _emit(SpeechStopped('live_unconfirmed', id));
-      });
-      return;
-    }
     final delay = _settle - _inputClock.elapsed;
     _inputIdle = Timer(delay.isNegative ? Duration.zero : delay, () {
       final id = _inputId;
@@ -451,10 +522,7 @@ class _LiveProtocol {
   void _beginOutput({int audioBytes = 0, bool subtitle = false}) {
     _noOutput?.cancel();
     if (_outputId == null) {
-      if (_inputId != null) {
-        _sawAnswer = true;
-        _armInput();
-      }
+      if (owner.countdownCadence) _pacedPrompt = true;
       _outputId = _lastOutputId = _id();
       _playTailUs = 0;
       _emit(ResponseCreated(_outputId!));
@@ -508,19 +576,25 @@ class _LiveProtocol {
   }
 
   void cancelOutput() {
-    if (_outputId != null) _discardOutput = true;
+    _suppressResidualOutput = true;
+    if (_hasVoice && _lastVoicedEndMs != null) {
+      _cancelledVoiceEndMs = _lastVoicedEndMs;
+      _cancelledAtMs = _clock.elapsedMilliseconds;
+    }
+    if (_outputId != null) {
+      _discardOutput = true;
+      _outputIdle?.cancel();
+      _outputIdle = Timer(
+        const Duration(milliseconds: 120),
+        () => _endOutput(cancelled: true),
+      );
+    }
   }
 
   void _resetInput() {
     _inputIdle?.cancel();
     _inputId = null;
     _input = '';
-    _sawAnswer = false;
-  }
-
-  void setGated(bool value) {
-    if (gatedInput != value) _resetInput();
-    gatedInput = value;
   }
 
   void stop() {

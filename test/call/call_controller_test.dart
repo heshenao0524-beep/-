@@ -791,4 +791,45 @@ void main() {
       expect(notices.last.lines, ['今日状态：昨晚没睡好今天少报数']);
     },
   );
+
+  group('real-device duplex farewell guard', () {
+    test('模型只口头说“拜拜”忘调 end_call 时，播完停顿自动挂断；用户中途插话可取消', () {
+      fakeAsync((a) {
+        final c = make(CallMode.userInitiated)..markConnected();
+        bridge.emit(const CoachAudioStart('r1'));
+        bridge.emit(const CoachTranscript('r1', '拜拜。'));
+        bridge.emit(const CoachAudioEnd('r1'));
+        a.elapse(const Duration(milliseconds: 800));
+        expect(c.phase, CallPhase.active);
+        // 用户突然插话“哎等等”，取消挂断
+        bridge.emit(const UserSpeechStart());
+        a.elapse(const Duration(seconds: 3));
+        expect(c.phase, CallPhase.active);
+
+        // 随后双方正式道别“拜拜”且模型沉默，2 秒后自动挂断
+        bridge.emit(const CoachAudioStart('r2'));
+        bridge.emit(const CoachTranscript('r2', '嗯，那先这样，回头再聊。'));
+        bridge.emit(const CoachAudioEnd('r2'));
+        bridge.emit(const UserTranscript('拜拜。'));
+        a.elapse(const Duration(milliseconds: 2100));
+        a.flushMicrotasks();
+        expect(c.phase, CallPhase.ended);
+        expect(c.endReason, CallEndReason.coachEnded);
+      });
+    });
+
+    test('用户先说“拜拜”而双工模型保持安静时，1.6s 后主动触发收尾挂断', () {
+      fakeAsync((a) {
+        final c = make(CallMode.userInitiated)..markConnected();
+        bridge.emit(const UserTranscript('没别的事了，拜拜！'));
+        a.elapse(const Duration(milliseconds: 1700));
+        expect(c.phase, CallPhase.ending);
+        bridge.emit(const CoachAudioStart('r3'));
+        bridge.emit(const CoachAudioEnd('r3'));
+        a.elapse(const Duration(milliseconds: 2100));
+        a.flushMicrotasks();
+        expect(c.phase, CallPhase.ended);
+      });
+    });
+  });
 }

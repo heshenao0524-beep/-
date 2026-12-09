@@ -34,15 +34,20 @@ void main() {
       }
     });
 
-    test('not a countdown: null so the caller keeps the fixed cadence', () {
+    test('not a countdown: no permission to start', () {
       expect(countdownCues('好嘞，准备开始', 2000), isNull);
       expect(countdownCues('2、3、1', 2000), isNull, reason: '顺序不对');
       expect(countdownCues('', 2000), isNull);
+      expect(countdownCues('三组，每组二十次，先做一次', 2600), isNull);
+      expect(liveCountdownStep('收到，咱们开始。'), isNull);
+      expect(liveCountdownStep('好，三，二'), 1);
+      expect(liveCountdownStep('好，三，二，一，开始！'), 3);
     });
 
     test('implausible audio length: null', () {
       expect(countdownCues('3、2、1，开始', 300), isNull);
-      expect(countdownCues('3、2、1，开始', 9000), isNull);
+      expect(countdownCues('3、2、1，开始', 11000), isNull);
+      expect(countdownCues('好，跟我来，三、二、一、开始。', 6240), isNotNull);
     });
   });
 }

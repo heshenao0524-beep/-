@@ -47,7 +47,6 @@ void main() {
     final feedback = page.rows.single;
     expect(feedback.feedbackType, 'problem');
     expect(feedback.typeLabel, '问题反馈');
-    expect(feedback.statusLabel, '已处理');
     expect(feedback.hasReply, isTrue);
     expect(feedback.reply, '已修复，请升级到最新版本');
     expect(feedback.images, ['/profile/upload/a.png']);

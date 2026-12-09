@@ -4,7 +4,6 @@ class AppConfig {
   const AppConfig._();
 
   static const name = '聆悦健身';
-  static const website = 'https://www.lingxin.asia/lingyue/';
   static String get version => dotenv.get('APP_VERSION');
 
   /// APP_VERSION 去掉点号后的整数版本号，例如 `1.0.1` → `101`。
@@ -32,11 +31,4 @@ class Agreement {
 
   final String title;
   final String url;
-}
-
-class AppBanner {
-  const AppBanner(this.title, this.subtitle);
-
-  final String title;
-  final String subtitle;
 }

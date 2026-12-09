@@ -286,12 +286,6 @@ class TrainingVideoStore {
       clips.where((c) => c.sessionId == id && c.ownerId == owner),
     ).firstOrNull;
   }
-
-  /// 按服务端视频 id 找本地登记（复盘页据此取轨迹与错误记录）。
-  Future<TrainingClip?> clipByRemoteId(String remoteId) async {
-    final clips = await loadClips();
-    return clips.where((c) => c.remoteId == remoteId).firstOrNull;
-  }
 }
 
 /// 训练录像上传：训练结束后把待上传的录像经契约接口上传。

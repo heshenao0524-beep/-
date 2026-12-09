@@ -48,13 +48,12 @@ void main() {
 
   test('errors accumulate per type without duplicate reps', () {
     final s = SetStats()
-      ..addError('塌腕', 4, side: 'right')
+      ..addError('塌腕', 4)
       ..addError('塌腕', 6)
       ..addError('塌腕', 6)
       ..addError('耸肩', 6);
     expect(s.errors['塌腕']!.reps, [4, 6]);
-    expect(s.errors['塌腕']!.side, 'right');
-    expect(s.repsWithErrors, 2);
+    expect(s.errors['耸肩']!.reps, [6]);
   });
 
   test('dispute marks the error type', () {

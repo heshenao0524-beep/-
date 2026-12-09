@@ -8,7 +8,7 @@ import 'package:record/record.dart';
 import '../voice/live/qwen_live_bridge.dart';
 import '../voice/live/pcm_player_sink.dart';
 import '../voice/live/live_bridge.dart';
-import '../voice/training_speech.dart';
+import '../voice/audio_route.dart';
 import 'coach_config.dart';
 import 'coach_link.dart';
 import 'coach_prompts.dart';
@@ -17,8 +17,6 @@ import 'coach_tools.dart';
 import 'connection_supervisor.dart';
 import 'orchestrator.dart';
 import 'action_coverage.dart';
-import 'perception_event.dart';
-import 'ready_turn.dart';
 import 'sdk_perception_adapter.dart';
 import 'session_sync.dart';
 import 'training_state.dart';
@@ -64,8 +62,9 @@ class RecordMicInput implements MicInput {
 
   /// 回声消除交给系统：录音源用语音通话模式，系统的 AEC 才会把扬声器里
   /// Lumi 的声音从麦克风里减掉（播放端同样走通话通道，见 PcmPlayerSink）。
-  /// 进通话模式并保持外放：否则她的声音会走听筒，手机拿开就听不见。
-  /// 录音停止时插件会把模式和扬声器恢复原样。
+  /// 走耳机还是外放不在这里写死：戴耳机时强开外放会把声音从耳机拽回手机，
+  /// 由 [AudioRouteControl] 在麦克风开启后按有没有耳机自动选（见 audio_route.dart）。
+  /// 录音停止时插件会把通话模式恢复原样。
   static final config = _config(null);
   static RecordConfig _config(int? readBytes) => RecordConfig(
     encoder: AudioEncoder.pcm16bits,
@@ -77,7 +76,7 @@ class RecordMicInput implements MicInput {
     androidConfig: const AndroidRecordConfig(
       audioSource: AndroidAudioSource.voiceCommunication,
       audioManagerMode: AudioManagerMode.modeInCommunication,
-      speakerphone: true,
+      speakerphone: false,
     ),
     iosConfig: const IosRecordConfig(
       categoryOptions: [
@@ -137,7 +136,8 @@ typedef CoachStarter =
 ///
 /// 任何一步失败都只让教练不可用，不影响计数和纠错。
 class CoachRuntime {
-  CoachRuntime._({
+  CoachRuntime._(
+    this._prompt, {
     required this.bridge,
     required this.session,
     required this.machine,
@@ -145,14 +145,47 @@ class CoachRuntime {
     required this.mic,
     required this.link,
     required this.facts,
-    required this.prompt,
     required this.config,
-    required this.localSpeech,
-  });
+  }) {
+    _syncRepCountPreference();
+  }
 
   /// 重连时重建系统提示词用的输入。页面在训练中途更新它（新存的偏好、换了动作），
   /// 重连才不会拿开场时的旧数据。
-  TrainingPromptInput prompt;
+  TrainingPromptInput _prompt;
+  TrainingPromptInput get prompt => _prompt;
+  set prompt(TrainingPromptInput value) {
+    _prompt = value;
+    _syncRepCountPreference();
+  }
+
+  void _syncRepCountPreference() {
+    session.orchestrator.prefersEveryRepCount =
+        _repCountPreference(prompt.userReportedState) ??
+        wantsEveryRepCount(prompt.coachingPreferences);
+  }
+
+  /// 用户偏好是否明确希望逐下报数。
+  static bool wantsEveryRepCount(String preferences) =>
+      _repCountPreference(preferences) ?? false;
+
+  static final _everyRepRequest = RegExp(
+    r'(每[做个]?(一下|下|一次|次)|逐[个次下]|一个个|一直|全部).{0,10}(报个?数|报一次|数数|数一次|告诉我次数)|'
+    r'(报数|数数).{0,5}(不要漏|别漏|别跳)',
+  );
+  static final _countNegation = RegExp(
+    r'(不(用|要|想|必|需要)|别|少|停止|取消|避免).{0,16}(报个?数|报一次|数数|数一次|告诉我次数)|'
+    r'(报数|数数).{0,5}(少一点|不用每[下次]|不用逐[次个])',
+  );
+
+  static bool? _repCountPreference(String preferences) {
+    // 记忆按时间排列；不同要求可能并存，以最新一句明确的报数要求为准。
+    for (final clause in preferences.split(RegExp(r'[；;。！!？?\n，,]')).reversed) {
+      if (_countNegation.hasMatch(clause)) return false;
+      if (_everyRepRequest.hasMatch(clause)) return true;
+    }
+    return null;
+  }
 
   final LiveBridge bridge;
   final CoachSession session;
@@ -183,38 +216,12 @@ class CoachRuntime {
   final ValueNotifier<CoachLink> link;
   final OpeningFacts facts;
 
-  // ── 断网降级（§8）：语音桥掉线时本地短提示，计数照常 ─────────────
-  //
-  // 降级开关/状态在运行时这里，不改 lib/voice 内部。重连成功后交回语音桥。
-  /// 断网降级时的本地短提示出口（系统 TTS）。重连后不再使用。
-  final TrainingSpeech localSpeech;
-  bool _voiceDegraded = false;
-  bool _wasReady = false;
+  /// 没有 Live 下行就没有教练人声；连接提示只供 UI 使用。端侧感知不依赖语音。
+  bool get voiceDegraded => !_disposed &&
+      (_supervisor.link == CoachLink.reconnecting ||
+          _supervisor.link == CoachLink.unavailable);
 
-  /// 当前是否处于本地降级提示状态（语音桥断开、端侧计数继续）。
-  bool get voiceDegraded => _voiceDegraded;
-
-  /// 降级时给屏幕用的短文案（≤12 字）。页面现有的连接状态条也能显示断线。
-  String? get degradedHint => _voiceDegraded ? '网络断开，计数照常' : null;
-
-  void _onLinkChanged(CoachLink l) {
-    if (l == CoachLink.ready) {
-      _wasReady = true;
-      if (_voiceDegraded) {
-        _voiceDegraded = false;
-        // 重连后恢复语音桥，本地提示不再播。
-        localSpeech.cancel();
-      }
-      return;
-    }
-    // 只有连上之后掉线才降级；一开始就连不上由页面的“不在线”提示覆盖。
-    if (!_wasReady) return;
-    if (l == CoachLink.reconnecting || l == CoachLink.unavailable) {
-      if (_voiceDegraded) return;
-      _voiceDegraded = true;
-      localSpeech.offer('网络断了，继续练', stillRelevant: () => _voiceDegraded);
-    }
-  }
+  String? get degradedHint => voiceDegraded ? '网络断开，计数照常' : null;
 
   late final ConnectionSupervisor _supervisor;
   StreamSubscription<Uint8List>? _micSub;
@@ -241,12 +248,14 @@ class CoachRuntime {
     MicInput? mic,
     TrainingStateMachine? machine,
     CoachConfig? config,
-    TrainingSpeech? localSpeech,
-    DecideReady? decideReady,
+    AudioRouteControl? audioRoute,
   }) async {
     final cfg =
         config ??
-        const CoachConfig(verdictWait: Duration(milliseconds: 2500));
+        const CoachConfig(
+          verdictWait: Duration(milliseconds: 2500),
+          errorObservationTtl: Duration(seconds: 8),
+        );
     final adapter = SdkPerceptionAdapter.fromAction(action, config: cfg);
     if (adapter == null) {
       linaLog('coach', '不启用：动作配置里没有相位标签 phase_labels');
@@ -270,24 +279,25 @@ class CoachRuntime {
         machine: stateMachine,
         config: cfg,
       )..coverage = coverageFor('${action['action_id']}');
+      // SessionFlow registers its live snapshot before Live can request facts.
+      // Seed a new counter only; reconnects and profile refreshes must not rewind it.
+      final progress = SessionSync.forMachine(stateMachine)?.snapshot;
+      if (progress != null && progress.currentSet > 0) {
+        orchestrator.setIndex = progress.currentSet;
+        if (stateMachine.state == TrainingState.forcedPause ||
+            stateMachine.state == TrainingState.guiding) {
+          orchestrator.repCount = progress.currentRep;
+        }
+      }
       final session = CoachSession(
         bridge: bridge,
         machine: stateMachine,
         orchestrator: orchestrator,
         config: cfg,
-        decideReady: decideReady,
-        readyVerifier: decideReady == null && bridge is QwenLiveBridge
-            ? ReadyTurnVerifier()
-            : null,
       );
       cleanups.add(session.dispose);
-      // 降级提示用系统 TTS（复用训练页已有的 TrainingSpeech）：
-      // 冷却短一点，断网期间的报数提示跟得上动作节奏。
-      final speech =
-          localSpeech ??
-          TrainingSpeech(cooldown: const Duration(milliseconds: 1500));
-      cleanups.add(() async => speech.dispose());
       final runtime = CoachRuntime._(
+        prompt,
         bridge: bridge,
         session: session,
         machine: stateMachine,
@@ -295,57 +305,68 @@ class CoachRuntime {
         mic: mic ?? RecordMicInput(),
         link: link,
         facts: facts,
-        prompt: prompt,
         config: cfg,
-        localSpeech: speech,
       );
-      // 静态提示词只放本场稳定的档案与当前动作/总组数；瞬态进度经 Live 动态观察同步。
-      String promptNow() => buildTrainingPrompt(
-        runtime.prompt.copyWith(
-          currentAction: runtime.prompt.currentAction == '无'
-              ? runtime.facts.exerciseName
-              : runtime.prompt.currentAction,
-          totalSets: runtime.prompt.totalSets == '无'
-              ? '${runtime.facts.totalSets}'
-              : runtime.prompt.totalSets,
-        ),
-      );
+      // 真麦克风才接管系统声音路由；测试注入的麦克风不碰原生通道。
+      runtime._route =
+          audioRoute ??
+          (mic == null ? SystemAudioRoute() : const NoopAudioRoute());
+      // 静态提示词放本场稳定的档案与当前动作/总组数；每次新建/轮换连接时附带当下页面快照。
+      String promptNow() {
+        final action = runtime.prompt.currentAction == '无'
+            ? runtime.facts.exerciseName
+            : runtime.prompt.currentAction;
+        final base = buildTrainingPrompt(
+          runtime.prompt.copyWith(
+            currentAction: action,
+            totalSets: runtime.prompt.totalSets == '无'
+                ? '${runtime.facts.totalSets}'
+                : runtime.prompt.totalSets,
+            audioRoute: runtime.audioRoute.promptLabel,
+          ),
+        );
+        final stage = stateMachine.state;
+        if (stage != TrainingState.guiding &&
+            stage != TrainingState.forcedPause &&
+            stage != TrainingState.resting) {
+          return base;
+        }
+        final (:set, :reps) = session.orchestrator.workoutProgress(
+          SessionSync.forMachine(stateMachine)?.snapshot,
+        );
+        final countText = reps == null ? '本组次数未记录' : '本组已完成$reps次';
+        return '$base\n【连接建立时的页面状态快照（仅作背景，不因此主动开口；用户询问实时进度仍先调 get_current_workout）】'
+            '当前处于：${session.orchestrator.stageHint}；第$set组，$countText。';
+      }
 
       if (bridge is QwenLiveBridge) {
         bridge.currentInstructions = promptNow;
         bridge.onLiveTask = (_) async {
-          final o = session.orchestrator;
-          // Only disclose the current workout. History and edits use registered
-          // tools with their own permissions; a delegation never starts a set.
           final action = runtime.prompt.currentAction == '无' ? runtime.facts.exerciseName : runtime.prompt.currentAction;
-          final inSet = runtime.machine.state == TrainingState.guiding;
-          return [
-            '这是当前训练进度的只读查询结果，不代表已执行其他任务。只选和用户问题有关的事实，用自己的话回应。',
-            '当前动作：$action。${o.stageHint}。',
-            if (inSet) '第${o.setIndex}组，本组计数${o.repCount}次。',
-            if (inSet && !runtime.perceptionSuspended && o.latestEvent != null) '最近一次检测反馈：${o.latestEvent}。',
-            ?coverageNote(o.coverage),
-            '查历史或更改训练需另用相应工具；查不到就说明，不编造。',
-          ].join(' ');
+          return session.orchestrator.currentWorkoutFacts(
+            action, perceptionSuspended: runtime.perceptionSuspended,
+            progress: SessionSync.forMachine(stateMachine)?.snapshot,
+          );
         };
       }
       cleanups.add(runtime.mic.dispose);
       runtime._supervisor = ConnectionSupervisor(
         events: bridge.events,
-        onLink: (l) {
+        onLink: (_) {
           if (runtime._disposed) return;
           link.value = runtime.effectiveLink;
-          runtime._onLinkChanged(l);
         },
         onDisconnectedTone: tone ?? runtime._defaultTone,
         reconnect: () => bridge.rollover(promptNow()),
         onRecovered: runtime._resumeAfterReconnect,
       );
       cleanups.add(() async => runtime._micSub?.cancel());
+      cleanups.add(() => runtime._route.stop());
       cleanups.add(runtime._supervisor.dispose);
       await bridge.connect(systemPrompt: promptNow(), tools: trainingTools);
       linaLog('coach', '已连接');
       await runtime._startMic();
+      await runtime._startRoute();
       runtime._supervisor.markReady();
       // 开场观察不在这里发：页面走到 prepareReadyCheck 时调用 session.askReady。
       return runtime;
@@ -365,6 +386,7 @@ class CoachRuntime {
   Future<void> reconnectNow() async {
     if (effectiveLink == CoachLink.microphoneUnavailable) {
       await _startMic();
+      await _startRoute();
       if (!_disposed) link.value = effectiveLink;
     } else {
       await _supervisor.retryNow();
@@ -381,24 +403,22 @@ class CoachRuntime {
   void _resumeAfterReconnect() {
     final s = machine.state;
     final o = session.orchestrator;
-    if (s == TrainingState.prepareReadyCheck) {
+    final (:set, :reps) = o.workoutProgress(SessionSync.forMachine(machine)?.snapshot);
+    if (s == TrainingState.prepareDemo || s == TrainingState.prepareCameraGuide ||
+        s == TrainingState.prepareReadyCheck || s == TrainingState.prepareCountdown) {
       bridge.sendObservation(
-        '[观察] 当前进度：第${o.setIndex}组，${o.stageHint}',
+        '[观察] 当前进度：第$set组，${o.stageHint}',
         respond: false,
       );
-      return; // 页面负责重新询问。
+      return; // 开场、准备问句和倒数各有页面负责，不用恢复快照另开一轮。
     }
-    final guiding = s == TrainingState.guiding;
-    final latest = guiding && o.latestEvent != null ? '，最近一次检测：${o.latestEvent}' : '';
-    bridge.sendObservation(
-      '[观察] 刚才网络断了一下，现在恢复了。当前进度：'
-      '${guiding ? '第${o.setIndex}组，已经做了${o.repCount}次（连续正确${o.consecutiveCorrect}次，连续错误${session.consecutiveErrors}次$latest），他正在做，下一次还没到，这一轮不用报数' : o.stageHint}。'
-      '断线期间的报数和提醒已经过去了，不要补说，也不用解释断线\n'
-      '[需要回应] 该你开口了',
-      respond: s.coachMaySpeakUnprompted,
-      priority: ObservationPriority.high,
-      maxOutputTokens: 40,
-    );
+    final latest = o.latestEvent == null ? '' : '，最近一次检测：${o.latestEvent}';
+    final count = reps == null ? '本组次数未记录' : '已经做了$reps次';
+    final progress = s == TrainingState.guiding
+        ? '第$set组，$count，连续有错误${session.consecutiveErrors}次$latest'
+        : o.stageHint;
+    // 重连只恢复已知背景；不是新动作，不以高优先级插入一句开场白。
+    bridge.sendObservation('[观察] 刚才网络断了一下，现在恢复了。当前进度：$progress。', respond: false);
   }
 
   Future<void> _startMic() async {
@@ -427,43 +447,70 @@ class CoachRuntime {
     }
   }
 
+  // ── 声音路由：健身房戴耳机走耳机，在家不戴走外放 ─────────────────
+
+  AudioRouteControl _route = const NoopAudioRoute();
+  AudioOutputRoute _audioRoute = AudioOutputRoute.unknown;
+
+  /// 声音此刻从哪里出来。外放时生理期等隐私话题要含蓄，耳机时只有他自己听得到。
+  AudioOutputRoute get audioRoute => _audioRoute;
+
+  /// 麦克风开启（进入通话模式）之后才能选路由：有耳机走耳机，没有走扬声器。
+  Future<void> _startRoute() async {
+    if (_disposed) return;
+    AudioOutputRoute route;
+    try {
+      route = await _route.start(_onRouteChanged);
+    } catch (_) {
+      route = AudioOutputRoute.unknown;
+    }
+    if (_disposed) return;
+    final changed = route != _audioRoute;
+    _audioRoute = route;
+    // 系统提示词建连时还不知道路由：知道了就静默告诉她，重连时提示词里也会带上。
+    if (changed && route != AudioOutputRoute.unknown) {
+      bridge.sendObservation('[观察] 声音输出：${route.promptLabel}', respond: false);
+    }
+  }
+
+  void _onRouteChanged(AudioOutputRoute route) {
+    if (_disposed || route == _audioRoute) return;
+    _audioRoute = route;
+    linaLog('coach', '训练中声音路由变化：${route.name}');
+    bridge.sendObservation('[观察] ${route.changedFact}', respond: false);
+  }
+
   /// 一组开始（倒计时结束、页面已进入 guiding）。
   ///
   /// [startFrom] 是续做时已经做完的次数（强制暂停后“再试”接着做）。
   void onSetStarted(int targetReps, {int startFrom = 0}) {
     adapter.reset(startFrom: startFrom);
-    session.startSet(targetReps: targetReps, continuing: startFrom > 0);
-    session.orchestrator.repCount = startFrom;
+    session.startSet(
+      targetReps: targetReps,
+      continuing: startFrom > 0,
+      startFrom: startFrom,
+    );
     final o = session.orchestrator;
     final total = prompt.totalSets == '无'
         ? '${facts.totalSets}'
         : prompt.totalSets;
-    bridge.sendObservation(
+    bridge.noteSetProgress(
       '[观察] 当前进入第${o.setIndex}/$total组，目标$targetReps次'
       '${startFrom > 0 ? '，从第$startFrom次续做' : ''}。${o.stageHint}',
-      respond: false,
     );
-    // 续做起点进快照（强制暂停后“再试”接着做）。
-    SessionSync.forMachine(
-      machine,
-    )?.updateProgress(rep: startFrom, consecutiveErrors: 0);
   }
 
   /// 暂停后恢复：丢掉暂停前没做完的一次，从下一次重新对齐。
-  void onRecognitionResumed() => adapter.resync();
+  void onRecognitionResumed() {
+    adapter.resync();
+    session.orchestrator.clearPendingWrist();
+  }
 
   /// SDK 每帧结果。
   void onFrame(Map<String, dynamic> result) {
     if (_perceptionSuspended) return;
     for (final e in adapter.onFrame(result, nowMs)) {
       session.onPerception(e);
-      // 断网降级期间：教练不在线，报数用本地短提示顶上（端侧计数照常）。
-      if (_voiceDegraded &&
-          e is RepPhaseEvent &&
-          e.phase == RepPhase.peak &&
-          session.orchestrator.repCount == e.repIndex) {
-        localSpeech.offer('第${e.repIndex}个', stillRelevant: () => _voiceDegraded);
-      }
     }
   }
 
@@ -509,6 +556,23 @@ class CoachRuntime {
     session.endSet(clean: clean, reps: reps);
   }
 
+  /// 切换训练阶段时清空上一阶段的残余播报与播放缓冲（安全词告警除外）。
+  void discardStageSpeech() {
+    if (bridge case final TransientCueControl c) {
+      c.discardStageSpeech();
+    } else {
+      bridge.cancelCurrentResponse();
+    }
+  }
+
+  Future<bool>? leaveInstructionPage() {
+    if (bridge case final InstructionPageBoundary boundary) {
+      return boundary.leaveInstructionPage();
+    }
+    discardStageSpeech();
+    return null;
+  }
+
   /// 教练静音：模型照常运行，只是不出声（计数和纠错不受影响）。
   /// 静音在播放端实现（outputMuted），不改收音模式：
   /// 状态机每次切换都会重设收音模式，会把静音覆盖掉。
@@ -520,11 +584,9 @@ class CoachRuntime {
 
   Future<void> dispose() async {
     _disposed = true;
+    // Stop incoming PCM before waiting on native microphone/route teardown.
+    final closingVoice = bridge.close().catchError((Object _) {});
     // 每一步单独兜底，一步失败不跳过后面的清理。
-    try {
-      _voiceDegraded = false;
-      localSpeech.dispose();
-    } catch (_) {}
     try {
       await _supervisor.dispose();
     } catch (_) {}
@@ -532,13 +594,14 @@ class CoachRuntime {
       await _micSub?.cancel();
     } catch (_) {}
     try {
+      await _route.stop();
+    } catch (_) {}
+    try {
       await mic.dispose();
     } catch (_) {}
     try {
       await session.dispose();
     } catch (_) {}
-    try {
-      await bridge.close();
-    } catch (_) {}
+    await closingVoice;
   }
 }

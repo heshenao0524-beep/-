@@ -1,4 +1,5 @@
 import 'package:flutter_lina/coach/observation_builder.dart';
+import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/set_stats.dart';
 import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,12 +15,56 @@ SetStats withTimes(SetStats s, List<int> ms) {
 void main() {
   const builder = ObservationBuilder();
 
-  test('peak observation with an error matches the plan example', () {
+  test('当前部位、动作来源、正式改善和过去的话彼此独立', () {
+    final stats = SetStats()
+      ..addError('手肘高度不对', 2)
+      ..addError('手肘高度不对', 3);
+    String observe({bool count = false}) => builder.correction(
+      setIndex: 1,
+      currentCount: 3,
+      errors: const [
+        FormErrorEvent(0, repIndex: 3, errorType: '手肘高度不对', detail: '左肘略低', cue: '肘的位置可以稍高一点'),
+      ],
+      stats: stats,
+      recentUtterances: const ['先看看手背'],
+      everyRepCount: count,
+    );
+    final fact = observe();
+    expect(fact, startsWith('[观察] 观察到：手肘高度不对'));
+    expect(fact, contains('：左肘略低\n动作参考：肘的位置可以稍高一点'));
+    expect(fact, contains('同一项目刚才也有记录'));
+    expect(fact, isNot(contains('第2次')), reason: '重复是上下文，不再把上次的编号也念一遍');
+    expect(fact, contains('先前的教练转写'));
+    expect(fact, contains('“先看看手背”'));
+    expect(fact, isNot(contains('确认改善')));
+    expect(fact, isNot(contains('[需要回应]')));
+    final optedIn = observe(count: true).split('[需要回应]');
+    expect(optedIn.first.trimRight(), fact);
+    expect(optedIn.last, contains('用户明确要求逐下报数'));
+  });
+
+  test('无方向的标签不补动作口令，后到的较早事实不借用未来记录', () {
+    final text = builder.correction(
+      setIndex: 2,
+      currentCount: 3,
+      stats: SetStats()..addError('手肘高度不对', 4),
+      errors: const [
+        FormErrorEvent(0, repIndex: 3, errorType: '手肘高度不对', cue: '  '),
+        FormErrorEvent(0, repIndex: 3, errorType: '耸肩', severity: 'high'),
+      ],
+    );
+    expect(text, contains('观察到：手肘高度不对\n'));
+    expect(text, contains('进度背景：第2组，计数 3'));
+    expect('计数 3'.allMatches(text), hasLength(1));
+    expect(text, contains('观察到：耸肩，检测项目分级：高'));
+    expect(text, isNot(contains('动作参考：')));
+    expect(text, isNot(contains('也有记录')));
+    expect(text, isNot(contains('[需要回应]')));
+  });
+
+  test('ordinary peak carries current progress, history and measured pace', () {
     final stats = withTimes(
-      SetStats()
-        ..addError('塌腕', 4, side: 'right')
-        ..addError('塌腕', 6)
-        ..addError('塌腕', 7),
+      SetStats(),
       [1800, 1800, 1800, 2200, 2200, 2200],
     );
     final text = builder.peak(
@@ -28,18 +73,15 @@ void main() {
       targetReps: 12,
       stats: stats,
       recentUtterances: ['六，手腕立住'],
-      currentError: '塌腕',
-      currentErrorSide: 'right',
     );
-    expect(text, contains('[观察] 第2组 第7/12次 到顶点'));
-    expect(text, contains('塌腕，右手'));
-    expect(text, contains('本组塌腕第3次，第4、6、7次'));
+    expect(text, contains('进度：第2组 第7/12次'));
+    expect(text, contains('尚无有效形态评估'));
     expect(text, contains('用力阶段的用时：最先记到的3次平均1.8秒，最近记到的3次平均2.2秒'));
     expect(text, isNot(contains('慢')), reason: '只给数字，不下结论');
     expect(text, isNot(contains('吃力')));
     expect(text, contains('“六，手腕立住”'));
     expect(text, contains('还剩5次'));
-    expect(text, endsWith('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出'));
+    expect(text, isNot(contains('[需要回应]')));
   });
 
   test('a clean rep is just the facts of that rep', () {
@@ -52,35 +94,8 @@ void main() {
     );
     expect(text, isNot(contains('本次')));
     expect(text, isNot(contains('用时')));
-    expect(text, isNot(contains('你最近说过')));
+    expect(text, isNot(contains('先前的教练转写')));
     expect(text, isNot(contains('[需要回应]')), reason: '说不说由她定，没有命令');
-  });
-
-  test('pending error from the previous rep is carried over', () {
-    final text = builder.peak(
-      setIndex: 1,
-      repIndex: 5,
-      targetReps: 12,
-      stats: SetStats(),
-      recentUtterances: const [],
-      pendingError: '没回到位',
-    );
-    expect(text, contains('上一次：没回到位'));
-  });
-
-  test('disputed error is marked', () {
-    final stats = SetStats()
-      ..addError('塌腕', 4)
-      ..dispute('塌腕');
-    final text = builder.peak(
-      setIndex: 1,
-      repIndex: 5,
-      targetReps: 12,
-      stats: stats,
-      recentUtterances: const [],
-      currentError: '塌腕',
-    );
-    expect(text, contains('他认为没有这个问题'));
   });
 
   group('set end carries facts, not a verdict', () {
@@ -242,7 +257,6 @@ void main() {
         targetReps: 12,
         stats: stats,
         recentUtterances: ['七'],
-        currentError: '塌腕',
       );
       // 去掉合法的标记后，正文不能再命中状态名、标识符、JSON 等。
       final body = text.replaceAll('[观察]', '').replaceAll('[需要回应]', '');
@@ -262,14 +276,13 @@ void main() {
       expect(t, contains(growth));
     });
 
-    test('a rep with a problem carries it, so she can compare', () {
+    test('the first progress observation carries the exercise history', () {
       final t = ObservationBuilder().peak(
         setIndex: 1,
-        repIndex: 5,
+        repIndex: 1,
         targetReps: 12,
         stats: SetStats(),
         recentUtterances: const [],
-        currentError: '塌腕',
         growth: growth,
       );
       expect(t, contains(growth));

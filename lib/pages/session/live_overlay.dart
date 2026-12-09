@@ -169,7 +169,7 @@ class LiveOverlay extends StatelessWidget {
                 if (consecutiveErrors > 0) ...[
                   const SizedBox(height: 8),
                   Text(
-                    '同类错误连续 $consecutiveErrors 次',
+                    '连续 $consecutiveErrors 次有动作偏差',
                     key: const ValueKey('live-consecutive'),
                     style: const TextStyle(color: Lumi.warm, fontSize: 12),
                   ),

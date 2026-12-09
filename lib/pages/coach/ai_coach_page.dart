@@ -24,7 +24,6 @@ import '../call/call_page.dart';
 import '../../voice/live/audio_sink.dart';
 import '../../voice/live/pcm_player_sink.dart';
 import '../../voice/live/live_chat_client.dart';
-import '../../voice/live/live_bridge.dart';
 import '../../coach/care_cue_builder.dart';
 import '../../coach/chat_history_store.dart';
 import '../../coach/coach_identity.dart';
@@ -39,6 +38,7 @@ class AiCoachPage extends StatefulWidget {
   const AiCoachPage({
     super.key,
     this.embedded = false,
+    this.active = true,
     this.memory,
     this.profileLoader,
     this.clientFactory,
@@ -82,19 +82,12 @@ class AiCoachPage extends StatefulWidget {
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
     onToolCall,
-    String? voice,
   })?
   clientFactory;
 
   /// 作为底部 Tab 内嵌时隐藏返回键（由 MainShell 负责切换）。
   final bool embedded;
-
-  /// 注入测试客户端时，空或 `default` 表示不传显式音色覆盖。
-  @visibleForTesting
-  static String? clientVoice(String configured) {
-    final v = configured.trim();
-    return v.isEmpty || v == 'default' ? null : v;
-  }
+  final bool active;
 
   @override
   State<AiCoachPage> createState() => _AiCoachPageState();
@@ -134,7 +127,17 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 语音提问的回复用 Lumi 本人的声音（千问，和训练、电话同一个音色）。
   AudioSink get _voice => _sinkInstance ??= widget.voiceSink ?? PcmPlayerSink();
 
-  /// 播放失败（没有音频设备、插件异常）只是没声音，文字气泡照常。
+  // Only the foreground chat turn can send audio to the shared phone speaker.
+  bool _callOpen = false;
+  int _playEpoch = 0;
+
+  void Function(Uint8List) _newVoiceOutput() {
+    final epoch = ++_playEpoch;
+    return (pcm) {
+      if (epoch == _playEpoch && mounted && widget.active && !_callOpen && ModalRoute.of(context)?.isCurrent != false) _playVoice(pcm);
+    };
+  }
+
   void _playVoice(Uint8List pcm) {
     try {
       _voice.write(pcm);
@@ -324,8 +327,45 @@ class _AiCoachPageState extends State<AiCoachPage> {
     unawaited(_inbox.remove(n.id).catchError((Object _) {}));
   }
 
-  /// 打电话。从电话页回来后重新读通知，通话里改了计划的消息就会出现在这里。
+  Future<void> _releaseVoiceOutput() async {
+    _playEpoch++;
+    final sink = _sinkInstance;
+    final owned = widget.voiceSink == null;
+    _sinkInstance = null;
+    if (sink == null) return;
+    try {
+      await sink.flush();
+      if (owned && sink is PcmPlayerSink) await sink.dispose();
+    } catch (_) {}
+  }
+
+  @override
+  void didUpdateWidget(AiCoachPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.active && !widget.active) {
+      ++_voiceRecordGen;
+      if (_recording) {
+        _recording = false;
+        _voiceTurn?.cancel();
+        _voiceTurn = null;
+        unawaited(_micSub?.cancel());
+        _micSub = null;
+        unawaited(_recorder?.stop().catchError((Object _) => null));
+        _pcm.clear();
+      }
+      unawaited(_releaseVoiceOutput());
+    }
+  }
+
   Future<void> _call() async {
+    if (_callOpen) return;
+    if (_recording) {
+      _showComingSoon('请先结束这条语音，再打给 Lumi');
+      return;
+    }
+    _callOpen = true;
+    await _releaseVoiceOutput();
+    if (!mounted) return;
     FocusScope.of(context).unfocus();
     await Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -334,6 +374,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
             CallPage(mode: CallMode.userInitiated, editor: widget.planEditor),
       ),
     );
+    _callOpen = false;
     if (mounted) {
       await _loadNotices();
       await _loadHeroCare();
@@ -349,7 +390,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
     unawaited(_micSub?.cancel());
     unawaited(_recorder?.dispose());
     unawaited(_clientInstance?.dispose() ?? Future<void>.value());
-    _stopVoice();
+    unawaited(_releaseVoiceOutput());
     _input.dispose();
     _scroll.dispose();
     super.dispose();
@@ -482,20 +523,17 @@ class _AiCoachPageState extends State<AiCoachPage> {
       careCues: careCues,
       now: _now(),
     );
-    final voice = AiCoachPage.clientVoice(coachVoiceDefault);
     final factory = widget.clientFactory;
     final client = factory != null
         ? factory(
             instructions: prompt,
             tools: _chatTools,
             onToolCall: dispatch,
-            voice: voice,
           )
         : LiveChatClient(
             instructions: prompt,
             tools: _chatTools,
             onToolCall: dispatch,
-            voice: coachVoiceDefault,
           );
     if (memory.enabled && _messages.isNotEmpty) {
       client.seedHistory([
@@ -801,6 +839,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       return;
     }
 
+    if (!mounted || !widget.active || _callOpen) return;
     final recorder = _recorder ??= AudioRecorder();
     var granted = await recorder.hasPermission();
     if (!granted) {
@@ -812,6 +851,11 @@ class _AiCoachPageState extends State<AiCoachPage> {
     }
 
     try {
+      // A previous reply may still be in the native queue even after its text
+      // finished. Clear it before opening the chat mic, not after recording.
+      await _releaseVoiceOutput();
+      if (!mounted || !widget.active || _callOpen) return;
+      final recGen = ++_voiceRecordGen;
       final stream = await recorder.startStream(
         // 按住说话期间没有播放，不需要回声消除：录音用默认音源（DEFAULT），
         // 不走语音通话通道、不开系统 AEC/降噪以免损伤音质。
@@ -822,12 +866,15 @@ class _AiCoachPageState extends State<AiCoachPage> {
           numChannels: 1,
         ),
       );
+      if (!mounted || !widget.active || _callOpen || recGen != _voiceRecordGen) {
+        await recorder.stop();
+        return;
+      }
       _pcm = BytesBuilder(copy: false);
       _voiceDeltaSink = null;
       _voiceUserTranscriptSink = null;
       _voiceTurn?.cancel();
       _voiceTurn = null;
-      final recGen = ++_voiceRecordGen;
       _micSub = stream.listen((chunk) {
         final turn = _voiceTurn;
         if (turn != null) {
@@ -843,7 +890,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
           final client = await _getClient();
           if (!mounted || !_recording || recGen != _voiceRecordGen) return;
           final turn = client.startAudioTurn(
-            speak: _playVoice,
+            speak: _newVoiceOutput(),
             onTextDelta: (partial) => _voiceDeltaSink?.call(partial),
             onUserTranscript: (heard) => _voiceUserTranscriptSink?.call(heard),
           );
@@ -944,7 +991,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
         final client = await _getClient();
         reply = await client.askAudio(
           fallbackPcm,
-          speak: _playVoice,
+          speak: _newVoiceOutput(),
           onTextDelta: onDelta,
         );
       }

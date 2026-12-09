@@ -3,6 +3,7 @@ import 'package:flutter_lina/api/business/plan_template_api.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
 import 'package:flutter_lina/api/v1/plan_v1_api.dart';
 import 'package:flutter_lina/app/app_session.dart';
+import 'package:flutter_lina/app/lumi_design.dart';
 import 'package:flutter_lina/coach/session_loader.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
 import 'package:flutter_lina/models/exercise.dart';
@@ -55,9 +56,11 @@ class FakeLoader implements SessionLoader {
   FakeLoader(this.result);
   final SessionLoadResult result;
   List<PlanTemplateItem>? asked;
+  int loads = 0;
 
   @override
   Future<SessionLoadResult> load(List<PlanTemplateItem> items) async {
+    loads++;
     asked = items;
     return result;
   }
@@ -144,6 +147,23 @@ Future<void> open(
 
 void main() {
   const start = ValueKey('start-ai-guidance');
+
+  testWidgets('首页入口在跳过确认和整个训练路由期间只允许打开一个会话', (t) async {
+    final loader = FakeLoader(SessionLoadResult(
+      entries: [entry('推胸')], skipped: const [SkippedExercise('其他', '无配置')],
+    ));
+    await open(t, items: [item('推胸')], loader: loader);
+    final startTapped = t.widget<LumiPrimaryButton>(find.byKey(start)).onPressed!;
+    startTapped();
+    await t.pumpAndSettle();
+    startTapped(); // 已分发的第二次点击，不能再打开确认框。
+    expect(loader.loads, 1);
+    await t.tap(find.text('开始'));
+    await t.pumpAndSettle();
+    expect(find.text('流程页'), findsOneWidget);
+    startTapped();
+    expect(loader.loads, 1);
+  });
 
   testWidgets('the start button appears when today has AI actions', (t) async {
     await open(

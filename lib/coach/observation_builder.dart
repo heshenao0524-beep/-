@@ -10,46 +10,30 @@ import 'set_stats.dart';
 class ObservationBuilder {
   const ObservationBuilder();
 
-  /// 组中某次动作到顶点。
-  ///
-  /// [pendingError] 是上一次动作结束后才出现的错误，并入本次观察。
+  /// 顶点只更新进度或同次的正式改善；动作错误由 correction 单独传送。
   String peak({
     required int setIndex,
     required int repIndex,
+    int? currentCount,
     required int targetReps,
     required SetStats stats,
     required List<String> recentUtterances,
-    String? currentError,
-    String? currentErrorSide,
-    String? pendingError,
-    List<String> moreErrors = const [],
-    String? sdkCue,
+    int? secondsSinceTranscript,
     String? improvement,
-    bool urgent = false,
-    String? coachingCue,
+    List<String> keyPoints = const [],
     String? coverageNote,
     String? growth,
+    bool everyRepCount = false,
   }) {
-    final b = StringBuffer()
-      ..writeln('[观察] 第$setIndex组 第$repIndex/$targetReps次 到顶点');
-    if (currentError != null) {
-      final rec = stats.errors[currentError];
-      final side = currentErrorSide == null
-          ? ''
-          : '，${_side(currentErrorSide)}';
-      final reps = rec == null ? '' : '，第${_sorted(rec.reps)}次';
-      b.writeln(
-        '本次：$currentError$side。本组$currentError第${rec?.count ?? 1}次$reps',
-      );
-      if (rec?.disputed ?? false) {
-        b.writeln('他认为没有这个问题');
-      }
-    }
-    if (pendingError != null) b.writeln('上一次：$pendingError');
-    if (moreErrors.isNotEmpty) b.writeln('同时还有：${moreErrors.join('、')}');
-    // 规则自带的提示比一个笼统的标签具体，纠正时可以参考，不用照念。
-    if (sdkCue != null) b.writeln('规则的提示：$sdkCue');
-    if (improvement != null) b.writeln('$improvement。只说明这一项的变化，不推断整个动作都标准。');
+    final progress = targetReps > 0 ? '$repIndex/$targetReps' : '$repIndex';
+    final b = StringBuffer('[观察] 动作到顶点。');
+    if (improvement != null) b.write(' $improvement');
+    final count = currentCount ?? repIndex;
+    b.writeln(
+      improvement != null || count != repIndex
+          ? '\n${_progress(setIndex, count, repIndex)}${targetReps > 0 ? '，目标 $targetReps' : ''}'
+          : '\n进度：第$setIndex组 第$progress次',
+    );
     if (coverageNote != null) b.writeln('说明：$coverageNote');
     final pace = stats.paceSeconds;
     if (pace != null) {
@@ -58,59 +42,117 @@ class ObservationBuilder {
         '最近记到的3次平均${_sec(pace.last)}秒',
       );
     }
-    // 没有错误的这一下要明说：不然她看见自己上一句「手腕别塌」，会当成现在还在塌，
-    // 一次一次复读（真机上 8 次里 7 次是这样）。
-    final noError = currentError == null && pendingError == null;
-    if (noError && moreErrors.isEmpty && improvement == null) {
-      b.writeln('这一次没有收到任何纠错，不要再提前面说过的问题');
-    }
-    if (recentUtterances.isNotEmpty) {
+    if (improvement == null && !stats.hasDisputedErrorAt(repIndex)) {
       b.writeln(
-        '你最近说过（只是让你换说法、别重复，不是要你再说一遍）：'
-        '${recentUtterances.map((e) => '“$e”').join('、')}',
+        stats.evaluatedReps.contains(repIndex)
+            ? '这一次没有收到任何纠错，有部分项目的有效评估。'
+            : '这一次没有收到任何纠错，尚无有效形态评估。',
       );
     }
-    // 只在有问题、或者以前有问题这次没犯时带上经历：她才有东西可比。
-    if (growth != null &&
-        (currentError != null || pendingError != null || repIndex == 1)) {
+    final points = keyPoints.where((p) => p.trim().isNotEmpty);
+    if (points.isNotEmpty) b.writeln('动作资料（不是对这一下的判断）：${points.join('；')}');
+    if (growth != null && repIndex == 1) {
       b.writeln('他这个动作以前的经历：$growth');
     }
-    if (targetReps > 0 && repIndex < targetReps) {
-      b.writeln('还剩${targetReps - repIndex}次');
-    } else if (targetReps > 0 && repIndex >= targetReps) {
-      b.writeln('这是最后一次');
+    if (targetReps > 0 && count < targetReps) {
+      b.writeln('还剩${targetReps - count}次');
+    } else if (targetReps > 0 && count >= targetReps) {
+      b.writeln(count == repIndex ? '这是最后一次' : '当前计数已到目标');
     }
-    if (urgent) {
-      // 让模型看见重要的观察，不把正式纠错等价成强制播报。
-      b.write(
-        '[需要回应] 结合他现在的要求和状态，选最要紧的一个问题。适合当下提醒时，'
-        '给他一个能马上改的做法；他正在问你或想先自己试，就先接话或观察。不要念标记。',
-      );
-    } else if (improvement != null) {
-      b.write('[需要回应] 如果现在适合，告诉他具体哪里改好了。');
-    } else if (coachingCue != null) {
-      b.writeln('带教提示：$coachingCue');
-      b.write(
-        '[需要回应] 这条提示供你参考，按他当下的需要带练，也可以给他安静练习的空间',
-      );
-    } else {
-      // 没有要说的：这一下说不说由她定，不说就什么都不输出。
-      b.write('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出');
-    }
-    return b.toString();
+    return _withContext(
+      b,
+      recentUtterances,
+      secondsSinceTranscript,
+      everyRepCount,
+    );
   }
 
-  /// SDK 给出事实，模型只决定怎么自然地提醒。
   String correction({
     required int setIndex,
+    required int currentCount,
     required Iterable<FormErrorEvent> errors,
-    String? improvement,
-  }) =>
-      '[观察] 第$setIndex组动作纠错：${errors.map(_correctionFact).join('；')}。\n'
-      '${improvement == null ? '' : '$improvement。只说明这一项的改善。\n'}'
-      '[需要回应] 用自己的话像现场私教一样提醒一句：先点出专业词让他和训练报告对上号，'
-      '紧跟零基础一秒能懂的日常动作话告诉他手或肩膀往哪放；只挑一个最要紧的错误，'
-      '不念次数或标记，不猜测侧别或其他问题。';
+    SetStats? stats,
+    Map<int, Set<String>> improvements = const {},
+    List<String> recentUtterances = const [],
+    int? secondsSinceTranscript,
+    bool everyRepCount = false,
+  }) {
+    final b = StringBuffer('[观察] ');
+    final byRep = <int, List<FormErrorEvent>>{};
+    for (final e in errors) {
+      (byRep[e.repIndex] ??= []).add(e);
+    }
+    for (final entry in byRep.entries) {
+      // Only mixed batches need a source label on each block. This remains
+      // one observation, with one current count even for late detector data.
+      if (byRep.length > 1) b.writeln('检测所属动作：${entry.key}');
+      // Put resolved context before the outstanding finding in this rep's
+      // record. Neither the wording nor the order of speech is prescribed.
+      for (final label in improvements[entry.key] ?? const <String>{}) {
+        b.writeln(improvementFact(label));
+      }
+      for (final e in entry.value) {
+        b.writeln(_correctionFact(e));
+        if (stats?.errors[e.errorType]?.reps.contains(e.repIndex - 1) == true) {
+          b.writeln(
+            e.repIndex < currentCount ? '此前相邻的动作也有这项记录。' : '同一项目刚才也有记录。',
+          );
+        }
+      }
+    }
+    b.write(_progress(setIndex, currentCount, byRep.keys.singleOrNull));
+    return _withContext(
+      b,
+      recentUtterances,
+      secondsSinceTranscript,
+      everyRepCount,
+    );
+  }
+
+  String rulePass({
+    required int setIndex,
+    required int currentCount,
+    required RulePassEvent event,
+    required bool last,
+    List<String> recentUtterances = const [],
+    int? secondsSinceTranscript,
+    bool everyRepCount = false,
+  }) {
+    final b = StringBuffer(
+      '[观察] ${improvementFact(event.ruleLabel)}\n'
+      '${_progress(setIndex, currentCount, event.repIndex)}。',
+    );
+    if (last) b.write('这是最后一次。');
+    return _withContext(
+      b,
+      recentUtterances,
+      secondsSinceTranscript,
+      everyRepCount,
+    );
+  }
+
+  static String _withContext(
+    StringBuffer b,
+    List<String> recent,
+    int? seconds,
+    bool count,
+  ) {
+    if (recent.isNotEmpty) {
+      b.write(
+        '\n先前的教练转写（不是当前动作的判断${seconds == null ? '' : '，距最近转写$seconds秒'}）：'
+        '${recent.map((e) => '“$e”').join('、')}',
+      );
+    }
+    // Keep a scoped preference out of the bridge's retained silent facts.
+    if (count) b.write('\n[需要回应] 用户明确要求逐下报数，数字以本组计数为准。');
+    return b.toString().trimRight();
+  }
+
+  static String _progress(int set, int count, int? source) =>
+      '${source != null && source != count ? '检测所属动作：$source\n' : ''}'
+      '进度背景：第$set组，计数 $count';
+
+  static String improvementFact(String label) => '确认改善：$label（仅此项）';
 
   static String _correctionFact(FormErrorEvent e) {
     final side = switch (e.side) {
@@ -118,35 +160,19 @@ class ObservationBuilder {
       'right' => e.errorType == '塌腕' ? '右手' : '右侧',
       _ => '',
     };
-    final cue = e.cue;
-    final plain = plainActionGuide(e.errorType);
-    return '第${e.repIndex}次出现${e.errorType}${side.isEmpty ? '' : '，$side'}'
-        '${plain == null ? '' : '，白话做法：$plain'}'
-        '${cue == null || cue.isEmpty ? '' : '，规则的提示：$cue'}';
+    final detail = e.detail?.trim();
+    final cue = e.cue?.trim();
+    final grade = switch (e.severity) {
+      'high' => '高',
+      'medium' => '中',
+      'low' => '低',
+      _ => null,
+    };
+    return '观察到：$side${e.errorType}'
+        '${detail == null || detail.isEmpty ? '' : '：$detail'}'
+        '${grade == null ? '' : '，检测项目分级：$grade'}'
+        '${cue == null || cue.isEmpty ? '' : '\n动作参考：$cue'}';
   }
-
-  /// 每个动作标签对应的零基础日常身体调法（不含括号或内部词，供教练配着专业词一起说）。
-  static String? plainActionGuide(String errorType) => switch (errorType) {
-    '塌腕' => '手腕挺直，手背跟小臂连成一条直的，别往后弯',
-    '耸肩' => '肩膀放松垂下来，别缩脖子端肩膀',
-    '节奏太快' => '手放回去的时候慢一点，别一下松开甩回去',
-    '手肘抬高' || '手肘高度不对' => '胳膊肘别翘太高，往身体两边靠一靠',
-    '双手不同步' => '左右两只手一起推，一样快，别一前一后',
-    '夹紧不够' => '两只手再往胸前中间靠拢一点，快碰到一起再放开',
-    '打开幅度不够' => '手往两边再张开大一点，别半路就停了',
-    '打开过大' => '往后收到跟肩膀差不多平就行，别往后扯太多',
-    '没推到位' => '手再往前推到底，胳膊差不多伸直再收回来',
-    '没抬到位' => '胳膊再往上抬一点，抬到跟肩膀一样平',
-    '抬得过高' => '抬到跟肩膀差不多平就行，不用抬那么高',
-    '手臂往前举了' => '胳膊往左右两边张开抬，别往胸前举',
-    '身体左右晃' => '身子坐稳别左右晃，后背贴紧椅背',
-    '双肩不平' => '两边肩膀放平，别一高一低',
-    '回位不到位' => '手放回去放到位，再接着做下一次',
-    '手肘弯太多' => '胳膊弯曲角度稳住，别靠折小臂借力',
-    '放得太低' => '往下放到胳膊肘跟肩膀平齐就行，别压太低',
-    '手肘往后送' => '胳膊肘留在身体两侧，别往后撇',
-    _ => null,
-  };
 
   /// 一组结束。
   ///
@@ -170,7 +196,7 @@ class ObservationBuilder {
         '${weightKg == null ? '' : '，重量${_kg(weightKg)}公斤'}',
       );
     if (targetReps != null) b.writeln('目标$targetReps次');
-    if (improvement != null) b.writeln('本组最后一次确认的改善：$improvement。');
+    if (improvement != null) b.writeln('本组确认的改善：$improvement。');
     final errors = [
       for (final e in stats.errors.entries)
         if (e.value.count > 0)
@@ -182,8 +208,9 @@ class ObservationBuilder {
     }
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
     if (recentCorrections.isNotEmpty) {
-      b.writeln('最近确认的纠错：${recentCorrections.map(_correctionFact).join('；')}');
-      b.writeln('如果刚才还没提醒这些问题，收尾时用自己的话补一句最重要的；说过就不重复。');
+      b.writeln(
+        '最近确认的纠错：${recentCorrections.map((e) => '第${e.repIndex}次：${_correctionFact(e)}').join('；')}',
+      );
     }
     final timed = stats.timedReps;
     if (timed.isNotEmpty) {
@@ -239,12 +266,11 @@ class ObservationBuilder {
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
     b.writeln('机位说明已结束，用户还没有确认开始本组。');
-    // 组前带教：提一个这个动作最关键的要领，再点一下他自己常犯的毛病。
-    if (keyPoint != null) b.writeln('这个动作的要领（挑一条提醒他就够，别全念）：$keyPoint');
+    if (keyPoint != null) b.writeln('这个动作的要领：$keyPoint');
     if (usualError != null) b.writeln('他这个动作以前常犯：$usualError');
     b.write(
       '[需要回应] 这一句只做一件事：直接问他这组准备好了吗，然后等他回答。'
-      '不用再教他摆手机，不要预告开始，也不要替他倒数。',
+      '不用再教他摆手机，不要预告开始。等本人明确愿意开始，用准备确认工具。',
     );
     return b.toString();
   }
@@ -270,8 +296,10 @@ class ObservationBuilder {
     }
     final points = keyPoints.where((p) => p.trim().isNotEmpty).take(3);
     if (points.isNotEmpty) b.writeln('动作资料：${points.join('；')}');
-    b.write('现在请用声音主动开始带教，不用等他先说话。礼貌地说清动作名，让他知道先看什么。'
-        '有合适的资料就挑一个能从示范里看到的要点，没有就只引导看示范。不要编要领、肌群或观察结论。');
+    b.write(
+      '现在请用声音主动开始带教，不用等他先说话。礼貌地说清动作名，让他知道先看什么。'
+      '有合适的资料就挑一个能从示范里看到的要点，没有就只引导看示范。不要编要领、肌群或观察结论。',
+    );
     return b.toString();
   }
 
@@ -300,9 +328,6 @@ class ObservationBuilder {
       '[观察] 连续错误达到$consecutive次${main == null ? '' : '（主要是「$main」）'}，系统已强制暂停这一组，'
       '手机上进入暂停页，他可以选再试、跳过或结束\n'
       '[需要回应] 先让他停下、放下重量、看手机，一两句，语气稳';
-
-  /// 不需要开口、只更新上下文的信息，如重量记录成功。
-  String context(String fact) => '[观察] $fact';
 
   /// 整场训练结束，请她自己说一句道别。只给事实，不规定措辞。
   String farewell({
@@ -339,8 +364,6 @@ class ObservationBuilder {
 
   /// 错误是按到达顺序记的，后到的可能是更早的一次；给教练看的按次数排好。
   static String _sorted(List<int> reps) => ([...reps]..sort()).join('、');
-
-  static String _side(String side) => side == 'left' ? '左手' : '右手';
 
   static String _kg(double kg) =>
       kg == kg.roundToDouble() ? '${kg.round()}' : kg.toStringAsFixed(1);

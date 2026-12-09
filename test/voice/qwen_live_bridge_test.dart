@@ -14,9 +14,13 @@ import 'fake_transport.dart';
 class FakeSink implements AudioSink {
   int written = 0;
   int flushed = 0;
+  void Function(Uint8List)? onWrite;
 
   @override
-  void write(Uint8List pcm16) => written++;
+  void write(Uint8List pcm16) {
+    written++;
+    onWrite?.call(pcm16);
+  }
 
   @override
   Future<void> flush() async => flushed++;
@@ -127,7 +131,7 @@ void main() {
       expect(fn['parameters'], tools.single.parameters);
     });
 
-    test('音色在首次建会话时被拒：去掉音色重连一次', () async {
+    test('青柚不可用：不换别的声音，不交付任何音频', () async {
       final rejected = FakeTransport()
         ..sessionError = {
           'type': 'invalid_request_error',
@@ -139,17 +143,11 @@ void main() {
         transportFactory: transportChain(rejected, ok),
         audioSink: FakeSink(),
         credentialFetch: stubCredential,
-        voice: 'somevoice',
       );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      expect(
-        (rejected.sentOf('session.update').single['session'] as Map)['voice'],
-        'somevoice',
-      );
-      expect(
-        (ok.sentOf('session.update').single['session'] as Map)['voice'],
-        isNull,
-      );
+      await expectLater(b.connect(systemPrompt: 'p', tools: const []), throwsStateError);
+      expect((rejected.sentOf('session.update').single['session'] as Map)['voice'], linaLiveVoice);
+      expect(ok.sentOf('session.update'), isEmpty);
+      expect((b.audioSink as FakeSink).written, 0);
       await b.close();
     });
 
@@ -414,8 +412,20 @@ void main() {
     test('空音频回复（只有文字没有音频）不发音频起止事件', () async {
       transport.subtitle('好的。', 0);
       await waitMs(650);
+      expect(sink.written, 0, reason: '字幕不是声音，不能在本地合成后送播');
       expect(events.whereType<CoachAudioStart>(), isEmpty);
       expect(events.whereType<CoachAudioEnd>(), isEmpty);
+    });
+
+    test('送给播放器的是 Live 音频帧原字节，按到达顺序，不是把字幕重新配音', () async {
+      final output = <Uint8List>[];
+      sink.onWrite = (pcm) => output.add(Uint8List.fromList(pcm));
+      final a = signalPcm(1920)..[42] = 123;
+      final b = signalPcm(960)..[8] = 71;
+      transport.voice('准备问句字幕', 0, a);
+      transport.voice('', 40, b);
+      await waitMs(220);
+      expect(output, [orderedEquals(a), orderedEquals(b)]);
     });
 
     test('工具调用 → ToolCallEvent，入参原样带回', () async {
@@ -665,6 +675,16 @@ void main() {
       expect(events.whereType<LeakDetected>(), isEmpty, reason: '不是泄露，也不补发');
     });
 
+    test('新一次教学即便用了相同长句，也不被上一句的文字冷却截断', () async {
+      const cue = '手腕立住别往后弯，让手背跟小臂保持一条线。';
+      for (final rep in [1, 2]) {
+        bridge.sendObservation('第$rep次塌腕', respond: true, priority: ObservationPriority.coaching);
+        transport.voice(cue, rep * 1000, frame());
+        await waitMs(650);
+        expect(sink.written, rep);
+      }
+    });
+
     test('过了 45 秒或短句（倒数）不拦截', () async {
       bridge.sendObservation('倒数1', respond: true, priority: ObservationPriority.high);
       transport.voice('3、2、1，开始', 0, frame());
@@ -725,6 +745,203 @@ void main() {
       );
       await waitMs(650);
       expect(transport.prompts, hasLength(1), reason: '过期的不再补发');
+    });
+  });
+
+  group('切页防串台与热更新隔离', () {
+    test('演示页 15 秒长音频高速下发完毕后切页：立刻清空未播完的缓冲，不排队在演示语音后面', () async {
+      // 模拟服务端在 1 秒内把 15 秒演示音频全部推完，_onResponseDone 已释放活跃槽，
+      // 但本地播放器里还有 14 秒未播完的演示音频（_playingUntilMs > clock）。
+      bridge.sendObservation(
+        '介绍蝴蝶机夹胸',
+        respond: true,
+        fromPage: true,
+        priority: ObservationPriority.high,
+      );
+      transport.voice('今天先练蝴蝶机夹胸，沉肩收腹慢慢夹拢。', 0, signalPcm(48000 * 15));
+      await waitMs(650);
+      expect(sink.written, 1);
+      final flushedBefore = sink.flushed;
+
+      // 仅过去 2 秒（播放器还剩 13 秒演示语音），用户进入机位引导页 / 准备确认。
+      clock = 2000;
+      bridge.discardStageSpeech();
+      expect(sink.flushed, greaterThan(flushedBefore), reason: '未播完的演示缓冲当场清空');
+
+      // 即使外部未先调 discardStageSpeech，下一条 high 级阶段观察也会主动清掉未播旧缓冲。
+      clock = 3000;
+      bridge.sendObservation(
+        '再次演示语音',
+        respond: true,
+        fromPage: true,
+        priority: ObservationPriority.high,
+      );
+      transport.voice('第二段很长的演示语音。', 20000, signalPcm(48000 * 10));
+      await waitMs(650);
+      clock = 4000;
+      final flushedBeforeAsk = sink.flushed;
+      bridge.sendObservation(
+        '询问准备好了吗',
+        respond: true,
+        priority: ObservationPriority.high,
+      );
+      expect(sink.flushed, greaterThan(flushedBeforeAsk), reason: '新阶段不会排在旧缓冲后面');
+    });
+
+    test('取消多句演示语音后：跨过 550ms 停顿到达的后半句不会在训练中借尸还魂', () async {
+      bridge.setListenMode(ListenMode.intentOnly);
+      bridge.sendObservation(
+        '演示开场',
+        respond: true,
+        fromPage: true,
+        priority: ObservationPriority.high,
+      );
+      transport.voice('第一句演示介绍，', 0, halfSecond());
+      await pump();
+      expect(sink.written, 1);
+
+      // 用户点击跳过演示进入训练（ListenMode.full），主动清掉演示阶段语音。
+      bridge.discardStageSpeech();
+      bridge.setListenMode(ListenMode.full);
+      final writtenAfterCancel = sink.written;
+
+      // 120ms 收口，无需等 3s 重建连接；随后 700ms 后服务端把演示的后半句推过来。
+      await waitMs(700);
+      transport.voice('这是跨过停顿后迟到的演示第二句！', 1200, halfSecond());
+      await pump();
+      expect(sink.written, writtenAfterCancel, reason: '旧演示残余后半句严禁在训练中出声');
+      expect(
+        events.whereType<CoachTranscript>().where((e) => e.text.contains('演示第二句')),
+        isEmpty,
+      );
+
+      // 训练中真正的新回合正常发声，不受残余抑制影响。
+      bridge.sendObservation(
+        '做组纠错提醒',
+        respond: true,
+        priority: ObservationPriority.coaching,
+      );
+      transport.voice('肩膀沉下去一点。', 3000, frame());
+      await pump();
+      expect(sink.written, writtenAfterCancel + 1);
+    });
+
+    test('新阶段请求之后到达的旧演示首包不能冒充准备问句', () async {
+      final old = FakeTransport(autoReply: false), next = FakeTransport();
+      final sink = FakeSink();
+      final b = QwenLiveBridge(audioSink: sink,
+          credentialFetch: stubCredential, transportFactory: transportChain(old, next));
+      addTearDown(b.close);
+      final opening = b.connect(systemPrompt: 'coach', tools: []);
+      await pump();
+      old.emit('session.updated', {'session': old.sentOf('session.update').single['session']});
+      await opening;
+      b.sendObservation('demo', respond: true, fromPage: true,
+          priority: ObservationPriority.high);
+      // Even a cancelled turn that never produced a first packet can speak late.
+      final handoff = b.leaveInstructionPage();
+      expect(handoff, isNotNull);
+      expect(identical(handoff, b.leaveInstructionPage()), isTrue);
+      b.setListenMode(ListenMode.full);
+      expect(await handoff!, true);
+      var readyStarts = 0;
+      b.sendObservation('ready', respond: true, priority: ObservationPriority.high,
+          onPlaybackStart: (_) => readyStarts++);
+      old.voice('old demo', 1000);
+      // Old socket is still alive, waiting for its close acknowledgement.
+      expect(old.closed, isFalse);
+      await pump();
+      old.voice('old demo part two', 2000);
+      await waitMs(200);
+      expect(sink.written, 0);
+      expect(readyStarts, 0);
+      expect(next.prompts.single, contains('ready'));
+      next.voice('now ready?', 0);
+      await waitMs(200);
+      expect(readyStarts, 1);
+      expect(sink.written, 1);
+      b.discardStageSpeech();
+      expect(next.closed, isFalse, reason: '准备、倒数和组中仍共用同一连接');
+    });
+
+    test('交接失败只通知一次掉线，不退回旧演示连接', () async {
+      final old = FakeTransport();
+      final b = QwenLiveBridge(
+        audioSink: FakeSink(), credentialFetch: stubCredential,
+        transportFactory: ({required credential, required model}) async {
+          if (old.sent.isNotEmpty) throw StateError('offline');
+          return old;
+        },
+      );
+      final failures = <Disconnected>[];
+      b.events.listen((e) { if (e is Disconnected) failures.add(e); });
+      addTearDown(b.close);
+      await b.connect(systemPrompt: 'coach', tools: []);
+      b.sendObservation('demo', respond: true, fromPage: true);
+      expect(await b.leaveInstructionPage(), false);
+      await pump();
+      expect(failures, hasLength(1));
+      b.sendObservation('wrong socket', respond: true);
+      expect(old.prompts, hasLength(1));
+    });
+
+    test('安全提醒播放期间离开引导页不切流、不清掉警示', () async {
+      bridge.sendObservation('stop', respond: true, priority: ObservationPriority.safety);
+      transport.voice('请先停下。', 0, halfSecond());
+      await pump();
+      final flushes = sink.flushed;
+      expect(bridge.leaveInstructionPage(), isNull);
+      expect(sink.flushed, flushes);
+      expect(transport.closed, isFalse);
+    });
+
+    test('已结束的演示讲解不进入下一页的对话历史', () async {
+      final old = FakeTransport(), next = FakeTransport();
+      final b = QwenLiveBridge(audioSink: FakeSink(), credentialFetch: stubCredential,
+          transportFactory: transportChain(old, next));
+      addTearDown(b.close);
+      await b.connect(systemPrompt: 'coach', tools: []);
+      b.sendObservation('demo', respond: true, fromPage: true);
+      old.voice('只在演示页介绍的内容');
+      await waitMs(650);
+      expect(await b.leaveInstructionPage(), true);
+      final config = next.sentOf('session.update').single['session'] as Map;
+      expect(config['instructions'], isNot(contains('只在演示页介绍的内容')));
+    });
+
+    test('静默背景热更新被网关拒绝时：不误杀在途开场观察的 onPlaybackStart，后续改走上下文捎带', () async {
+      var demoStarted = 0;
+      bridge.sendObservation(
+        '介绍坐姿推胸',
+        respond: true,
+        fromPage: true,
+        priority: ObservationPriority.high,
+        onPlaybackStart: (_) => demoStarted++,
+      );
+      // 紧随其后的静默背景刷新（如音频路由或慢档案到达）触发 session.update 被网关拒绝。
+      transport.sessionError = {
+        'type': 'invalid_request_error',
+        'code': 'invalid_state',
+        'message': 'session.update not allowed while generating',
+      };
+      bridge.sendObservation('当前外放模式', respond: false);
+      await waitMs(20);
+
+      // 演示语音正常到达时，onPlaybackStart 照常触发，不会因背景报错在 8 秒后误判未播而重播。
+      transport.voice('先看一遍坐姿推胸的动作轨迹。', 0, frame());
+      await waitMs(650);
+      expect(demoStarted, 1);
+
+      final updatesAfterReject = transport.sentOf('session.update').length;
+      bridge.sendObservation('今日状态：微累', respond: false);
+      await waitMs(20);
+      expect(
+        transport.sentOf('session.update').length,
+        updatesAfterReject,
+        reason: '网关已拒绝热更新后不再反复刷失败的 session.update',
+      );
+      bridge.sendObservation('准备询问', respond: true, priority: ObservationPriority.high);
+      expect(transport.prompts.last, contains('今日状态：微累'));
     });
   });
 }

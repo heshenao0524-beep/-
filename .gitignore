@@ -46,9 +46,16 @@ app.*.map.json
 
 /RuoYi-Vue3
 
-# Local environment / secrets
+# Local environment / secrets / signing keys
 .env
 .env.*
+android/key.properties
+*.jks
+*.keystore
+
+# Local AI agent scratch directories
+.claude/
+.superpowers/
 
 # Accidental / tool-generated files
 $null

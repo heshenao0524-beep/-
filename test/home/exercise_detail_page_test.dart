@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -391,6 +393,91 @@ void main() {
     },
     variant: TargetPlatformVariant.only(TargetPlatform.windows),
   );
+
+  testWidgets(
+    '单动作详情点击开始 AI 指导时等待在途动作要领并防连点重复入栈',
+    (tester) async {
+      tester.view.physicalSize = const Size(1170, 2532);
+      tester.view.devicePixelRatio = 3;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final exercise = Exercise.fromJson({
+        ..._exerciseJson,
+        'code': 'pec_fly_handle',
+        'name': '蝴蝶机夹胸',
+      });
+      final slowPoints = Completer<ExercisePoints>();
+      final api = _DelayedPointsExerciseApi(
+        exercise.toJson(),
+        slowPoints.future,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ExerciseDetailPage(
+            exercise: exercise,
+            api: api,
+            dictLoader: _fakeDict,
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 要领尚在网络请求途中，连续快速点击两次「开始 AI 指导」。
+      await tester.tap(find.text('开始 AI 指导'));
+      await tester.tap(find.text('开始 AI 指导'));
+      await tester.pump(const Duration(milliseconds: 50));
+
+      slowPoints.complete(
+        const ExercisePoints(
+          exerciseId: 1,
+          keyPoints: [
+            ExercisePoint(
+              id: 1,
+              exerciseId: 1,
+              pointType: ExercisePoint.typeKeyPoint,
+              title: '沉肩夹胸',
+              content: '肘部微屈，感受胸肌发力。',
+              sortNo: 1,
+            ),
+          ],
+        ),
+      );
+      for (
+        var i = 0;
+        i < 80 && find.byType(SessionPage).evaluate().isEmpty;
+        i++
+      ) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      expect(find.byType(SessionPage), findsOneWidget);
+      final sessionPage = tester.widget<SessionPage>(
+        find.byType(SessionPage),
+      );
+      expect(sessionPage.exercises.single.keyPoints, hasLength(1));
+      expect(sessionPage.exercises.single.keyPoints.single.title, '沉肩夹胸');
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.windows),
+  );
+}
+
+class _DelayedPointsExerciseApi extends _FakeExerciseApi {
+  _DelayedPointsExerciseApi(super.data, this._pointsFuture);
+
+  final Future<ExercisePoints> _pointsFuture;
+
+  @override
+  Future<ExercisePoints> getExercisePoints(int exerciseId) {
+    pointCalls++;
+    return _pointsFuture;
+  }
 }
 
 class _FakeExerciseApi extends ExerciseApi {

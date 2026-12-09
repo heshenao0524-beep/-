@@ -2,6 +2,8 @@ package com.example.flutter_lina
 
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.Ringtone
@@ -9,6 +11,7 @@ import android.media.RingtoneManager
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
+import android.os.Handler
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -17,6 +20,21 @@ import io.flutter.plugin.common.MethodChannel
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        routeChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "lina/audio_route"
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "start" -> result.success(startAutoRoute())
+                    "stop" -> {
+                        stopAutoRoute()
+                        result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "lina/system_settings"
@@ -155,9 +173,116 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        stopAutoRoute()
         stopRingback()
         stopRingtone()
         super.onDestroy()
+    }
+
+    // ── 训练 / 通话的声音路由 ─────────────────────────────────
+    //
+    // 健身房戴耳机：声音和收音都走耳机（耳机麦克风离嘴近，嘈杂也听得清）。
+    // 在家不戴耳机：走扬声器外放，不能缩回听筒。中途插拔耳机自动跟随，并告诉 Dart。
+
+    private var routeChannel: MethodChannel? = null
+    private var routeCallback: AudioDeviceCallback? = null
+    private var lastRoute: String? = null
+
+    private val headsetTypes: Set<Int> by lazy {
+        val types = mutableSetOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            types.add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+        types
+    }
+
+    private fun startAutoRoute(): String {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        if (routeCallback == null) {
+            val callback = object : AudioDeviceCallback() {
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+                    reapplyRoute()
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+                    reapplyRoute()
+                }
+            }
+            try {
+                am.registerAudioDeviceCallback(callback, Handler(mainLooper))
+                routeCallback = callback
+            } catch (ignored: Exception) {
+            }
+        }
+        val route = applyAutoRoute()
+        lastRoute = route
+        return route
+    }
+
+    private fun reapplyRoute() {
+        if (routeCallback == null) return
+        val route = applyAutoRoute()
+        if (route != lastRoute) {
+            lastRoute = route
+            routeChannel?.invokeMethod("changed", route)
+        }
+    }
+
+    /** 有耳机走耳机，没有耳机走扬声器。返回 headset / speaker / unknown。 */
+    @Suppress("DEPRECATION")
+    private fun applyAutoRoute(): String {
+        return try {
+            val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val headset = devices.firstOrNull { it.type in headsetTypes }
+                if (headset != null) {
+                    if (am.communicationDevice?.id == headset.id || am.setCommunicationDevice(headset)) "headset" else "unknown"
+                } else {
+                    val speaker = devices.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+                    }
+                    if (speaker != null && (am.communicationDevice?.id == speaker.id || am.setCommunicationDevice(speaker))) "speaker" else "unknown"
+                }
+            } else {
+                // 老系统：蓝牙耳机的通话链路由录音插件自己拉起（manageBluetooth），这里只管别强开外放。
+                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                val headset = outputs.any {
+                    it.type in headsetTypes || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+                }
+                if (am.isSpeakerphoneOn == headset) am.isSpeakerphoneOn = !headset
+                if (headset) "headset" else "speaker"
+            }
+        } catch (ignored: Exception) {
+            "unknown"
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun stopAutoRoute() {
+        val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        routeCallback?.let {
+            try {
+                am.unregisterAudioDeviceCallback(it)
+            } catch (ignored: Exception) {
+            }
+        }
+        if (routeCallback == null && lastRoute == null) return
+        routeCallback = null
+        lastRoute = null
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.clearCommunicationDevice()
+            } else {
+                am.isSpeakerphoneOn = false
+            }
+        } catch (ignored: Exception) {
+        }
     }
 
     /**

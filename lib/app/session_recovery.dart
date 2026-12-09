@@ -2,15 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import '../api/business/plan_template_api.dart';
-import '../api/business/schedule_api.dart';
-import '../api/v1/plan_v1_api.dart';
 import '../coach/training_journal.dart';
 import '../models/exercise.dart';
 import '../coach/session_plan.dart';
 import '../coach/session_snapshot_store.dart';
 import '../coach/session_sync.dart';
-import '../models/v1/today_plan.dart';
 import '../pages/session/session_page.dart';
 import 'app_session.dart';
 import 'modal.dart';
@@ -117,51 +113,3 @@ Future<void> promptSessionRecovery(BuildContext context) async {
 }
 
 final _prompted = <String>{};
-
-/// 今天要练的动作：契约接口拿得到就用它；拿不到（接口没上线 / 断网）时，
-/// 用本周排期里今天还没练的动作，同一计划内按 orderNo 排序。
-Future<List<PlannedAction>> recoveryItems({
-  PlanV1Api? planApi,
-  ScheduleApi? scheduleApi,
-  PlanTemplateApi? templateApi,
-  DateTime? now,
-}) async {
-  try {
-    return (await (planApi ?? PlanV1Api.instance).getTodayPlan()).actions;
-  } catch (_) {
-    // 契约接口没上线 / 断网：下面改用排期。
-  }
-  final day = now ?? DateTime.now();
-  final today = DateTime(day.year, day.month, day.day);
-  final schedules = await (scheduleApi ?? ScheduleApi.instance).listMine(
-    beginDate: today,
-    endDate: today,
-  );
-  final result = <PlannedAction>[];
-  for (final schedule in schedules) {
-    final date = schedule.scheduledDate;
-    if (date.year != today.year ||
-        date.month != today.month ||
-        date.day != today.day) {
-      continue;
-    }
-    if (schedule.status == 'done' || schedule.status == 'skipped') continue;
-    final id = schedule.planTemplateId;
-    if (id == null) continue;
-    final plan = await (templateApi ?? PlanTemplateApi.instance).getTemplate(
-      id,
-    );
-    final items = [...plan.items]
-      ..sort((a, b) => (a.orderNo ?? 1 << 30).compareTo(b.orderNo ?? 1 << 30));
-    result.addAll([
-      for (final item in items)
-        PlannedAction(
-          code: item.exerciseCode ?? '',
-          name: item.exerciseName ?? '',
-          sets: item.targetSets ?? 0,
-          reps: item.targetReps ?? 0,
-        ),
-    ]);
-  }
-  return result;
-}

@@ -10,7 +10,6 @@ import 'package:flutter_lina/fitness/fitness_action.dart';
 import 'package:pec_fly_sdk/pec_fly_sdk.dart';
 import 'package:flutter_lina/coach/action_coverage.dart';
 import 'package:flutter_lina/coach/coach_config.dart';
-import 'package:flutter_lina/coach/ready_turn.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_session.dart';
 import 'package:flutter_lina/coach/sdk_perception_adapter.dart';
@@ -28,7 +27,6 @@ import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'session_flow_page_test.dart' as fixture;
@@ -76,7 +74,7 @@ void main() {
     t.view.devicePixelRatio = 2;
     addTearDown(t.view.resetPhysicalSize);
     addTearDown(t.view.resetDevicePixelRatio);
-    final bridge = fixture.FakeBridge();
+    final bridge = fixture.FakeBridge()..autoCountdown = false;
     final profile = _Profile();
     CoachRuntime? runtime;
     var starts = 0;
@@ -100,8 +98,7 @@ void main() {
         machine: machine,
         bridgeOverride: bridge,
         mic: input,
-        localSpeech: TrainingSpeech(engine: fixture.NoTts()),
-        decideReady: (_, _) async => ReadyDecision.confirm,
+
       );
     }
 
@@ -165,6 +162,7 @@ void main() {
     expect(runtime!.machine.state, TrainingState.prepareReadyCheck);
     bridge.controller.add(const UserSpeechStart());
     bridge.controller.add(const UserTranscript('准备好了。'));
+    tool('confirm_ready');
     await t.pump();
     expect(runtime!.machine.state, TrainingState.prepareCountdown);
     await t.pump();
@@ -176,7 +174,9 @@ void main() {
     await t.pump(const Duration(seconds: 8));
     expect(runtime!.machine.state, TrainingState.prepareReadyCheck);
     bridge.controller.add(const UserSpeechStart());
+    bridge.autoCountdown = true;
     bridge.controller.add(const UserTranscript('这回可以走起了'));
+    tool('confirm_ready');
     await t.pump();
     await t.pump(const Duration(seconds: 6));
     expect(runtime!.machine.state, TrainingState.guiding);
@@ -228,7 +228,7 @@ void main() {
       link: ValueNotifier(CoachLink.idle),
       bridgeOverride: bridge,
       mic: fixture.FakeMic(),
-      localSpeech: TrainingSpeech(engine: fixture.NoTts()),
+
     ))!;
     addTearDown(() async {
       await rt.dispose();
@@ -268,7 +268,7 @@ void main() {
       link: ValueNotifier(CoachLink.idle),
       bridgeOverride: bridge,
       mic: fixture.FakeMic(),
-      localSpeech: TrainingSpeech(engine: fixture.NoTts()),
+
     ))!;
     addTearDown(rt.dispose);
     rt.prompt = rt.prompt.copyWith(currentAction: '当前动作');
@@ -349,74 +349,28 @@ void main() {
     });
     tearDown(() => bridge.close());
 
-    test('准备阶段真机顺序：模型口头说开始但没调工具，等本轮语义确认才倒数', () async {
+    test('准备页听到真实回合且 Live 调用工具才开始；否定、单纯回复、沉默都不启动', () async {
       final m = TrainingStateMachine(initial: TrainingState.prepareReadyCheck);
-      final decisions = <Completer<ReadyDecision>>[];
-      final s = CoachSession(
-        bridge: bridge,
-        machine: m,
-        orchestrator: Orchestrator(bridge: bridge, machine: m),
-        decideReady: (_, _) {
-          decisions.add(Completer<ReadyDecision>());
-          return decisions.last.future;
-        },
-      );
+      final s = CoachSession(bridge: bridge, machine: m, orchestrator: Orchestrator(bridge: bridge, machine: m));
       addTearDown(s.dispose);
-      var starts = 0, unclear = 0;
-      s.onReadyConfirmed = () {
-        starts++;
-        m.go(TrainingState.prepareCountdown);
-      };
-      s.onReadyUnclear = () => unclear++;
-      s.askReady(
-        exerciseName: '夹胸',
-        firstExerciseOfDay: true,
-        targetReps: 12,
-        totalSets: 3,
-      );
+      var starts = 0;
+      s.onReadyConfirmed = () { starts++; m.go(TrainingState.prepareCountdown); s.beginCountdown(); };
+      s.askReady(exerciseName: '夹胸', firstExerciseOfDay: true, targetReps: 12, totalSets: 3);
       transport.voice('这组准备好了吗？', 100);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(sink.frames, 1);
-
-      // 用户说准备好，模型在未获工具确认前自发抢答：音频被静音，但本轮输入进入语义确认。
-      transport.input('准备好了。', 1000);
-      transport.voice('好嘞，我这边开始倒数了。', 1100);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(sink.frames, 1);
-      expect(
-        events.whereType<CoachTranscript>().any(
-          (e) => e.text.contains('开始倒数'),
-        ),
-        isFalse,
-      );
-      expect(decisions, hasLength(1));
-
-      // 半路改口；旧语义结果回来不得生效。
-      transport.input('等等，还没调好。', 2000);
-      transport.voice('好。', 2100);
-      decisions.first.complete(ReadyDecision.confirm);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(starts, 0);
-      expect(decisions, hasLength(2));
-      decisions.last.complete(ReadyDecision.converse);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      transport.tool('without-user');
       await drain();
-      transport.voice('不着急，慢慢调。', 3000);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      expect(sink.frames, 2);
-
-      // 无模型接话的残缺转写触发 live_unconfirmed，重新询问且不开始。
-      transport.input('听不清', 4000);
-      await Future<void>.delayed(const Duration(milliseconds: 2150));
-      expect(unclear, 1);
       expect(starts, 0);
-      transport.voice('现在可以开始了吗？', 6300);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-
-      // 明确确认后进入倒数状态。
-      transport.input('咱们来吧', 7200);
-      transport.voice('好。', 7300);
-      await Future<void>.delayed(const Duration(milliseconds: 650));
-      decisions.last.complete(ReadyDecision.confirm);
+      transport.input('等等，我想问个问题。', 1000);
+      transport.voice('不急，你先问。', 1200);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      expect(starts, 0);
+      transport.input('就位了，咱们走起', 2500);
+      transport.tool('accepted');
+      await drain();
+      expect(starts, 1);
+      expect(transport.prompts, hasLength(1));
+      transport.tool('accepted'); // provider can repeat added/done for one call
       await drain();
       expect(starts, 1);
       expect(m.state, TrainingState.prepareCountdown);
@@ -465,10 +419,10 @@ void main() {
       expect(verdicts, [(1, 'FAIL')]);
       expect(o.stats.errors['双手不同步']!.reps, {1});
       expect(
-        context().any((s) => s.contains('第1次出现双手不同步')),
+        context().any((s) => s.contains('观察到：双手不同步') && s.contains('计数 1')),
         isTrue,
       );
-      expect(context().where((s) => s.contains('通过了检查')), isEmpty);
+      expect(context().where((s) => s.contains('确认改善：')), isEmpty);
       expect(transport.prompts, hasLength(1));
       // 只验证桥把服务端音频交给播放端，不把模拟回复当成千问听感。
       transport.voice('下一下试试两手一起推出。', 100);
@@ -479,15 +433,15 @@ void main() {
       expect(o.repCount, 2);
       expect(
         context().where(
-          (s) => s.contains('第2/12次') && s.contains('不要再提前面说过的问题'),
+          (s) => s.contains('第2/12次') && s.contains('这一次没有收到任何纠错'),
         ),
         isEmpty,
-        reason: '同一次的具体改善，不能被另一条「别再提」的普通报数抵消',
+        reason: '同一次已有具体改善，不能再当作没有任何结果的普通报数',
       );
       expect(
         context().where(
           (s) =>
-              s.contains('第2次') && s.contains('双手不同步') && s.contains('通过了检查'),
+              s.contains('进度背景：第1组，计数 2') && s.contains('确认改善：双手不同步（仅此项）'),
         ),
         hasLength(1),
       );
@@ -624,10 +578,11 @@ void main() {
       await drain();
       expect(sink.frames, 1);
       badRep(3);
+      await drain();
       expect(
         transport.prompts,
         hasLength(2),
-        reason: '已经开始播放的同错不连环催',
+        reason: '新一次错误不能打断仍在忙的回复',
       );
     });
   });

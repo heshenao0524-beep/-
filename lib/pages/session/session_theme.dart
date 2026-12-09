@@ -15,7 +15,6 @@ class SessionColors {
   static const line = Lumi.hairline;
   // 暗色舞台上的强调色（原 lime）= 天蓝
   static const lime = Lumi.darkAccent;
-  static const limeDeep = Lumi.accent;
   static const warn = Lumi.warm;
   static const warnBg = Lumi.warmSoft;
   static const warnSoft = Lumi.warmSoft;

@@ -94,8 +94,9 @@ void main() {
       expect(p, contains('所有技术判断必须严格依据提供的事件，不得编造'));
     });
 
-    test('pain and fatigue lower the correction density', () {
-      expect(p, contains('疲惫 / 疼痛：立刻降低纠错密度'));
+    test('pain requires stopping; slower reps do not establish fatigue', () {
+      expect(p, contains('先让他停下'));
+      expect(p, contains('别把用时变长说成他已经累了'));
       expect(p, contains('严重安全类问题必须明确说明'));
     });
 
@@ -105,14 +106,15 @@ void main() {
     });
 
     test('observations inform coaching without forcing her to interrupt', () {
-      expect(p, contains('最新观察要求你回应「动作纠错」'));
-      expect(p, contains('他在提问就先接话'));
-      expect(p, contains('带教提示'));
-      expect(p, contains('基于提示里的真实数据'));
-      expect(p, contains('没有形态检测'));
-      expect(p, contains('既没有错误、也没有带教提示'));
+      expect(p, contains('上一句是背景，眼前的变化才决定下一句'));
+      expect(p, contains('不用先评价上一处'));
+      expect(p, contains('以那一项的正式通过为依据'));
+      expect(p, isNot(contains('先肯定他撑住了')));
       expect(p, contains('不说就什么都不输出'));
-      expect(p, contains('每组最多 1 次'));
+      expect(p, isNot(contains('每组最多 1 次')));
+      expect(p, contains('次数用来弄清哪些变化发生在一起'));
+      expect(p, contains('身体哪里动、往哪儿动'));
+      expect(p, contains('看不到你的手势'));
       expect(p, isNot(contains('默认保持沉默')));
     });
 

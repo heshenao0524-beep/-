@@ -1,9 +1,6 @@
 /// 一种错误在本组的记录。
 class ErrorRecord {
-  ErrorRecord({this.side});
-
   final List<int> reps = [];
-  String? side;
 
   /// 用户说没犯这个错之后为 true。
   bool disputed = false;
@@ -13,8 +10,6 @@ class ErrorRecord {
 
 /// 一组内的统计。每组开始时新建。
 class SetStats {
-  SetStats();
-
   final Map<String, ErrorRecord> errors = {};
   final Set<int> evaluatedReps = {};
 
@@ -25,14 +20,10 @@ class SetStats {
 
   void addConcentric(int repIndex, int ms) => concentricMsByRep[repIndex] = ms;
 
-  /// 用户要求的次数修正；null 表示以感知为准。
-  int? repOverride;
-
-  void addError(String type, int repIndex, {String? side}) {
+  void addError(String type, int repIndex) {
     evaluatedReps.add(repIndex);
-    final rec = errors.putIfAbsent(type, () => ErrorRecord(side: side));
+    final rec = errors.putIfAbsent(type, ErrorRecord.new);
     if (!rec.reps.contains(repIndex)) rec.reps.add(repIndex);
-    rec.side ??= side;
   }
 
   void dispute(String type) {
@@ -40,6 +31,10 @@ class SetStats {
   }
 
   bool isDisputed(String type) => errors[type]?.disputed ?? false;
+
+  /// 用户否认的错误不再播报，也不能因此宣称这一次没有检测到错误。
+  bool hasDisputedErrorAt(int rep) =>
+      errors.values.any((e) => e.disputed && e.reps.contains(rep));
 
   /// 有用时记录的动作，按第几次排好：(第几次, 秒)。
   List<(int, double)> get timedReps {
@@ -67,7 +62,4 @@ class SetStats {
     }
     errors.removeWhere((_, r) => r.reps.isEmpty && !r.disputed);
   }
-
-  /// 出现过错误的次数合计（同一次动作的多个错误只算一次）。
-  int get repsWithErrors => {for (final r in errors.values) ...r.reps}.length;
 }

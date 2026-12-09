@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 class Cache {
   Cache._();
 
-  static final CacheStore session = _SessionCacheStore();
   static final _LocalCacheStore _local = _LocalCacheStore();
   static final CacheStore local = _local;
 
@@ -14,8 +13,6 @@ class Cache {
 }
 
 abstract interface class CacheStore {
-  Future<Set<String>> keys();
-
   Future<void> set(String key, String value);
 
   Future<String?> get(String key);
@@ -43,26 +40,6 @@ abstract class _CacheStore implements CacheStore {
   }
 }
 
-class _SessionCacheStore extends _CacheStore {
-  final Map<String, String> _values = {};
-
-  @override
-  Future<Set<String>> keys() async => _values.keys.toSet();
-
-  @override
-  Future<String?> get(String key) async => _values[key];
-
-  @override
-  Future<void> remove(String key) async {
-    _values.remove(key);
-  }
-
-  @override
-  Future<void> set(String key, String value) async {
-    _values[key] = value;
-  }
-}
-
 class _LocalCacheStore extends _CacheStore {
   final Future<SharedPreferences> _preferences =
       SharedPreferences.getInstance();
@@ -70,9 +47,6 @@ class _LocalCacheStore extends _CacheStore {
   Future<void> initialize() async {
     await _preferences;
   }
-
-  @override
-  Future<Set<String>> keys() async => (await _preferences).getKeys();
 
   @override
   Future<String?> get(String key) async => (await _preferences).getString(key);

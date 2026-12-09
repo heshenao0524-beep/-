@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../app/app_session.dart';
 import '../../app/modal.dart';
 import '../../coach/coach_identity.dart';
 import '../../coach/period_record_store.dart';
@@ -59,6 +60,20 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
   PeriodRecordStore get _periodStore =>
       _periodStoreInstance ??= widget.periodStore ?? PeriodRecordStore();
 
+  /// 解析经期记录归属的账号 ID：优先取档案自身 userId，本地未填时取当前登录会话 ID，
+  /// 确保与训练页、对话页、电话页（按登录会话 userId 读取）完全一致；仅纯离线未登录时回退 `_local`。
+  String _effectiveUserId([TrainingProfile? p]) {
+    final explicit = (p ?? _profile)?.userId.trim() ?? '';
+    if (explicit.isNotEmpty) return explicit;
+    try {
+      final scoped = AppSessionScope.of(context).id.trim();
+      if (scoped.isNotEmpty) return scoped;
+    } catch (_) {}
+    final current = (AppSession.current?.id ?? '').trim();
+    if (current.isNotEmpty) return current;
+    return '_local';
+  }
+
   @override
   void initState() {
     super.initState();
@@ -87,9 +102,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
           : 'beginner';
       PeriodStatusSummary? periodStatus;
       try {
-        periodStatus = await _periodStore.readStatus(
-          profile.userId.isEmpty ? '_local' : profile.userId,
-        );
+        periodStatus = await _periodStore.readStatus(_effectiveUserId(profile));
       } catch (_) {}
       if (!mounted) return;
       _selectedSymptoms.clear();
@@ -532,7 +545,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
         ? _copy(profile, gender: 'female', periodTrackingEnabled: true)
         : _copy(profile, periodTrackingEnabled: true);
     final summary = await _periodStore.markStart(
-      userId: nextProfile.userId.isEmpty ? '_local' : nextProfile.userId,
+      userId: _effectiveUserId(nextProfile),
       note: note,
     );
     if (!mounted) return;
@@ -545,7 +558,7 @@ class _TrainingProfilePageState extends State<TrainingProfilePage> {
 
   Future<void> _markPeriodEnd(TrainingProfile profile) async {
     final summary = await _periodStore.markEnd(
-      userId: profile.userId.isEmpty ? '_local' : profile.userId,
+      userId: _effectiveUserId(profile),
     );
     if (!mounted) return;
     setState(() {

@@ -79,14 +79,31 @@ void main() {
   RepPhaseEvent peak(int rep) =>
       RepPhaseEvent(0, phase: RepPhase.peak, repIndex: rep);
 
+  test('暂停时只读查询保留真实组数次数；不会恢复、改偏好或发送带教', () {
+    o.setIndex = 2;
+    o.repCount = 4;
+    final suspended = o.currentWorkoutFacts('坐姿推胸', perceptionSuspended: true);
+    expect(suspended, contains('当前未接收动作检测'));
+    expect(suspended, isNot(contains('检测进行中')));
+    machine.pause();
+    final facts = o.currentWorkoutFacts('坐姿推胸', perceptionSuspended: true);
+    expect(facts, contains('这一组已暂停'));
+    expect(facts, contains('第2组，本组计数4次'));
+    expect(facts, isNot(contains('最近一次检测反馈')));
+    expect(machine.state, TrainingState.forcedPause);
+    expect(o.prefersEveryRepCount, isFalse);
+    expect(bridge.sent, isEmpty);
+  });
+
   group('带教：纠错不丢、按进度带', () {
     test('一次动作里有两个错误：两个都带上，不互相覆盖', () async {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1, side: 'right'));
       o.onPerception(const FormErrorEvent(0, errorType: '手肘抬高', repIndex: 1, side: 'left'));
       await Future<void>.value();
       final t = bridge.sent.single.text;
-      expect(t, contains('第1次出现塌腕，右手'));
-      expect(t, contains('第1次出现手肘抬高，左侧'));
+      expect(t, contains('右手塌腕'));
+      expect(t, contains('检测所属动作：1'));
+      expect(t, contains('左侧手肘抬高'));
       expect(o.repCount, 0);
     });
 
@@ -97,34 +114,57 @@ void main() {
       expect(s.priority, ObservationPriority.coaching);
       expect(s.maxTokens, 70);
       expect(s.expiresAt, now.add(const Duration(seconds: 4)));
-      expect(s.text, contains('[需要回应]'));
-      expect(s.text, contains('只挑一个最要紧的错误'));
+      expect(s.text, isNot(contains('[需要回应]')));
+      expect(s.text, isNot(contains('动作参考：')), reason: '事件没有提供调法');
     });
 
-    test('SDK 提示随纠错发送，冷却期间不重复播报但仍记入复盘', () async {
-      o.onPerception(
-        const FormErrorEvent(0, errorType: '打开过大', repIndex: 1, cue: '两臂与肩成一线即可'),
-      );
+    test('同一次同侧只记一次；不同侧和下一次同错都是新的观察', () async {
+      const first = FormErrorEvent(0, errorType: '打开过大', repIndex: 1, side: 'left', cue: '两臂与肩成一线即可');
+      o.onPerception(first);
       await Future<void>.value();
-      expect(bridge.sent.single.text, contains('规则的提示：两臂与肩成一线即可'));
-      o.onPerception(const FormErrorEvent(0, errorType: '打开过大', repIndex: 2));
-      o.onPerception(peak(2));
+      expect(bridge.sent.single.text, contains('动作参考：两臂与肩成一线即可'));
+      o.onPerception(first);
       await Future<void>.value();
       expect(bridge.sent, hasLength(1));
-      expect(o.stats.errors['打开过大']!.reps, unorderedEquals([1, 2]));
+      o.onPerception(const FormErrorEvent(1, errorType: '打开过大', repIndex: 1, side: 'right'));
+      await Future<void>.value();
+      expect(bridge.sent.last.text, contains('右侧'));
+      o.onPerception(const FormErrorEvent(2, errorType: '打开过大', repIndex: 2, side: 'left'));
+      await Future<void>.value();
+      expect(bridge.sent, hasLength(3));
+      expect(bridge.sent.last.text, contains('左侧打开过大'));
+      expect(bridge.sent.last.text, contains('检测所属动作：2'));
+      expect(o.stats.errors['打开过大']!.reps, [1, 2]);
+    });
+
+    test('上一句说手腕，下一下可以直接管手肘；历史不是手腕已改正的证据', () async {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      await Future<void>.value();
+      o.noteCoachUtterance('手腕立住');
+      o.onPerception(const FormErrorEvent(1, errorType: '手肘高度不对', repIndex: 2, cue: '肘抬高一点'));
+      await Future<void>.value();
+      final next = bridge.sent.last;
+      expect(next.priority, ObservationPriority.coaching);
+      expect(next.respond, isTrue);
+      expect(next.text, contains('手肘高度不对'));
+      expect(next.text, contains('检测所属动作：2'));
+      expect(next.text, contains('肘抬高一点'));
+      expect(next.text, contains('“手腕立住”'));
+      for (final wrong in ['确认改善：', '别翘太高', '[需要回应]']) {
+        expect(next.text, isNot(contains(wrong)));
+      }
     });
 
     test('没有错误的这一下明说「没有收到纠错」，免得她复读自己上一句', () {
       o.onPerception(peak(1));
       expect(bridge.sent.single.text, contains('这一次没有收到任何纠错'));
-      expect(bridge.sent.single.text, contains('别重复刚说过的提醒'));
+      expect(bridge.sent.single.text, contains('尚无有效形态评估'));
     });
 
     test('没有形态检测的动作不说「未检测到错误」，也不夸动作标准', () {
       o.coverage = ActionCoverage.none;
       o.onPerception(peak(1));
       expect(o.latestEvent, isNot(contains('未检测到错误')));
-      expect(o.consecutiveCorrect, 0);
       expect(bridge.sent.single.text, contains('没有形态检测，只有计数'));
     });
 
@@ -135,20 +175,47 @@ void main() {
       expect(bridge.sent.single.text, contains('不等于动作标准'));
     });
 
-    test('按进度带教：过半、最后三个、最后一次各一条，带教提示那一轮回复上限 50', () {
+    test('整组只发事实：前后半程均能参考要领，倒三、末次不切成预设口令', () {
+      o.keyPoints = ['肩放松'];
       for (var i = 1; i <= 12; i++) {
         o.onPerception(peak(i));
+        final turn = bridge.sent.last;
+        expect(turn.text, contains('第$i/12次'));
+        expect(turn.text, contains('肩放松'));
+        expect(turn.text, isNot(contains('带教提示')));
+        expect(turn.text, isNot(contains('[需要回应]')));
+        expect(turn.priority, ObservationPriority.normal);
       }
-      final cues = {
-        for (var i = 0; i < bridge.sent.length; i++)
-          if (bridge.sent[i].text.contains('带教提示')) i + 1: bridge.sent[i],
-      };
-      expect(cues.keys, containsAll([6, 10, 12]));
-      expect(cues[6]!.text, contains('过半'));
-      expect(cues[10]!.text, contains('最后 3 次'));
-      expect(cues[12]!.text, contains('最后一次'));
-      expect(cues[6]!.maxTokens, 50);
-      expect(cues[6]!.text, contains('[需要回应]'));
+      expect(bridge.sent[9].text, contains('还剩2次'));
+      expect(bridge.sent.last.text, contains('这是最后一次'));
+    });
+
+    test('顶点之前同次先报改对、再报新错：事实合并，不发送两条相互竞争的语音指令', () async {
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      await Future<void>.value();
+      o.onPerception(const RulePassEvent(1, ruleLabel: '塌腕', repIndex: 2));
+      o.onPerception(const FormErrorEvent(1, errorType: '耸肩', repIndex: 2));
+      await Future<void>.value();
+      o.onPerception(peak(2));
+      expect(bridge.sent, hasLength(2));
+      final next = bridge.sent.last.text;
+      expect(next, contains('确认改善：塌腕'));
+      expect(next, contains('耸肩'));
+      expect(next.indexOf('确认改善：塌腕'), lessThan(next.indexOf('耸肩')));
+      expect(next, contains('检测所属动作：2'));
+      expect(next, isNot(contains('[需要回应]')));
+    });
+
+    test('新组的相同编号重新评估，不引用上一组的教练转写', () async {
+      const first = FormErrorEvent(0, errorType: '塌腕', repIndex: 1);
+      o.onPerception(first);
+      await Future<void>.value();
+      o.noteCoachUtterance('上一组的提醒');
+      o.startSet(targetReps: 8);
+      o.onPerception(first);
+      await Future<void>.value();
+      expect(bridge.sent, hasLength(2));
+      expect(bridge.sent.last.text, isNot(contains('上一组的提醒')));
     });
 
     test('不靠沉默判断改正：同项正式 PASS 才给具体反馈', () {
@@ -160,19 +227,48 @@ void main() {
       o.onPerception(const RulePassEvent(1, ruleLabel: '双手不同步', repIndex: 2));
       expect(bridge.sent.length, before);
       o.onPerception(const RulePassEvent(2, ruleLabel: '塌腕', repIndex: 2));
-      expect(bridge.sent.last.text, contains('第2次，刚才的「塌腕」这项通过了检查'));
+      expect(bridge.sent.last.text, contains('确认改善：塌腕（仅此项）'));
+      expect(bridge.sent.last.text, contains('计数 2'));
     });
 
     test('他反驳「我没塌腕」：这一组不再提，已经排着的也撤掉', () {
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
       expect(o.dispute('塌腕'), '塌腕');
+      expect(o.latestEvent, isNull, reason: '立刻重连也不能重新引用刚被否认的判定');
       o.onPerception(peak(1));
       expect(bridge.sent.single.text, isNot(contains('本次：塌腕')));
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 2));
       o.onPerception(peak(2));
       expect(bridge.sent.last.text, isNot(contains('塌腕，')));
       expect(bridge.sent.last.priority, ObservationPriority.normal);
+      expect(bridge.sent.last.text, isNot(contains('没有收到任何纠错')));
+      expect(o.latestEvent, '第2次完成', reason: '否认检测不是一次干净动作的证据');
       expect(o.stats.isDisputed('塌腕'), isTrue, reason: '记着他不认，复盘要看');
+    });
+
+    test('延后裁决的动作：检测已被否认，不把它说成尚未收到纠错', () {
+      o.coverage = ActionCoverage.postRep;
+      o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
+      o.dispute('塌腕');
+      o.onPerception(peak(1));
+      expect(o.latestEvent, '第1次完成');
+    });
+
+    test('待发的两项改善只撤回被反驳的一项，进度查询也不把它带回来', () async {
+      for (final label in ['塌腕', '耸肩']) {
+        o.onPerception(FormErrorEvent(0, errorType: label, repIndex: 1));
+      }
+      await Future<void>.value();
+      for (final label in ['塌腕', '耸肩']) {
+        o.onPerception(RulePassEvent(1, ruleLabel: label, repIndex: 2));
+      }
+      o.dispute('塌腕');
+      o.onPerception(peak(2));
+      expect(bridge.sent.last.text, contains('确认改善：耸肩'));
+      expect(bridge.sent.last.text, isNot(contains('塌腕')));
+      expect(o.latestEvent, contains('耸肩'));
+      o.dispute('耸肩');
+      expect(o.latestEvent, isNull);
     });
 
     test('反驳时说的是简称也对得上已出现的标签', () {
@@ -188,7 +284,8 @@ void main() {
       o.startSet(targetReps: 12);
       o.onPerception(const FormErrorEvent(0, errorType: '塌腕', repIndex: 1));
       await Future<void>.value();
-      expect(bridge.sent.single.text, contains('第1次出现塌腕'));
+      expect(bridge.sent.single.text, contains('塌腕'));
+      expect(bridge.sent.single.text, contains('检测所属动作：1'));
     });
   });
 
@@ -226,7 +323,7 @@ void main() {
         expect(s.priority, ObservationPriority.coaching);
         expect(s.text, contains('双手不同步'));
         expect(s.text, isNot(contains('没有收到任何纠错')));
-        expect(oo.consecutiveCorrect, 0, reason: '不算连续做对');
+        expect(oo.stats.errors['双手不同步']!.reps, [3]);
       });
     });
 
@@ -247,7 +344,7 @@ void main() {
         oo.onPerception(peak(1));
         oo.onPerception(peak(2));
         async.flushMicrotasks();
-        expect(bridge.sent.first.text, contains('第1/12次'));
+        expect(bridge.sent.first.text, contains('检测所属动作：1\n进度背景：第1组，计数 2，目标 12'));
       });
     });
 
@@ -272,8 +369,9 @@ void main() {
         oo.onPerception(const FormErrorEvent(1, errorType: '塌腕', repIndex: 2));
         async.flushMicrotasks();
         expect(bridge.sent, hasLength(2));
-        expect(bridge.sent.last.text, contains('双手不同步」这项通过了检查'));
-        expect(bridge.sent.last.text, contains('第2次出现塌腕'));
+        expect(bridge.sent.last.text, contains('确认改善：双手不同步'));
+        expect(bridge.sent.last.text, contains('塌腕'));
+        expect(bridge.sent.last.text, contains('计数 2'));
         expect(bridge.sent.last.priority, ObservationPriority.coaching);
       });
     });
@@ -288,16 +386,93 @@ void main() {
         oo.endSet(reps: 12);
         async.elapse(const Duration(seconds: 3));
         expect(bridge.sent, hasLength(2));
-        expect(bridge.sent.last.text, contains('第12次，刚才的「双手不同步」这项通过了检查'));
+        expect(bridge.sent.last.text, contains('第12次：确认改善：双手不同步（仅此项）'));
         oo.startSet(targetReps: 12);
         oo.onPerception(peak(1));
         async.elapse(const Duration(seconds: 3));
-        expect(bridge.sent.last.text, isNot(contains('通过了检查')));
+        expect(bridge.sent.last.text, isNot(contains('确认改善：')));
       });
     });
   });
 
   group('counting', () {
+    for (final wristPassed in [false, true]) {
+      test('腕后肘低：只交一次观察，${wristPassed ? "保留已证实的腕部改善" : "不把没报腕错当成改好"}', () async {
+        o.onPerception(const FormErrorEvent(0, repIndex: 1, errorType: '塌腕'));
+        o.onPerception(peak(1));
+        await Future<void>.value();
+        if (wristPassed) {
+          o.onPerception(const RulePassEvent(0, repIndex: 2, ruleLabel: '塌腕'));
+        }
+        o.onPerception(const FormErrorEvent(0, repIndex: 2, errorType: '手肘高度不对', detail: '手肘位置偏低'));
+        o.onPerception(peak(2));
+        await Future<void>.value();
+        expect(bridge.sent, hasLength(2));
+        final msg = bridge.sent.last.text;
+        const elbow = '观察到：手肘高度不对：手肘位置偏低\n';
+        expect(msg, startsWith(wristPassed
+            ? '[观察] 确认改善：塌腕（仅此项）\n$elbow'
+            : '[观察] $elbow'));
+        expect(msg.contains('确认改善：塌腕（仅此项）'), wristPassed);
+        expect(msg.contains('腕'), wristPassed);
+        expect('计数 2'.allMatches(msg), hasLength(1));
+        expect(msg, isNot(contains('逐下报数')));
+      });
+    }
+
+    test('旧检测在新顶点同一调用栈被提交：归属留在旧动作，计数取新顶点', () {
+      o.onPerception(peak(1));
+      o.onPerception(const FormErrorEvent(0, repIndex: 1, errorType: '塌腕'));
+      o.onPerception(peak(2));
+      final msg = bridge.sent.singleWhere((r) => r.text.contains('观察到：塌腕')).text;
+      expect(msg, contains('检测所属动作：1\n进度背景：第1组，计数 2'));
+    });
+
+    test('晚到的正式改善保留所属动作，用户取消报数后不残留偏好', () async {
+      o.setRepCountPreference(true, thisSetOnly: true);
+      o.onPerception(const FormErrorEvent(0, repIndex: 1, errorType: '塌腕'));
+      o.onPerception(peak(1));
+      await Future<void>.value();
+      expect(bridge.sent.single.text, contains('用户明确要求逐下报数'));
+      o.setRepCountPreference(false, thisSetOnly: true);
+      o.onPerception(peak(3));
+      o.onPerception(const RulePassEvent(0, repIndex: 2, ruleLabel: '塌腕'));
+      final msg = bridge.sent.last.text;
+      expect(msg, contains('确认改善：塌腕（仅此项）\n检测所属动作：2\n进度背景：第1组，计数 3'));
+      expect(msg, isNot(contains('逐下报数')));
+      expect(o.latestEvent, contains('第2次：确认改善：塌腕'));
+    });
+
+    test('同批跨次结果只投递一次，迟到的改善不能挂到新的肘部检测上', () async {
+      o.onPerception(const FormErrorEvent(0, repIndex: 1, errorType: '塌腕'));
+      o.onPerception(peak(1));
+      await Future<void>.value();
+      o.onPerception(const RulePassEvent(0, repIndex: 2, ruleLabel: '塌腕'));
+      o.onPerception(const FormErrorEvent(0, repIndex: 2, errorType: '耸肩'));
+      o.onPerception(const FormErrorEvent(0, repIndex: 3, errorType: '手肘高度不对', detail: '肘偏低'));
+      o.onPerception(peak(3));
+      await Future<void>.value();
+      expect(bridge.sent, hasLength(2));
+      final msg = bridge.sent.last.text;
+      expect(msg, contains('检测所属动作：2\n确认改善：塌腕（仅此项）\n观察到：耸肩'));
+      expect(msg, contains('检测所属动作：3\n观察到：手肘高度不对：肘偏低'));
+      expect('进度背景：'.allMatches(msg), hasLength(1));
+      expect(msg, contains('进度背景：第1组，计数 3'));
+    });
+
+    test('已经数到三才补到第一下的检测，不能回报一或把旧错当成新错', () async {
+      o.setRepCountPreference(true, thisSetOnly: true);
+      o.onPerception(peak(3));
+      o.onPerception(const FormErrorEvent(0, repIndex: 1, errorType: '塌腕'));
+      await Future<void>.value();
+      final msg = bridge.sent.last.text;
+      expect(msg, startsWith('[观察] 观察到：塌腕\n'));
+      expect(msg, contains('检测所属动作：1'));
+      expect(msg, contains('进度背景：第1组，计数 3'));
+      expect(msg, contains('逐下报数'));
+      expect(o.repCount, 3);
+    });
+
     test('every peak hands her the facts and a turn, no schedule in code', () {
       for (var i = 1; i <= 12; i++) {
         o.onPerception(peak(i));
@@ -315,7 +490,6 @@ void main() {
     test('the turn is permission, not an order, and has no script', () {
       o.onPerception(peak(1));
       final text = bridge.sent.single.text;
-      expect(text, endsWith('这一下说不说由你定。没有新的问题就不说，别重复刚说过的提醒；不说就什么都不输出'));
       expect(text, isNot(contains('[需要回应]')), reason: '那个标记留给“该你开口了”的时刻');
       for (final script in ['先报', '不超过', '说什么你判断', '该你开口']) {
         expect(text, isNot(contains(script)), reason: script);
@@ -340,7 +514,8 @@ void main() {
         );
         await Future<void>.value();
         expect(o.repCount, 1);
-        expect(bridge.sent.last.text, contains('第2次出现塌腕'));
+        expect(bridge.sent.last.text, contains('塌腕'));
+        expect(bridge.sent.last.text, contains('检测所属动作：2'));
         o.onPerception(peak(2));
         expect(o.repCount, 2);
         expect(bridge.sent, hasLength(2));
@@ -392,7 +567,8 @@ void main() {
         );
         await Future<void>.value();
         expect(o.repCount, 0);
-        expect(bridge.sent.single.text, contains('第1次出现塌腕，右手'));
+        expect(bridge.sent.single.text, contains('右手塌腕'));
+        expect(bridge.sent.single.text, contains('检测所属动作：1'));
       },
     );
 
@@ -401,11 +577,12 @@ void main() {
       o.onPerception(const FormErrorEvent(0, errorType: '没回到位', repIndex: 1));
       await Future<void>.value();
       expect(o.repCount, 1);
-      expect(bridge.sent.last.text, contains('第1次出现没回到位'));
+      expect(bridge.sent.last.text, contains('没回到位'));
+      expect(bridge.sent.last.text, contains('计数 1'));
       expect(bridge.sent.last.priority, ObservationPriority.coaching);
       o.onPerception(peak(2));
       expect(bridge.sent.last.priority, ObservationPriority.normal);
-      expect(bridge.sent.last.text, isNot(contains('第1次出现没回到位')));
+      expect(bridge.sent.last.text, isNot(contains('没回到位')));
     });
 
     for (final s in TrainingState.values.where(
@@ -439,7 +616,7 @@ void main() {
       final wrap = bridge.sent.last;
       expect(wrap.priority, ObservationPriority.high);
       expect(wrap.text, contains('放松右肩'));
-      expect(wrap.text, contains('如果刚才还没提醒'));
+      expect(wrap.text, isNot(contains('补一句')), reason: '组末提供事实，不命令补播');
     });
 
     test('endSet asks for a wrap-up line without moving the state', () {

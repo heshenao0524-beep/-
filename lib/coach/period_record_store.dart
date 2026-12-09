@@ -200,7 +200,9 @@ class PeriodRecordStore {
       note: mergedNote,
       updatedAt: current,
     );
-    await _kv.write(_key(owner), jsonEncode(rec.toJson()));
+    if (owner.isNotEmpty) {
+      await _kv.write(_key(owner), jsonEncode(rec.toJson()));
+    }
     return evaluate(rec, now: current)!;
   }
 
@@ -223,13 +225,16 @@ class PeriodRecordStore {
       endDate: todayStr,
       updatedAt: current,
     );
-    await _kv.write(_key(owner), jsonEncode(rec.toJson()));
+    if (owner.isNotEmpty) {
+      await _kv.write(_key(owner), jsonEncode(rec.toJson()));
+    }
     return evaluate(rec, now: current)!;
   }
 
   /// 清空当前经期记录（误触撤销用）。
   Future<void> clear(String userId) async {
     final owner = _resolveOwner(userId);
+    if (owner.isEmpty) return;
     await _kv.delete(_key(owner));
   }
 

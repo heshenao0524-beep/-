@@ -9,7 +9,6 @@ import 'duplex_device_check.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_lina/call/call_session.dart';
 import 'package:flutter_lina/main.dart' as app;
-import 'package:flutter_lina/coach/ready_turn.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
@@ -47,18 +46,7 @@ Future<void> _probe() async {
         await fixture.delete();
       }
       for (final call in [false, true]) {
-        final verifier = ReadyTurnVerifier()..prime();
-        try {
-          await _opening(call);
-          final watch = Stopwatch()..start();
-          final d = await verifier.decide(
-            call ? '我刚说可以，但是等一下，先别开始。' : '就位了，现在可以开始。',
-            '准备开始这组了吗？',
-          );
-          debugPrint('[LinaLiveProbe] ready expected=${call ? "converse" : "confirm"} actual=${d.name} warmMs=${watch.elapsedMilliseconds}');
-        } finally {
-          verifier.reset();
-        }
+        await _opening(call);
       }
       if (clip != null && clip.isNotEmpty && clip.length.isEven) {
         await _speechTurn(clip);
@@ -76,21 +64,6 @@ Future<void> _probe() async {
         final pcm = await sample.readAsBytes();
         await sample.delete();
         await _check(pcm);
-      }
-    }
-    for (final (utterance, expected) in [
-      ('我已就位，现在开始吧。', ReadyDecision.confirm),
-      ('可以了，等等，先别开始。', ReadyDecision.converse),
-    ]) {
-      try {
-        final verdict = await decideReadyWithQwen(utterance, '这组准备好了吗？');
-        debugPrint(
-          '[LinaLiveProbe] ready expected=${expected.name} actual=${verdict.name}',
-        );
-      } catch (e) {
-        debugPrint(
-          '[LinaLiveProbe] ready expected=${expected.name} failed=${e.runtimeType}',
-        );
       }
     }
   } catch (e) {

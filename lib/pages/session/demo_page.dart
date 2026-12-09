@@ -7,10 +7,7 @@ import '../../coach/session_plan.dart';
 import 'session_theme.dart';
 import '../../coach/coach_identity.dart';
 
-/// 动作演示页（设计稿 1）。教练在这一页静音，不收音。
-///
-/// “看完了，摆放手机”进入做组。语音“准备好了”要等教练会话在 muted 之外
-/// 才能识别，这一页保持静音，所以只提示、不监听；按钮是唯一入口。
+/// 演示视频静音，语音由训练会话负责；看完后进入机位引导。
 class DemoPage extends StatefulWidget {
   const DemoPage({
     super.key,
@@ -46,6 +43,7 @@ class DemoPage extends StatefulWidget {
 class _DemoPageState extends State<DemoPage> {
   bool _side = false;
   VideoPlayerController? _controller;
+  int _loadGeneration = 0;
   bool _failed = false;
 
   String? get _url =>
@@ -59,14 +57,18 @@ class _DemoPageState extends State<DemoPage> {
 
   @override
   void dispose() {
+    _loadGeneration++;
     _controller?.dispose();
     super.dispose();
   }
 
   Future<void> _load() async {
     final url = _url;
-    await _controller?.dispose();
+    final generation = ++_loadGeneration;
+    final previous = _controller;
     _controller = null;
+    await previous?.dispose();
+    if (!mounted || generation != _loadGeneration) return;
     _failed = false;
     if (url == null || url.isEmpty || widget.videoBuilder != null) {
       if (mounted) setState(() {});
@@ -76,10 +78,13 @@ class _DemoPageState extends State<DemoPage> {
     _controller = c;
     try {
       await c.initialize();
+      if (!mounted || generation != _loadGeneration) return;
+      await c.setVolume(0);
       await c.setLooping(true);
-      if (mounted) setState(() {});
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() {});
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (mounted && generation == _loadGeneration) setState(() => _failed = true);
     }
   }
 

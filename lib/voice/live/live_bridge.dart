@@ -14,11 +14,10 @@ import 'live_endpoint.dart';
 enum ObservationPriority { safety, high, coaching, normal }
 
 /// 收音模式：full 正常对话；intentOnly 演示/机位/休息/暂停下的原生 Live 对话；
-/// readyTurn 准备确认；muted 不收音。
+/// 准备阶段与用户在同一条 full 双工会话中交谈；muted 不收音。
 enum ListenMode {
   full,
   intentOnly,
-  readyTurn,
   muted,
 
   /// Same listening policy as intentOnly; the requested countdown can contain
@@ -31,18 +30,9 @@ enum ListenMode {
 /// 默认千问 Live 语音服务模型（`qwen-audio-3.1-live`）。
 const defaultLiveModel = liveGatewayModel;
 
-/// Lumi 的音色覆盖值。留空时默认用青柚。
-/// 构建时可覆盖，`default` 表示明确使用服务端默认音色。
-const coachVoiceDefault = String.fromEnvironment('LINA_COACH_VOICE');
-
+/// All Lumi sessions negotiate this explicit speaker. No entry-specific or
+/// provider-default fallback, including reconnects and instruction updates.
 const linaLiveVoice = 'qingyou';
-
-String? resolveCoachVoice(String? configured) {
-  final voice = configured?.trim();
-  if (voice == null || voice == 'default') return null;
-  if (voice.isNotEmpty) return voice;
-  return linaLiveVoice;
-}
 
 /// 教练工具定义（JSON Schema 参数）。
 class ToolDef {
@@ -85,7 +75,8 @@ class CoachAudioEnd extends BridgeEvent {
   final String responseId;
 }
 
-/// 一条回复在服务端说完了（音频已全部交给播放器，手机上可能还在播）。
+/// 本地桥已收束这段输出并将其音频提交给播放器，手机上可能还在播。
+/// 不代表网关通知模型已生成完，也不代表用户已经听完。
 /// [audioMs] 是这条回复排进播放器的音频总时长，[text] 是它的文字。
 /// 页面用它把倒数的数字对到语音上：字在哪个位置，数字就在音频的哪个位置出现。
 class CoachReplyComplete extends BridgeEvent {
@@ -93,6 +84,13 @@ class CoachReplyComplete extends BridgeEvent {
   final String responseId;
   final String text;
   final int audioMs;
+}
+
+/// A dated Live countdown subtitle whose matching PCM has reached the sink.
+class CoachCountdownProgress extends BridgeEvent {
+  const CoachCountdownProgress(this.responseId, this.text, this.offsetMs);
+  final String responseId, text;
+  final int offsetMs;
 }
 
 /// Terminal generation failure, deliberately separate from coach speech.
@@ -105,11 +103,6 @@ class UserTranscript extends BridgeEvent {
   const UserTranscript(this.text, {this.itemId});
   final String text;
   final String? itemId;
-}
-
-/// No reliable end of the user's ready turn; never confirms a start.
-class ReadyInputUnclear extends BridgeEvent {
-  const ReadyInputUnclear();
 }
 
 class UserSpeechStart extends BridgeEvent {
@@ -150,16 +143,67 @@ class LeakDetected extends BridgeEvent {
   final String responseId;
 }
 
-/// 用在训练阶段边界，清掉上一组的话，不打断用户发起的问答。
+/// 用在训练阶段边界，清掉上一组或上一页的话，不打断安全提醒。
 abstract interface class TransientCueControl {
   /// A set has ended or paused: retire only its cues, not a user reply or safety alert.
   void discardTrainingCues();
+
+  /// A page/stage (demo, camera guide, ready check, rest, pause) was left:
+  /// stop and flush any non-safety speech or queued stage reply immediately.
+  void discardStageSpeech();
+}
+
+/// A Live foreground stream has no reliable per-prompt output ID. Leaving an
+/// instructional page may require a new stream before the next cue can speak.
+abstract interface class InstructionPageBoundary {
+  /// Stops old playback synchronously. Null means no handshake is required.
+  Future<bool>? leaveInstructionPage();
 }
 
 /// Capability of the negotiated transport in the current training phase. A
 /// foreground voice reply must not be requested again from its ASR transcript.
 abstract interface class ForegroundTurnControl {
   bool get ownsSpokenTurns;
+}
+
+/// Set progress is already queryable from the workout. Carry the snapshot with
+/// the next coaching observation rather than changing the whole Live session.
+abstract interface class SetProgressContext {
+  void stageSetProgress(String fact);
+}
+
+/// Preserves a foreground call's open voiced span across a synchronous
+/// workout stage transition (such as pause or resume).
+abstract interface class WorkoutTransitionFeedback {
+  /// Only true for the current call's non-discarded, audible foreground turn.
+  bool hasPlayableCall(String callId);
+  void sendToolResult(
+    String callId,
+    Map<String, Object?> result, {
+    bool respond = true,
+    bool continueTransition = false,
+  });
+}
+
+extension SetProgressDelivery on LiveBridge {
+  void noteSetProgress(String fact) {
+    final bridge = this;
+    if (bridge is SetProgressContext) {
+      (bridge as SetProgressContext).stageSetProgress(fact);
+    } else {
+      bridge.sendObservation(fact, respond: false);
+    }
+  }
+}
+
+/// Bind the first playable packet of a foreground confirm_ready continuation,
+/// never a prior question, to the countdown UI. Does not request another turn.
+abstract interface class LiveReadyContinuation {
+  bool ownsReadyCall(String callId);
+  /// Only used to pair re-ordered server events, never to detect readiness.
+  void listenForReadyAnswer();
+  bool get recentlySentReadyAudio;
+  void expectReadyAudio(String callId, void Function(String rid)? onStart, DateTime? expiresAt);
 }
 
 /// 语音会话桥：训练页与通话页共用。

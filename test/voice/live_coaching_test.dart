@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_lina/coach/coach_session.dart';
+import 'package:flutter_lina/coach/countdown_cues.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/perception_event.dart';
-import 'package:flutter_lina/coach/ready_turn.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/models/qwen_live_credential.dart';
@@ -28,6 +28,39 @@ Future<void> wait(int ms) => Future<void>.delayed(Duration(milliseconds: ms));
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('a voice pause keeps the foreground answer across the tool result', () async {
+    final wire = _Wire(), sink = FakeSink();
+    final pcm = <int>[];
+    sink.onWrite = pcm.addAll;
+    final bridge = QwenLiveBridge(audioSink: sink,
+        transportFactory: transportFor(wire), credentialFetch: stubCredential);
+    final machine = TrainingStateMachine(initial: TrainingState.guiding);
+    final coach = CoachSession(bridge: bridge, machine: machine,
+        orchestrator: Orchestrator(bridge: bridge, machine: machine));
+    final replies = <CoachReplyComplete>[];
+    final sub = bridge.events.where((e) => e is CoachReplyComplete)
+        .cast<CoachReplyComplete>().listen(replies.add);
+    addTearDown(() async {
+      await sub.cancel();
+      await coach.dispose();
+      await bridge.close();
+    });
+    await bridge.connect(systemPrompt: '带教', tools: trainingTools);
+    final head = signalPcm(7680);
+    final tail = Uint8List(15360)..fillRange(0, 15360, 21);
+    wire.voice('好，', 100, head);
+    await wait(5);
+    wire.tool('user-request', name: 'pause');
+    await wait(5);
+    expect(machine.state, TrainingState.forcedPause);
+    expect(wire.toolOutputs, hasLength(1));
+    wire.voice('先停一下。', 260, tail);
+    await wait(1250);
+    expect(pcm, [...head, ...tail], reason: 'do not mute or flush generated PCM just because the page is now paused');
+    expect(replies.map((e) => e.text), ['好，先停一下。']);
+    expect(wire.prompts, isEmpty, reason: 'do not manufacture another speaking turn');
+  });
 
   test('Live foreground queries and records body data once, without changing exercise load', () async {
     final w=_Wire(), f=CoachDataFixture();
@@ -61,7 +94,6 @@ void main() {
       audioSink: FakeSink(),
       transportFactory: transportFor(wire),
       credentialFetch: stubCredential,
-      voice: '',
     );
     addTearDown(bridge.close);
     await bridge.connect(systemPrompt: '训练开场', tools: []);
@@ -79,51 +111,15 @@ void main() {
     }
   });
 
-  test('Live chat can use Qingyou without changing the silent verifier', () async {
-    for (final voice in ['', null, 'default']) {
-      final wire = _Wire();
-      final client = LiveChatClient(
-        instructions: '原有提示',
-        tools: [],
-        onToolCall: (_, _) async => {},
-        transportFactory: transportFor(wire),
-        credentialFetch: stubCredential,
-        voice: voice,
-      );
-      addTearDown(client.dispose);
-      await client.warmUp();
-      final session = wire.sentOf('session.update').single['session'] as Map;
-      expect(session['voice'], voice == '' ? 'qingyou' : isNull);
-      expect(
-        session['instructions'],
-        voice == '' ? contains('声音连贯性') : '原有提示',
-      );
-    }
-  });
-
-  test('a rejected Live voice falls back without Qingyou style', () async {
-    final rejected = _Wire()
-      ..sessionError = {
-        'type': 'invalid_request_error',
-        'code': 'invalid_voice',
-        'message': 'Unsupported voice',
-      };
-    final fallback = _Wire();
-    var opens = 0;
-    final bridge = QwenLiveBridge(
-      audioSink: FakeSink(),
-      transportFactory: ({required credential, required model}) async =>
-          opens++ == 0 ? rejected : fallback,
-      credentialFetch: stubCredential,
-      voice: '',
-    );
-    addTearDown(bridge.close);
-    await bridge.connect(systemPrompt: '原有提示', tools: []);
-
-    final session = fallback.sentOf('session.update').single['session'] as Map;
-    expect(opens, 2);
-    expect(session.containsKey('voice'), isFalse);
-    expect(session['instructions'], '原有提示');
+  test('chat and training negotiate the same speaker and voice direction', () async {
+    final wire = _Wire();
+    final client = LiveChatClient(instructions: '原有提示', tools: [], onToolCall: (_, _) async => {},
+      transportFactory: transportFor(wire), credentialFetch: stubCredential);
+    addTearDown(client.dispose);
+    await client.warmUp();
+    final session = wire.sentOf('session.update').single['session'] as Map;
+    expect(session['voice'], linaLiveVoice);
+    expect(session['instructions'], contains('声音连贯性'));
   });
 
   test('spoken page cue keeps ownership when its first PCM trails subtitles', () async {
@@ -132,7 +128,7 @@ void main() {
       transportFactory: transportFor(w), credentialFetch: stubCredential);
     addTearDown(b.close);
     await b.connect(systemPrompt: 'Lina', tools: []);
-    b.setListenMode(ListenMode.readyTurn);
+    b.setListenMode(ListenMode.full);
     var starts = 0;
     b.sendObservation('摆好手机了吗？', respond: true, fromPage: true,
       priority: ObservationPriority.high, onPlaybackStart: (_) => starts++);
@@ -144,26 +140,6 @@ void main() {
     await wait(0);
     expect(starts, 1);
     expect(sink.written, 1);
-  });
-
-  test('silent verifier commits only a complete envelope, before the PCM tail', () async {
-    final w = _Wire();
-    final v = ReadyTurnVerifier(createClient: () => LiveChatClient(
-      instructions: '', tools: [], onToolCall: (_, _) async => {},
-      transportFactory: transportFor(w), credentialFetch: stubCredential));
-    addTearDown(v.reset);
-    var returned = false;
-    final result = v.decide('就位，可以开始了。', '准备好了吗？').then((v) {
-      returned = true;
-      return v;
-    });
-    await wait(0);
-    w.voice('{"判定":"同意"', 0);
-    await wait(0);
-    expect(returned, false);
-    w.emit('session.output_transcript.delta', {'delta': '}'});
-    expect(await result.timeout(const Duration(milliseconds: 300)), ReadyDecision.confirm);
-    expect(w.closed, true);
   });
 
   test('a counted beat is not a new unsolicited reply; interruption still flushes immediately', () async {
@@ -429,6 +405,7 @@ void main() {
       w.emit('session.updated', {
         'session': {
           'model': 'qwen-audio-3.1-realtime-flash',
+          'voice': 'qingyou',
           'delegation': {'type': 'client'},
         },
       });
@@ -488,21 +465,18 @@ void main() {
   );
 
   test(
-    'ready input without a completed exchange asks again; next turn is not contaminated',
+    'a ready utterance is transcribed without waiting for the coach to reply',
     () async {
       final w = _Wire(), s = LiveSession(transport: w);
       final ev = <LiveEvent>[];
       s.events.listen(ev.add);
       await s.configure(instructions: '');
-      s.setReadyGate(true);
       w.input('准备', 1);
-      await wait(2150);
-      expect(ev.whereType<UserHeard>(), isEmpty);
-      expect(ev.whereType<SpeechStopped>().single.reason, 'live_unconfirmed');
+      await wait(650);
+      expect(ev.whereType<UserHeard>().single.text, '准备');
       w.input('等一下', 3000);
-      w.voice('好。', 3100);
-      await wait(700);
-      expect(ev.whereType<UserHeard>().single.text, '等一下');
+      await wait(650);
+      expect(ev.whereType<UserHeard>().last.text, '等一下');
       await s.close();
     },
   );
@@ -672,6 +646,63 @@ void main() {
     },
   );
 
+  test('组中说话时，新纠错不发孤儿 commentary.append、不切断原音频，播完后切新连接且提示先于音频发出', () async {
+    final w1 = _Wire(), w2 = _Wire(), sink = FakeSink();
+    var opens = 0;
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      transportFactory: ({required credential, required model}) async =>
+          ++opens == 1 ? w1 : w2,
+      credentialFetch: stubCredential,
+    );
+    addTearDown(b.close);
+    await b.connect(systemPrompt: 'Lumi', tools: []);
+    b.noteSetProgress('当前这组');
+    b.pushMicAudio(Uint8List(640)); // 已开始上行收音
+    w1.voice('好，手腕稳住。', 100);
+    await wait(180);
+    final flushes = sink.flushed;
+    b.sendObservation(
+      '[观察] 手肘低于刚才的位置',
+      respond: true,
+      priority: ObservationPriority.coaching,
+    );
+    expect(w1.sentOf('session.commentary.append'), isEmpty);
+    expect(sink.flushed, flushes, reason: '不切断正在播放的上一句音频');
+
+    // 等第一句自然收尾后，第二条纠错在干净新连接的首帧音频前发出
+    await wait(700);
+    b.pushMicAudio(Uint8List(640));
+    expect(opens, 2);
+    expect(w2.sentOf('session.commentary.append'), isEmpty);
+    expect(w2.prompts.single, contains('手肘低于刚才的位置'));
+    final firstMsgIdx = w2.sent.indexWhere((m) => m['type'] == 'session.item.create');
+    final firstAudioIdx = w2.sent.indexWhere((m) => m['type'] == 'session.input_audio.append');
+    expect(firstMsgIdx, greaterThan(0));
+    expect(firstAudioIdx, greaterThan(firstMsgIdx), reason: '提示必须先于首帧上行音频');
+  });
+
+  test('安全提醒和用户正在说话时，运动纠错不抢话也不发孤儿 commentary.append', () async {
+    final w = _Wire(), sink = FakeSink();
+    final b = QwenLiveBridge(audioSink: sink, transportFactory: transportFor(w),
+        credentialFetch: stubCredential);
+    addTearDown(b.close);
+    await b.connect(systemPrompt: 'Lumi', tools: []);
+    b.noteSetProgress('当前这组');
+    b.sendObservation('安全暂停', respond: true, priority: ObservationPriority.safety);
+    w.voice('先停下', 100);
+    await wait(180);
+    b.sendObservation('肘偏低', respond: true, priority: ObservationPriority.coaching,
+        expiresAt: DateTime.now().add(const Duration(milliseconds: 20)));
+    await wait(700);
+    w.voice('你说吧。', 1600);
+    w.input('我想问一下', 1800);
+    await wait(180);
+    b.sendObservation('手腕向后折', respond: true, priority: ObservationPriority.coaching);
+    expect(w.sentOf('session.commentary.append'), isEmpty);
+    expect(sink.flushed, 0);
+  });
+
   test('Live 合并有效纠错；过期的不送，没播放的不回执', () async {
     final w = _Wire();
     final b = QwenLiveBridge(
@@ -704,11 +735,198 @@ void main() {
     expect(w.sentOf('response.create'), isEmpty);
   });
 
+  for (final interrupted in [false, true]) {
+    test('倒数首拍先于当前确认工具到达：${interrupted ? "用户打断后不能接旧拍" : "同一语音段承接余下两拍"}', () async {
+      final w = _Wire();
+      final b = QwenLiveBridge(transportFactory: transportFor(w), audioSink: FakeSink(), credentialFetch: stubCredential);
+      final m = TrainingStateMachine(initial: TrainingState.prepareReadyCheck);
+      final s = CoachSession(bridge: b, machine: m, orchestrator: Orchestrator(bridge: b, machine: m));
+      addTearDown(() async { await s.dispose(); await b.close(); });
+      final starts = <String>[], replies = <CoachReplyComplete>[];
+      final sub = b.events.where((e) => e is CoachReplyComplete).cast<CoachReplyComplete>().listen(replies.add);
+      addTearDown(sub.cancel);
+      s.onReadyConfirmed = () {
+        m.go(TrainingState.prepareCountdown);
+        s.beginCountdown(onPlaybackStart: starts.add);
+      };
+      await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+      s.askReady(exerciseName: '推胸', firstExerciseOfDay: true, targetReps: 10, totalSets: 1);
+      w.voice('准备好了吗？', 100);
+      await wait(700);
+      w.input('准备好了', 2000);
+      w.voice('好，三', 2300, signalPcm(320 * 48));
+      await wait(190);
+      expect(starts, isEmpty, reason: '未确认之前不能用已播放的三开组');
+      w.tool('this-ready');
+      await wait(0);
+      expect(w.toolOutputs.single['call_id'], 'this-ready');
+      if (interrupted) {
+        await wait(410); // original ASR settles, then the user starts a new turn
+        w.input('等等', 3100);
+      }
+      w.voice('、二、一，开始。', 3500, signalPcm(800 * 48));
+      await wait(2250);
+      final valid = replies.where((r) => starts.contains(r.responseId) &&
+          countdownCues(r.text, r.audioMs) != null);
+      expect(valid, hasLength(interrupted ? 0 : 1));
+      if (!interrupted) {
+        expect(starts, hasLength(1));
+        expect(w.prompts, hasLength(1), reason: '不另叫模型重说一次');
+      }
+    });
+  }
+
+  for (final cancel in [false, true]) {
+    test('首拍仍在首包缓冲时确认：${cancel ? "取消后不回执" : "同段续数，送播前不回执"}', () async {
+      final w = _Wire(), sink = FakeSink();
+      final b = QwenLiveBridge(
+        transportFactory: transportFor(w),
+        audioSink: sink,
+        credentialFetch: stubCredential,
+      );
+      final m = TrainingStateMachine(initial: TrainingState.prepareReadyCheck);
+      final s = CoachSession(
+        bridge: b,
+        machine: m,
+        orchestrator: Orchestrator(bridge: b, machine: m),
+      );
+      addTearDown(() async {
+        await s.dispose();
+        await b.close();
+      });
+      final starts = <String>[],
+          replies = <CoachReplyComplete>[],
+          beats = <CoachCountdownProgress>[];
+      final sub = b.events.listen((e) {
+        if (e is CoachReplyComplete) replies.add(e);
+        if (e is CoachCountdownProgress) beats.add(e);
+      });
+      addTearDown(sub.cancel);
+      s.onReadyConfirmed = () {
+        m.go(TrainingState.prepareCountdown);
+        s.beginCountdown(onPlaybackStart: starts.add);
+      };
+      await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+      s.askReady(
+        exerciseName: '推胸',
+        firstExerciseOfDay: true,
+        targetReps: 10,
+        totalSets: 1,
+      );
+      w.voice('准备好了吗？', 100);
+      await wait(700);
+      w.subtitle('好，', 5520);
+      w.input('准备好了', 5560);
+      w.emit('session.output_transcript.delta', {
+        'delta': '三',
+        'start_ms': 5520,
+        'end_ms': 6000,
+      });
+      final priorWrites = sink.written;
+      w.voice('', 6000, signalPcm(160 * 48));
+      w.tool('buffered-ready');
+      await wait(0);
+      expect(jsonDecode(w.toolOutputs.single['output'] as String)['ok'], true);
+      expect(starts, isEmpty);
+      expect(sink.written, priorWrites);
+      if (cancel) b.cancelCurrentResponse();
+      w.voice('、二、一，开始。', 6160, signalPcm(960 * 48));
+      await wait(2500);
+      if (cancel) {
+        expect(starts, isEmpty);
+        expect(beats, isEmpty);
+        expect(sink.written, priorWrites);
+        return;
+      }
+      final countdown = replies
+          .where((r) => starts.contains(r.responseId))
+          .single;
+      expect(countdownCues(countdown.text, countdown.audioMs), isNotNull);
+      expect(countdown.audioMs, 1120);
+      expect(
+        beats.any(
+          (e) =>
+              e.responseId == countdown.responseId &&
+              e.text == '好，三' &&
+              e.offsetMs == 480,
+        ),
+        isTrue,
+      );
+      expect(w.prompts, hasLength(1));
+    });
+  }
+
+  test('组中背景与纠错在同一批到达：一次前台请求带齐两者，不与配置更新竞争', () async {
+    final w = _Wire();
+    final b = QwenLiveBridge(transportFactory: transportFor(w), audioSink: FakeSink(), credentialFetch: stubCredential);
+    addTearDown(b.close);
+    await b.connect(systemPrompt: 'Lumi', tools: []);
+    b.sendObservation('[观察] 用户希望留意手肘', respond: false);
+    b.sendObservation('[观察] 肘的位置比刚才低', respond: true, priority: ObservationPriority.coaching);
+    await wait(0);
+    expect(w.prompts.single, contains('希望留意手肘'));
+    expect(w.prompts.single, contains('肘的位置比刚才低'));
+    expect(w.sentOf('session.update'), hasLength(1), reason: '只有握手，不再重配整场会话');
+  });
+
+  test('开组进度不重配网关、不催开口，离组不再提上组目标', () async {
+    final w = _Wire();
+    final b = QwenLiveBridge(transportFactory: transportFor(w), audioSink: FakeSink(), credentialFetch: stubCredential);
+    addTearDown(b.close);
+    await b.connect(systemPrompt: 'Lumi', tools: []);
+    b.noteSetProgress('本组目标8次');
+    await wait(10); // the first rep need not arrive in the same microtask
+    expect(w.sentOf('session.update'), hasLength(1));
+    expect(w.prompts, isEmpty);
+    b.sendObservation('肘放低了', respond: true, priority: ObservationPriority.coaching);
+    expect(w.prompts.single, contains('目标8次'));
+    w.voice('肘抬一点。', 100);
+    await wait(700);
+    b.discardTrainingCues();
+    b.sendObservation('手腕往后折', respond: true, priority: ObservationPriority.coaching);
+    expect(w.prompts.last, isNot(contains('目标8次')));
+  });
+
+  test('ready function can narrowly precede the ASR of already-sent audio, never silence or a later turn', () async {
+    final w = _Wire();
+    final b = QwenLiveBridge(transportFactory: transportFor(w), audioSink: FakeSink(), credentialFetch: stubCredential);
+    final m = TrainingStateMachine(initial: TrainingState.prepareReadyCheck);
+    final s = CoachSession(bridge: b, machine: m, orchestrator: Orchestrator(bridge: b, machine: m));
+    addTearDown(() async { await s.dispose(); await b.close(); });
+    final starts = <String>[];
+    s.onReadyConfirmed = () { m.go(TrainingState.prepareCountdown); s.beginCountdown(onPlaybackStart: starts.add); };
+    await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+    s.askReady(exerciseName: '坐姿推胸', firstExerciseOfDay: true, targetReps: 10, totalSets: 1);
+    w.voice('准备好了吗？', 100);
+    await wait(680);
+    b.pushMicAudio(Uint8List(640));
+    w.tool('silence');
+    await wait(0);
+    expect(jsonDecode(w.toolOutputs.last['output'] as String)['ok'], false);
+    b.pushMicAudio(signalPcm(640));
+    w.tool('no-transcription');
+    await wait(860);
+    expect(jsonDecode(w.toolOutputs.last['output'] as String)['ok'], false);
+    expect(m.state, TrainingState.prepareReadyCheck);
+    b.pushMicAudio(signalPcm(640));
+    w.tool('early');
+    await wait(45);
+    expect(m.state, TrainingState.prepareReadyCheck);
+    w.input('就位了，可以开始', 2400);
+    await wait(0);
+    expect(m.state, TrainingState.prepareCountdown);
+    expect(jsonDecode(w.toolOutputs.last['output'] as String)['ok'], true);
+    w.voice('收到，三、二、一，开始！', 3100);
+    await wait(200);
+    expect(starts, hasLength(1));
+    expect(w.prompts, hasLength(1));
+  });
+
   test(
     'Live training: full ready turn, one acknowledgment/countdown, real form-feedback queue',
     () async {
       final w = _Wire(), sink = FakeSink();
-      final decisions = <String>[];
+      final starts = <String>[];
       final b = QwenLiveBridge(
         audioSink: sink,
         transportFactory: transportFor(w),
@@ -721,12 +939,6 @@ void main() {
         bridge: b,
         machine: machine,
         orchestrator: Orchestrator(bridge: b, machine: machine),
-        decideReady: (text, _) async {
-          decisions.add(text);
-          return text == '我可以开始了'
-              ? ReadyDecision.confirm
-              : ReadyDecision.converse;
-        },
       );
       addTearDown(() async {
         await coach.dispose();
@@ -736,7 +948,7 @@ void main() {
       coach.onReadyConfirmed = () {
         confirmations.add('start');
         machine.go(TrainingState.prepareCountdown);
-        coach.beginCountdown();
+        coach.beginCountdown(onPlaybackStart: starts.add);
       };
       await b.connect(systemPrompt: 'Lina', tools: []);
       coach.askReady(
@@ -747,23 +959,22 @@ void main() {
       );
       w.voice('准备好了吗？', 100);
       await wait(700);
-      w.input('准备好了', 1000);
-      w.input('，先等等', 1120);
-      w.voice('三二一', 1200);
-      w.tool('premature');
+      w.input('准备好了，先等等', 1000);
+      w.voice('好，你慢慢调整。', 1200);
       await wait(750);
-      expect(sink.written, 1);
       expect(confirmations, isEmpty);
-      expect(decisions, ['准备好了，先等等']);
-      expect(w.prompts.last, contains('先等等'));
-      w.voice('好，你先调整。', 1400);
-      await wait(650);
+      expect(sink.written, 2);
       w.input('我可以开始了', 2400);
-      w.voice('好。', 2500);
-      await wait(750);
+      w.tool('ready-native'); // Before final ASR, without silence or another model.
+      await wait(0);
       expect(confirmations, ['start']);
-      expect(w.prompts.where((p) => p.contains('同一句话里')), hasLength(1));
-      w.voice('好，我们开始，三、二、一。', 3100);
+      expect(w.toolOutputs.last['call_id'], 'ready-native');
+      expect(w.prompts, hasLength(1), reason: '只有准备问句，工具结果接续同一个回合');
+      expect(starts, isEmpty);
+      w.voice('好，我们开始，三、二、一，开始。', 3100);
+      await wait(200);
+      expect(starts, hasLength(1));
+      await wait(420); // User ASR settles during the audible countdown, not before acceptance.
       machine.go(TrainingState.guiding);
       coach.onPerception(
         const FormErrorEvent(
@@ -777,16 +988,109 @@ void main() {
       coach.onPerception(
         const RepPhaseEvent(2, phase: RepPhase.peak, repIndex: 1),
       );
-      // 同帧 SDK 事件批处理结束，提醒已排队；之后才收到另一轮用户转写。
+      // 同帧 SDK 事件批处理结束，提醒可以立即送出，也可以排在当前语音之后。
       await wait(0);
-      expect(w.prompts.last, isNot(contains('保持手腕中立')));
       w.input('刚才说的我听懂了', 8200); // late ASR must not erase the pending correction
       await wait(750);
       expect(w.prompts.last, contains('保持手腕中立'));
       expect(w.prompts.last, contains('塌腕'));
+      expect(w.prompts.where((p) => p.contains('保持手腕中立')), hasLength(1));
       expect(w.sentOf('response.create'), isEmpty);
     },
   );
+
+  test('双工网关在用户抢话时提前让出话权，排队纠错不会提前关掉正在收听用户暂停口令的连接', () async {
+    final sockets = <_Wire>[];
+    final sink = FakeSink();
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      transportFactory: ({required credential, required model}) async {
+        final w = _Wire();
+        sockets.add(w);
+        scheduleMicrotask(() {
+          w.emit('session.created', {'session': {'id': 's_${sockets.length}'}});
+          w.emit('session.updated', {
+            'session': {
+              'model': 'qwen-audio-4.0-realtime-preview',
+              'voice': 'qingyou',
+              'delegation': {'type': 'client'},
+              'turn_detection': {'type': 'duplex'},
+            },
+          });
+        });
+        return w;
+      },
+      credentialFetch: stubCredential,
+    );
+    final machine = TrainingStateMachine(initial: TrainingState.guiding);
+    final coach = CoachSession(
+      bridge: b,
+      machine: machine,
+      orchestrator: Orchestrator(bridge: b, machine: machine),
+    );
+    var paused = 0;
+    coach.onPauseRequested = () {
+      paused++;
+      machine.go(TrainingState.forcedPause);
+      return true;
+    };
+    addTearDown(() async {
+      await coach.dispose();
+      await b.close();
+    });
+
+    await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+    b.pushMicAudio(Uint8List(640)); // 开启上行音频并预热备用会话
+    await wait(20);
+
+    // 第 1 下塌腕触发开口，切到预热连接
+    b.sendObservation(
+      '[观察] 左手塌腕',
+      respond: true,
+      priority: ObservationPriority.coaching,
+    );
+    final active = sockets[1];
+    active.voice('手腕别向后折，手背和小臂保持', 100);
+    await wait(60);
+
+    // 第 2 下手肘偏低进入排队，同时用户抢话要求暂停（连续人声帧）
+    b.sendObservation(
+      '[观察] 手肘高度偏低',
+      respond: true,
+      priority: ObservationPriority.coaching,
+    );
+    for (var i = 0; i < 5; i++) {
+      b.pushMicAudio(signalPcm(640));
+    }
+
+    // 网关因听到用户开口而提前静音让出话权（先触发本地 ResponseFinished，ASR/工具晚 900ms 才到）
+    await wait(700);
+    expect(
+      active.sentOf('session.close'),
+      isEmpty,
+      reason: '用户刚说完、等待网关返回转写和 pause 工具前，不能提前轮换关掉当前连接',
+    );
+
+    await wait(400);
+    active.input('我先歇会儿，这组等会儿接着来。', 1500);
+    active.emit('session.event', {
+      'event': {
+        'type': 'response.output_item.done',
+        'item': {
+          'type': 'function_call',
+          'status': 'completed',
+          'call_id': 'f0:call_1',
+          'name': 'pause',
+          'arguments': '{}',
+        },
+      },
+    });
+    await wait(20);
+    expect(paused, 1);
+    expect(machine.state, TrainingState.forcedPause);
+    expect(active.toolOutputs, hasLength(1));
+    expect(jsonDecode(active.toolOutputs.single['output'] as String)['ok'], true);
+  });
 }
 
 class _ReachedDial implements Exception {

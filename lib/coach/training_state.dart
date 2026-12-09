@@ -39,7 +39,7 @@ extension TrainingStateRules on TrainingState {
   bool get hasSession => this != TrainingState.completed;
 
   /// 教练能否主动开口。休息、强制暂停、结束后不主动说话；
-  /// 休息间隙每组最多 1 次轻量关心由编排器控制。
+  /// 休息将结束时的页面提醒单独处理。
   bool get coachMaySpeakUnprompted => switch (this) {
     TrainingState.resting ||
     TrainingState.forcedPause ||

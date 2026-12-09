@@ -209,22 +209,6 @@ class MemoryService {
     });
   }
 
-  /// 用户说不再需要某条偏好（如“可以多说点了”）。
-  ///
-  /// 关键词太短（不足 2 个字）会误伤一大片，直接忽略。
-  Future<void> removePreferenceContaining(String keyword) async {
-    final k = keyword.trim();
-    if (k.runes.length < 2) return;
-    await _update((m) {
-      final kept = [
-        for (final n in m.preferences)
-          if (!n.text.contains(k)) n,
-      ];
-      if (kept.length == m.preferences.length) return null;
-      return m.copyWith(preferences: kept);
-    });
-  }
-
   /// 记下身体近况。
   Future<void> addBodyStatus(String text, {MemorySource? source}) async {
     final clean = _clean(text);

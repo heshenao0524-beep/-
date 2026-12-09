@@ -10,6 +10,7 @@ import '../memory/memory_models.dart';
 import '../memory/memory_service.dart';
 import '../memory/profile_loader.dart';
 import '../models/qwen_live_credential.dart';
+import '../voice/audio_route.dart';
 import '../voice/live/audio_sink.dart';
 import '../voice/live/qwen_live_bridge.dart';
 import '../voice/live/pcm_player_sink.dart';
@@ -91,6 +92,7 @@ class CallSession {
     void Function(String)? onSafety,
     void Function()? onMissed,
     String? fallbackNickname,
+    AudioRouteControl? audioRoute,
   }) async {
     final bridge = bridgeFactory != null ? bridgeFactory() : realBridge();
     String? activePrompt;
@@ -119,6 +121,10 @@ class CallSession {
       mic: mic ?? RecordMicInput(),
       mode: mode,
     );
+    // 真麦克风才接管系统声音路由；测试注入的麦克风不碰原生通道。
+    session._route =
+        audioRoute ??
+        (mic == null ? SystemAudioRoute() : const NoopAudioRoute());
 
     // 读档案和记忆，拼提示词。失败只是少信息。
     UserProfile profile = const UserProfile();
@@ -185,6 +191,7 @@ class CallSession {
     }
     controller.markConnected();
     await session._startMic();
+    await session._startRoute();
 
     // 让 Lumi 先开口：提醒来电先提醒，主动打的简短问好。
     bridge.sendObservation(
@@ -213,6 +220,19 @@ class CallSession {
     } catch (_) {}
   }
 
+  AudioRouteControl _route = const NoopAudioRoute();
+
+  /// 麦克风开启（进入通话模式）之后选路由：戴耳机走耳机，不戴走扬声器外放。
+  /// 电话的隐私规则始终按“可能外放”从严，这里只管声音从哪出来。
+  Future<void> _startRoute() async {
+    try {
+      final route = await _route.start((r) {
+        linaLog('call', '通话中声音路由变化：${r.name}');
+      });
+      linaLog('call', '通话声音路由：${route.name}');
+    } catch (_) {}
+  }
+
   bool _muted = false;
   bool get muted => _muted;
 
@@ -227,6 +247,9 @@ class CallSession {
 
   Future<void> dispose() async {
     await _micSub?.cancel();
+    try {
+      await _route.stop();
+    } catch (_) {}
     try {
       await mic.dispose();
     } catch (_) {}

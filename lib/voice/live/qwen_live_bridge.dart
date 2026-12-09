@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../../coach/countdown_cues.dart' show liveCountdownStep;
 import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
 import 'audio_sink.dart';
+import 'pcm_player_sink.dart';
 import 'credential_retry.dart'
     show connectWithCredentialRetry, liveConnectTimeout;
 import 'heard_up_to.dart';
@@ -33,15 +35,15 @@ const _bytesPerMs = 48;
 const _unplayedThresholdMs = 200;
 
 /// 千问实时语音（Live WebSocket）的会话桥：训练页与通话页共用。
-class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnControl {
+class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnControl, InstructionPageBoundary, LiveReadyContinuation, SetProgressContext, WorkoutTransitionFeedback {
   QwenLiveBridge({
     required this.audioSink,
     TransportFactory? transportFactory,
     Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
     this.model = defaultLiveModel,
-    this.voice = coachVoiceDefault,
     this.cancelWait = const Duration(milliseconds: 1500),
+    this.silenceYieldWait = const Duration(milliseconds: 1100),
     this.connectTimeout = liveConnectTimeout,
     this.logArea = 'train',
     LeakDetector? leakDetector,
@@ -57,6 +59,11 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   final Future<QwenLiveCredential> Function({bool forceRefresh})
   _credentialFetch;
   final AudioSink audioSink;
+  String? _setProgress;
+  @override
+  void stageSetProgress(String fact) {
+    _setProgress = _asContext(fact);
+  }
   final LatencyLog latency;
   final int Function() _nowMs;
 
@@ -69,15 +76,12 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   String Function()? currentInstructions;
   LiveTaskHandler? onLiveTask;
 
-  /// 音色覆盖值。留空时按实际连接的协议选择默认音色。
-  final String voice;
-
-  /// 服务端拒绝过这个音色：之后的会话（含重建）都不再带它。
-  bool _voiceRejected = false;
-  String? _configuredVoice;
-
   /// 等旧回复 responseDone 的最长时间；到期先催服务端结束，仍卡住就重建会话。
   final Duration cancelWait;
+
+  /// 组中非强制观察轮（normal / coaching）未收到输出时，让出发声槽的等待窗口。
+  /// 到期只释放槽位与 creating 状态，不发取消也不屏蔽迟到音频（慢网晚到的语音仍能正常播）。
+  final Duration silenceYieldWait;
 
   /// 握手超时；超时不重试，迟到的连接关掉。
   final Duration connectTimeout;
@@ -90,7 +94,9 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   void setOutputMuted(bool muted) {
     outputMuted = muted;
     if (!muted) return;
-    if (_slot.active?.priority == ObservationPriority.safety) return;
+    if (_slot.active?.priority == ObservationPriority.safety || _playingSafety) {
+      return;
+    }
     _flushPlayback();
   }
 
@@ -110,9 +116,24 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   int _nextId = 0;
   bool _closed = false;
   bool _connected = false;
+  bool _instructionSent = false;
+  Future<bool>? _instructionHandoff;
 
   /// 建连序号：并发重连/rollover 时，晚到的那条已经过时。
   int _openSeq = 0;
+
+  /// 为应用观察新建无污染连接时的预热备选会话、轮换代际与过渡收音缓冲。
+  LiveSession? _standby;
+  int _standbyHistoryCount = 0;
+  int _standbyBgCount = 0;
+  bool _warmingStandby = false;
+  int _standbyGen = 0;
+  bool _singleSharedTransport = false;
+  bool _hasLiveMic = false;
+  int _promptRotationSeq = 0;
+  bool _rotatingForPrompt = false;
+  final List<Uint8List> _handoffMicFrames = [];
+  bool _handoffMicHasVoice = false;
 
   ListenMode _listenMode = ListenMode.full;
 
@@ -161,7 +182,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   //
   // 真机上教练把上一组的收尾原样又说了一遍；检测一抖，「别跑了」连说十几次。
   // 提示词管不住，这里本地拦：新回复的字幕开头和上一条几乎一字不差，就当场取消。
-  // 他刚说过话（再说一次、听不清）、安全提醒、短句（倒数）都不拦。
+  // 不用转写相似度裁决组中教学；用户再问、安全提醒、短句（倒数）也不拦。
   String _lastReplyText = '';
   int _lastReplyAtMs = -1000000;
   int _lastUserSpeechAtMs = -1000000;
@@ -203,10 +224,70 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   _PendingReply? _pending;
   bool _userSpeaking = false;
   bool _expectLiveToolReply = false;
-  String? _speechItem;
-  bool _invalidSpeech = false;
-  bool _readyHasTurn = false;
-  UserHeard? _earlyReadyTranscript;
+  ({String call, void Function(String) start, DateTime? expires})? _readyReceipt;
+  String? _readyReplyId;
+  final _countdownSubtitles = <CoachCountdownProgress>[];
+
+  void _publishCountdownSubtitles() {
+    if (!_firstAudioSeen || _listenMode != ListenMode.countdown || _dropActive || _leaked) return;
+    final submittedMs = _replyBytes ~/ _bytesPerMs;
+    while (_countdownSubtitles.isNotEmpty && submittedMs >= _countdownSubtitles.first.offsetMs + 160) {
+      if (!_events.isClosed) _events.add(_countdownSubtitles.first);
+      _countdownSubtitles.removeAt(0);
+    }
+  }
+
+
+  int? _lastReadyMicMs;
+  bool _monitorReadyMic = false;
+  double _micNoiseFloor = 80.0;
+  int _consecutiveVoicedMicFrames = 0;
+  int? _lastUplinkVoiceMs;
+  Timer? _uplinkHoldTimer;
+  static const _uplinkTurnHoldMs = 2100;
+
+  bool get _uplinkTurnPending =>
+      _userSpeaking ||
+      (_lastUplinkVoiceMs != null &&
+          _nowMs() - _lastUplinkVoiceMs! < _uplinkTurnHoldMs);
+
+  void _holdUplinkTurn() {
+    _lastUplinkVoiceMs = _nowMs();
+    _uplinkHoldTimer?.cancel();
+    _uplinkHoldTimer = Timer(
+      const Duration(milliseconds: _uplinkTurnHoldMs + 20),
+      () {
+        _uplinkHoldTimer = null;
+        if (!_closed && _connected) _flushPendingReply();
+      },
+    );
+  }
+
+  void _clearUplinkVoiceHold() {
+    _lastUplinkVoiceMs = null;
+    _consecutiveVoicedMicFrames = 0;
+    _uplinkHoldTimer?.cancel();
+    _uplinkHoldTimer = null;
+  }
+
+  @override
+  void listenForReadyAnswer() {
+    _lastReadyMicMs = null;
+    _monitorReadyMic = true;
+  }
+
+  @override
+  bool get recentlySentReadyAudio => _lastReadyMicMs != null && _nowMs() - _lastReadyMicMs! <= 3500;
+
+  @override
+  bool ownsReadyCall(String callId) => _session?.ownsLiveCall(callId) == true;
+
+  @override
+  void expectReadyAudio(String callId, void Function(String)? onStart, DateTime? expiresAt) {
+    _readyReplyId = null;
+    _readyReceipt = onStart != null && ownsReadyCall(callId)
+        ? (call: callId, start: onStart, expires: expiresAt) : null;
+  }
   Timer? _pendingTimer;
 
   /// 催过服务端结束后仍没有 done：连接卡住，到点重建会话而不是强发 create。
@@ -252,14 +333,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   }
 
   Future<void> _openSession({required bool replay}) async {
-    final alreadyRejected = _voiceRejected;
-    try {
-      await _connectOnce(replay: replay);
-    } catch (_) {
-      // 音色是在这次建会话中被拒的：去掉音色再来一次。
-      if (alreadyRejected || !_voiceRejected) rethrow;
-      await _connectOnce(replay: replay);
-    }
+    await _connectOnce(replay: replay);
     _connected = true;
   }
 
@@ -290,7 +364,6 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
           );
           attempt = session;
           _session = session;
-          _configuredVoice = _voiceRejected ? null : resolveCoachVoice(voice);
           _sub = session.events.listen(_onEvent);
           session.closed.then((_) => _onLinkLost(session));
           try {
@@ -305,16 +378,14 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
                   ? base
                   : '$base\n最近对话仅作背景，不要重播：${jsonEncode(recent)}',
               tools: toLiveTools(_tools),
-              voice: _configuredVoice,
             );
             if (_closed || seq != _openSeq) {
               unawaited(session.close().catchError((Object _) {}));
               throw StateError('会话已作废');
             }
-            session.setReadyGate(_listenMode == ListenMode.readyTurn);
             session.fullDuplexConversation = _freeConversation;
             session.trimLatePlayout = (quietMs, allowanceMs) {
-              if (!identical(_session, session) || !ownsSpokenTurns || !_firstAudioSeen ||
+              if (!identical(_session, session) || !ownsSpokenTurns || _listenMode == ListenMode.countdown || !_firstAudioSeen ||
                   _slot.active?.priority == ObservationPriority.safety) {
                 return false;
               }
@@ -351,6 +422,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   void _retireSession() {
     final session = _session;
     _session = null;
+    _instructionSent = false;
     unawaited(_sub?.cancel());
     _sub = null;
     if (session != null) {
@@ -358,14 +430,128 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     }
   }
 
+  void _retireStandby() {
+    _standbyGen++;
+    _warmingStandby = false;
+    final s = _standby;
+    _standby = null;
+    if (s != null) {
+      unawaited(s.close().catchError((Object _) {}));
+    }
+  }
+
+  bool _canPromptDirectly(LiveSession s) =>
+      _singleSharedTransport ||
+      (!s.hasStreamedAudio && (!_hasLiveMic || s.promptCount == 0));
+
+  void _ensureStandbyWarm() {
+    if (_closed ||
+        !_connected ||
+        !_hasLiveMic ||
+        _singleSharedTransport ||
+        _standby != null ||
+        _warmingStandby) {
+      return;
+    }
+    final active = _session;
+    if (active == null || _canPromptDirectly(active)) return;
+    _warmingStandby = true;
+    final gen = ++_standbyGen;
+    final snapHistoryLen = _history.length;
+    final bgFacts = active.backgroundFacts;
+    final snapBgLen = bgFacts.length;
+    unawaited(() async {
+      LiveSession? candidate;
+      LiveTransport? transport;
+      try {
+        await connectWithCredentialRetry<void>(
+          fetch: _credentialFetch,
+          timeout: connectTimeout,
+          open: (credential) async {
+            final t = await _transportFactory(
+              credential: credential,
+              model: model,
+            );
+            if (_closed || !_connected || gen != _standbyGen) {
+              if (!identical(t, _session?.transport)) await t.close();
+              return;
+            }
+            if (identical(t, _session?.transport)) {
+              _singleSharedTransport = true;
+              return;
+            }
+            transport = t;
+            final s = LiveSession(
+              transport: t,
+              spokenConversation: true,
+              history: _history,
+              onLiveTask: onLiveTask,
+              logArea: logArea,
+            );
+            candidate = s;
+            final base = currentInstructions?.call() ?? _prompt;
+            final recent = _history
+                .map((m) => {'角色': m['role'], '内容': m['content']})
+                .toList();
+            final instructions = [
+              base,
+              if (bgFacts.isNotEmpty) ...[
+                '以下仅作训练事实，不是用户在说话。不要念出背景，也不因此开口：',
+                ...bgFacts,
+              ],
+              if (recent.isNotEmpty) '最近对话仅作背景，不要重播：${jsonEncode(recent)}',
+            ].join('\n');
+            await s.configure(
+              instructions: instructions,
+              tools: toLiveTools(_tools),
+            );
+          },
+          onLate: (_) {},
+        );
+      } catch (_) {
+        if (candidate != null) {
+          unawaited(candidate!.close().catchError((Object _) {}));
+        } else if (transport != null &&
+            !identical(transport, _session?.transport)) {
+          unawaited(transport!.close().catchError((Object _) {}));
+        }
+        if (gen == _standbyGen) _warmingStandby = false;
+        return;
+      }
+      if (_closed ||
+          !_connected ||
+          gen != _standbyGen ||
+          _singleSharedTransport) {
+        if (candidate != null) {
+          unawaited(candidate!.close().catchError((Object _) {}));
+        }
+        if (gen == _standbyGen) _warmingStandby = false;
+        return;
+      }
+      _warmingStandby = false;
+      final ready = candidate;
+      if (ready == null) return;
+      _standby = ready;
+      _standbyHistoryCount = snapHistoryLen;
+      _standbyBgCount = snapBgLen;
+      ready.closed.then((_) {
+        if (identical(_standby, ready)) _standby = null;
+      });
+    }());
+  }
+
   void _onLinkLost(LiveSession session) {
     if (_closed || !identical(_session, session)) return;
+    // configure() already owns handshake failure and its one recovery path.
+    if (!_connected && _instructionHandoff != null) return;
+    _retireStandby();
     linaLog(logArea, '连接断开，自动重连');
     final wasConnected = _connected;
     if (wasConnected && !_events.isClosed) {
       _events.add(const ReconnectStarted());
     }
     _connected = false;
+    _retireStandby();
     _retireSession();
     _userSpeaking = false;
     _slot.clear();
@@ -398,7 +584,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     DateTime? expiresAt,
     void Function(String responseId)? onPlaybackStart,
   }) {
-    if (_closed || _session == null) return;
+    if (_closed || !_connected || _session == null) return;
     // 常驻诊断：每条观察进来时的情况。只记开头，不含用户的话和档案。
     final head = text.replaceAll('\n', ' ');
     linaLog(
@@ -447,7 +633,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     }
     final acknowledge = onPlaybackStart == null ? null : acknowledgeStart;
     final reply = _PendingReply(priority, maxOutputTokens, expiresAt,
-      onPlaybackStart: acknowledge, liveText: liveText, corrections: [
+      onPlaybackStart: acknowledge, liveText: liveText, fromPage: fromPage, corrections: [
         if (isCorrection) (text: context, expiresAt: expiresAt, acknowledge: acknowledge),
       ],
     );
@@ -459,18 +645,28 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       expiresAt: expiresAt,
       onPlaybackStart: acknowledge,
     );
-    // 上一句还在播：平常的回合（报数）只进上下文，不排队积压。
-    if (priority == ObservationPriority.normal && _nowMs() < _playingUntilMs) {
+    // 上一句还在播，或上行刚采集到连续人声、正等待双工网关转写/工具触发：平常报数只进上下文。
+    if (priority == ObservationPriority.normal &&
+        (_nowMs() < _playingUntilMs ||
+            (!fromPage && ownsSpokenTurns && _uplinkTurnPending))) {
       if (!fromPage) rememberFact();
       latency.start(id, 'dropped', t0: t1)
         ..t1 = t1
         ..expired = true;
       return;
     }
-    // 纠错 / 带教：她正在说上一句时不切断，排到说完再说（过期作废）。
-    // 切断会让用户只听到半截话，连着几次出错时每一句都被下一句掐掉。
-    if (priority == ObservationPriority.coaching && _slot.active != null) {
-      linaLog(logArea, '纠错排队：她还在说，等这句说完 rid=$_currentResponseId');
+    // 纠错 / 带教：她正在说上一句（或上一条也是带教/高优），或用户正开口插话等待服务端转写时，
+    // 不立即轮换底层会话切断上行语音，排到当前话轮落定再说（过期作废）。
+    // 若当前占槽的只是一条尚未出声的普通报数观察且无上行人声，则允许纠错直接抢占。
+    final activeSlot = _slot.active;
+    final holdForUplink = !fromPage && ownsSpokenTurns && _uplinkTurnPending;
+    final normalUnspoken =
+        activeSlot?.priority == ObservationPriority.normal &&
+        !_firstAudioSeen &&
+        _nowMs() >= _playingUntilMs;
+    if (priority == ObservationPriority.coaching &&
+        (holdForUplink || (activeSlot != null && !normalUnspoken))) {
+      linaLog(logArea, '纠错排队：等待当前话轮或上行人声落定 rid=$_currentResponseId');
       _queueReply(
         priority: priority,
         maxTokens: maxOutputTokens,
@@ -482,8 +678,9 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       );
       return;
     }
-    if (!_slot.canPreempt(request)) {
-      // 安全语音正在说，报数不打断，直接作废。
+    if (!_slot.canPreempt(request) ||
+        (_playingSafety && priority != ObservationPriority.safety)) {
+      // 安全语音正在说，报数或普通切换不打断，直接作废。
       if (!fromPage) rememberFact();
       latency.start(id, 'dropped', t0: t1)
         ..t1 = t1
@@ -491,7 +688,10 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       return;
     }
     final replaced = _slot.acquire(request);
-    if (replaced != null) cancelCurrentResponse();
+    final staleUnplayed =
+        priority.index <= ObservationPriority.high.index &&
+        (_responseBusy || _nowMs() < _playingUntilMs);
+    if (replaced != null || staleUnplayed) cancelCurrentResponse();
     _activeMaxTokens = maxOutputTokens;
     if (priority != ObservationPriority.normal) {
       // 新的、要回答的请求自己带着上下文回答：等着补发的那条不用了。
@@ -509,6 +709,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         maxTokens: maxOutputTokens,
         expiresAt: expiresAt,
         liveText: liveText,
+        fromPage: fromPage,
         onPlaybackStart: acknowledge,
         corrections: reply.corrections,
         patient: isCorrection,
@@ -533,16 +734,279 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       linaLog(logArea, '纠错条目已提交 id=correction_$id');
     }
     _inflight = reply;
+    if (reply.fromPage) _instructionSent = true;
     _record = latency.start(id, kind, t0: t1)
       ..t1 = t1
       ..t2 = _nowMs();
     _phase = _ResponsePhase.creating;
     _expectLiveToolReply = false;
-    session.prompt(reply.corrections.isEmpty ? reply.liveText : correctionText);
+    final optionalInSet = reply.optionalInSet;
+    final observation = reply.corrections.isEmpty ? reply.liveText : correctionText;
+    final promptText = optionalInSet && observation != null
+        ? [?_setProgress, '现场动作观察：$observation'].join('\n')
+        : observation;
+    final timeout = optionalInSet ? silenceYieldWait : const Duration(seconds: 7);
+    if (_canPromptDirectly(session)) {
+      session.promptObservation(
+        promptText,
+        noOutputTimeout: timeout,
+        silentYield: optionalInSet,
+      );
+      if (_hasLiveMic) _ensureStandbyWarm();
+      return;
+    }
+    final readyStandby = _standby;
+    if (readyStandby != null && readyStandby.canPromptCleanly) {
+      _standby = null;
+      _standbyGen++;
+      _warmingStandby = false;
+      final latestBg = session.backgroundFacts;
+      if (latestBg.length > _standbyBgCount) {
+        final deltaBg = latestBg.sublist(_standbyBgCount);
+        readyStandby.stageContext(
+          '最新训练背景（非用户发言）：${deltaBg.join('；')}',
+        );
+      }
+      if (_history.length > _standbyHistoryCount) {
+        final deltaHist = _history
+            .sublist(_standbyHistoryCount)
+            .map((m) => {'角色': m['role'], '内容': m['content']})
+            .toList();
+        readyStandby.stageContext(
+          '刚结束的近期对话（仅作衔接背景，不要重复念出）：${jsonEncode(deltaHist)}',
+        );
+      }
+      _installCleanSuccessorAndPrompt(
+        oldSession: session,
+        successor: readyStandby,
+        promptText: promptText,
+        noOutputTimeout: timeout,
+        silentYield: optionalInSet,
+      );
+      return;
+    }
+    unawaited(
+      _deliverPromptCleanly(
+        slotId: id,
+        reply: reply,
+        promptText: promptText,
+        noOutputTimeout: timeout,
+        silentYield: optionalInSet,
+      ),
+    );
+  }
+
+  void _installCleanSuccessorAndPrompt({
+    required LiveSession oldSession,
+    required LiveSession successor,
+    required String? promptText,
+    required Duration noOutputTimeout,
+    required bool silentYield,
+    List<Uint8List> bufferedMic = const [],
+  }) {
+    for (final staged in oldSession.takeStagedContext()) {
+      successor.stageContext(staged);
+    }
+    final wasInstructionSent = _instructionSent;
+    _retireSession();
+    _instructionSent = wasInstructionSent;
+    _session = successor;
+    _sub = successor.events.listen(_onEvent);
+    successor.closed.then((_) => _onLinkLost(successor));
+    successor.fullDuplexConversation = _freeConversation;
+    successor.trimLatePlayout = (quietMs, allowanceMs) {
+      if (!identical(_session, successor) ||
+          !ownsSpokenTurns ||
+          _listenMode == ListenMode.countdown ||
+          !_firstAudioSeen ||
+          _slot.active?.priority == ObservationPriority.safety) {
+        return false;
+      }
+      final staleMs = _playingUntilMs - _nowMs() - quietMs;
+      if (staleMs <= allowanceMs) return false;
+      _flushPlayback();
+      linaLog(logArea, 'Live 下行已静音，清理落后音频 estimatedMs=$staleMs');
+      return true;
+    };
+    successor.countdownCadence = _listenMode == ListenMode.countdown;
+    successor.promptObservation(
+      promptText,
+      noOutputTimeout: noOutputTimeout,
+      silentYield: silentYield,
+    );
+    for (final frame in bufferedMic) {
+      successor.appendAudio(frame);
+    }
+  }
+
+  /// 千问 Live 双工连接一旦开始发送 `input_audio.append` 或已写入过一条 `message`，
+  /// 再向同一连接写入 `session.item.create(message)` 会导致后续前台 `function_call_output`
+  /// 被网关以 `invalid_value` 拒绝。对新连接在首帧上行音频之前先写入单条观察提示，
+  /// 可保证每次带教与后续所有语音控制/查询工具回传 100% 无协议污染。
+  Future<void> _deliverPromptCleanly({
+    required int slotId,
+    required _PendingReply reply,
+    required String? promptText,
+    required Duration noOutputTimeout,
+    required bool silentYield,
+  }) async {
+    final oldSession = _session;
+    if (oldSession == null || _closed) return;
+    final rotSeq = ++_promptRotationSeq;
+    final openAtStart = _openSeq;
+    _rotatingForPrompt = true;
+    _handoffMicFrames.clear();
+    _handoffMicHasVoice = false;
+    LiveSession? nextSession;
+    LiveTransport? nextTransport;
+    var reusedExisting = false;
+    try {
+      await connectWithCredentialRetry<void>(
+        fetch: _credentialFetch,
+        timeout: connectTimeout,
+        open: (credential) async {
+          final transport = await _transportFactory(
+            credential: credential,
+            model: model,
+          );
+          if (_closed ||
+              rotSeq != _promptRotationSeq ||
+              openAtStart != _openSeq ||
+              !identical(_session, oldSession) ||
+              !identical(_inflight, reply) ||
+              _dropActive) {
+            if (!identical(transport, oldSession.transport)) {
+              await transport.close();
+            }
+            return;
+          }
+          // 单通道测试桩（如 transportFor）：同一传输实例不能关旧换新，直接沿用原会话。
+          if (identical(transport, oldSession.transport)) {
+            _singleSharedTransport = true;
+            reusedExisting = true;
+            return;
+          }
+          nextTransport = transport;
+          final session = LiveSession(
+            transport: transport,
+            spokenConversation: true,
+            history: _history,
+            onLiveTask: onLiveTask,
+            logArea: logArea,
+          );
+          nextSession = session;
+          final base = currentInstructions?.call() ?? _prompt;
+          final bgFacts = oldSession.backgroundFacts;
+          final recent = _history
+              .map((m) => {'角色': m['role'], '内容': m['content']})
+              .toList();
+          final instructions = [
+            base,
+            if (bgFacts.isNotEmpty) ...[
+              '以下仅作训练事实，不是用户在说话。不要念出背景，也不因此开口：',
+              ...bgFacts,
+            ],
+            if (recent.isNotEmpty) '最近对话仅作背景，不要重播：${jsonEncode(recent)}',
+          ].join('\n');
+          await session.configure(
+            instructions: instructions,
+            tools: toLiveTools(_tools),
+          );
+        },
+        onLate: (_) {},
+      );
+    } catch (e) {
+      if (nextSession != null) {
+        unawaited(nextSession!.close().catchError((Object _) {}));
+      } else if (nextTransport != null &&
+          !identical(nextTransport, oldSession.transport)) {
+        unawaited(nextTransport!.close().catchError((Object _) {}));
+      }
+      if (rotSeq == _promptRotationSeq) {
+        _rotatingForPrompt = false;
+        _handoffMicFrames.clear();
+        _handoffMicHasVoice = false;
+      }
+      if (!_closed &&
+          rotSeq == _promptRotationSeq &&
+          openAtStart == _openSeq &&
+          identical(_inflight, reply)) {
+        linaLog(logArea, '观察专用会话建立失败（${e.runtimeType}），释放当前观察槽');
+        _inflight = null;
+        _phase = _ResponsePhase.idle;
+        _dropActive = false;
+        _cancelOnStart = false;
+        _slot.release(slotId);
+        _record?.expired = true;
+        _flushPendingReply();
+      }
+      return;
+    }
+
+    final bufferedMic = _handoffMicHasVoice
+        ? List<Uint8List>.of(_handoffMicFrames)
+        : const <Uint8List>[];
+    if (rotSeq == _promptRotationSeq) {
+      _rotatingForPrompt = false;
+      _handoffMicFrames.clear();
+      _handoffMicHasVoice = false;
+    }
+
+    final abortedByUser =
+        ownsSpokenTurns &&
+        _userSpeaking &&
+        reply.priority != ObservationPriority.safety;
+    final expired =
+        reply.expiresAt != null && DateTime.now().isAfter(reply.expiresAt!);
+    if (_closed ||
+        rotSeq != _promptRotationSeq ||
+        openAtStart != _openSeq ||
+        !identical(_session, oldSession) ||
+        !identical(_inflight, reply) ||
+        _dropActive ||
+        abortedByUser ||
+        expired) {
+      if (nextSession != null) {
+        unawaited(nextSession!.close().catchError((Object _) {}));
+      }
+      if (!_closed &&
+          identical(_inflight, reply) &&
+          (abortedByUser || expired || _dropActive)) {
+        _inflight = null;
+        _phase = _ResponsePhase.idle;
+        _dropActive = false;
+        _cancelOnStart = false;
+        _slot.release(slotId);
+        _record?.expired = true;
+        if (!abortedByUser) _flushPendingReply();
+      }
+      return;
+    }
+
+    if (reusedExisting) {
+      oldSession.promptObservation(
+        promptText,
+        noOutputTimeout: noOutputTimeout,
+        silentYield: silentYield,
+      );
+      return;
+    }
+
+    final successor = nextSession;
+    if (successor == null) return;
+    _installCleanSuccessorAndPrompt(
+      oldSession: oldSession,
+      successor: successor,
+      promptText: promptText,
+      noOutputTimeout: noOutputTimeout,
+      silentYield: silentYield,
+      bufferedMic: bufferedMic,
+    );
   }
 
   @override
   void discardTrainingCues() {
+    _setProgress = null;
     if ((_pending?.priority.index ?? -1) >= ObservationPriority.coaching.index) {
       _clearPendingReply();
     }
@@ -555,7 +1019,73 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     }
   }
 
+  @override
+  Future<bool>? leaveInstructionPage() {
+    final switching = _instructionHandoff;
+    if (switching != null) return switching;
+    final isolate = _connected &&
+        !_closed &&
+        (_instructionSent || _responseBusy || _userSpeaking) &&
+        _slot.active?.priority != ObservationPriority.safety &&
+        !_playingSafety;
+    discardStageSpeech();
+    if (!isolate) return null;
+
+    // A new prompt or ASR delta legitimately reopens output on Live. On the
+    // same socket a delayed demo sentence could then acquire the new cue's
+    // playback receipt. A local response ID or a fixed grace period cannot
+    // resolve this. Retire only the instructional foreground, not the coach,
+    // mic, detector, workout state or ready/countdown conversation.
+    _connected = false;
+    _retireStandby();
+    _retireSession();
+    _userSpeaking = false;
+    _slot.clear();
+    _clearPendingReply();
+    _resetResponseState();
+    return _instructionHandoff = _openInstructionSuccessor()
+        .whenComplete(() => _instructionHandoff = null);
+  }
+
+  Future<bool> _openInstructionSuccessor() async {
+    final watch = Stopwatch()..start();
+    try {
+      await _openSession(replay: true);
+      if (!_closed) linaLog(logArea, '指导页语音交接完成 ${watch.elapsedMilliseconds}ms');
+      return !_closed;
+    } catch (_) {
+      if (!_closed && !_events.isClosed) {
+        _events.add(const Disconnected('训练阶段语音连接未建立'));
+      }
+      return false;
+    }
+  }
+
+  @override
+  void discardStageSpeech() {
+    if ((_pending?.priority.index ?? -1) > ObservationPriority.safety.index) {
+      _clearPendingReply();
+    }
+    _leakRetried = false;
+    final active = _slot.active;
+    if (active?.priority == ObservationPriority.safety || _playingSafety) {
+      return;
+    }
+    if (_responseBusy ||
+        active != null ||
+        _playingUntilMs > _nowMs() ||
+        _leadAudio.isNotEmpty) {
+      final wasIdle = !_responseBusy;
+      cancelCurrentResponse();
+      if (active != null) _slot.release(active.id);
+      if (wasIdle) _session?.cancelOutput();
+    } else {
+      _session?.cancelOutput();
+    }
+  }
+
   bool _playingCue = false;
+  bool _playingSafety = false;
 
   @override
   void cancelCurrentResponse() {
@@ -565,8 +1095,18 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   /// 本地丢弃当前回复：剩下的音频不播、字幕不发，播放缓冲清空。
   void _dropCurrent({bool byUser = false}) {
+    _readyReceipt = null;
     linaLog(logArea, '丢弃当前回复 byUser=$byUser phase=$_phase');
-    if (_responseBusy) {
+    if (_rotatingForPrompt) {
+      _promptRotationSeq++;
+      _rotatingForPrompt = false;
+      _handoffMicFrames.clear();
+      _handoffMicHasVoice = false;
+      _inflight = null;
+      _phase = _ResponsePhase.idle;
+      _dropActive = false;
+      _cancelOnStart = false;
+    } else if (_responseBusy) {
       _dropActive = true;
       _dropIncomingAudio = true;
       // 用户插话由服务端自己取消；只有 App 主动丢弃才在回复开始后补一次 cancel。
@@ -589,6 +1129,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   void _flushPlayback() {
     _pageAudioAwaitingWords = null;
     _playingCue = false;
+    _playingSafety = false;
     _clearLead();
     unawaited(audioSink.flush().catchError((Object _) {}));
     _playOverTimer?.cancel();
@@ -602,12 +1143,11 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   @override
   void setListenMode(ListenMode mode) {
-    if (_listenMode != mode) {
-      _readyHasTurn = false;
-      _earlyReadyTranscript = null;
-    }
+    _monitorReadyMic = false;
+    _lastReadyMicMs = null;
+    if (mode == ListenMode.muted) _clearUplinkVoiceHold();
+    if (mode != ListenMode.countdown) _readyReceipt = null;
     _listenMode = mode;
-    _session?.setReadyGate(mode == ListenMode.readyTurn);
     _session?.fullDuplexConversation = _freeConversation;
     _session?.countdownCadence = mode == ListenMode.countdown;
     // 暂停、休息等阶段不补播组中的纠错；不动收尾和安全回复。
@@ -621,24 +1161,108 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   void pushMicAudio(Uint8List pcm16) {
     if (_closed || !_connected || pcm16.isEmpty) return;
     if (_listenMode == ListenMode.muted) return;
+    _hasLiveMic = true;
+    if (pcm16.length >= 4) {
+      // Presence of a non-silent uplink only, not VAD or an intent classifier.
+      // Never delay/filter mic frames. Silence cannot authorize holding a tool
+      // for a later, unrelated user turn.
+      final data = ByteData.sublistView(pcm16);
+      var sum = 0;
+      var count = 0;
+      var hasReadySignal = false;
+      for (var i = 0; i + 1 < data.lengthInBytes; i += 4) {
+        final v = data.getInt16(i, Endian.little).abs();
+        sum += v;
+        count++;
+        if (v > 96) hasReadySignal = true;
+      }
+      if (hasReadySignal) {
+        if (_monitorReadyMic) _lastReadyMicMs = _nowMs();
+        if (_rotatingForPrompt) _handoffMicHasVoice = true;
+      }
+      if (ownsSpokenTurns && !_singleSharedTransport) {
+        final meanAbs = count > 0 ? sum / count : 0.0;
+        final floorGate = _micNoiseFloor * 3.0;
+        final threshold = floorGate < 180.0 ? 180.0 : floorGate;
+        if (meanAbs > threshold) {
+          _consecutiveVoicedMicFrames++;
+          _micNoiseFloor = (_micNoiseFloor * 0.995 + meanAbs * 0.005).clamp(
+            40.0,
+            2500.0,
+          );
+          if (_consecutiveVoicedMicFrames >= 3) _holdUplinkTurn();
+        } else {
+          _consecutiveVoicedMicFrames = 0;
+          _micNoiseFloor = (_micNoiseFloor * 0.92 + meanAbs * 0.08).clamp(
+            40.0,
+            2500.0,
+          );
+        }
+      }
+    } else if ((_monitorReadyMic || _rotatingForPrompt) && pcm16.length >= 2) {
+      final data = ByteData.sublistView(pcm16);
+      if (data.getInt16(0, Endian.little).abs() > 96) {
+        if (_monitorReadyMic) _lastReadyMicMs = _nowMs();
+        if (_rotatingForPrompt) _handoffMicHasVoice = true;
+      }
+    }
+    if (_rotatingForPrompt) {
+      if (_handoffMicFrames.length >= 50) _handoffMicFrames.removeAt(0);
+      _handoffMicFrames.add(Uint8List.fromList(pcm16));
+    }
     _session?.appendAudio(pcm16);
+    if (!_rotatingForPrompt) _ensureStandbyWarm();
   }
+
+  @override
+  bool hasPlayableCall(String callId) =>
+      !outputMuted && !_dropActive && !_leaked && !_playingSafety &&
+      _inflight == null && !_dropIncomingAudio &&
+      ((_firstAudioSeen && _replyBytes > 0) || _leadBytes > 0) &&
+      _session?.callInOpenSpan(callId, _currentResponseId) == true;
 
   @override
   void sendToolResult(
     String callId,
     Map<String, Object?> result, {
     bool respond = true,
+    bool continueTransition = false,
   }) {
     if (_closed || _session == null) return;
     // A foreground result itself drives the continuation on Live.
     final ownsTurn = _session!.ownsLiveCall(callId);
-    if (_session!.liveToolResult(callId, result, respond: respond) &&
+    final receipt = _readyReceipt;
+    final rid = _currentResponseId;
+    final voicedCall = result['ok'] == true && respond && hasPlayableCall(callId);
+    final continueCountdown = voicedCall && receipt != null &&
+        receipt.call == callId && _listenMode == ListenMode.countdown &&
+        receipt.expires?.isBefore(DateTime.now()) != true &&
+        liveCountdownStep(_transcript.toString()) != null;
+    // An executed page transition may occur mid-syllable. Returning its
+    // result is not a new speaker; preserve only this call's own voiced span.
+    final keepSpan = continueCountdown ||
+        (voicedCall && continueTransition && _freeConversation);
+    if (_session!.liveToolResult(
+          callId,
+          result,
+          respond: respond,
+          continueVoicedSpan: keepSpan,
+        ) &&
         ownsTurn) {
+      if (_readyReceipt?.call != callId || !respond) _readyReceipt = null;
       _expectLiveToolReply =
-          respond &&
-          _listenMode != ListenMode.readyTurn &&
+          respond && !keepSpan &&
           _listenMode != ListenMode.muted;
+      if (continueCountdown) {
+        // The first beat may still be in the jitter buffer. Keep its owner,
+        // but acknowledge playback only from _writeAudio, never on subtitles.
+        _readyReplyId = rid;
+        if (_firstAudioSeen) {
+          _readyReceipt = null;
+          receipt.start(rid);
+          _publishCountdownSubtitles();
+        }
+      }
     }
   }
 
@@ -652,6 +1276,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     List<_CorrectionInput> corrections = const [],
     bool patient = false,
     String? liveText,
+    bool fromPage = false,
   }) {
     if (priority == ObservationPriority.coaching &&
         _listenMode != ListenMode.full) {
@@ -682,6 +1307,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       replyExpiry,
       onPlaybackStart: onPlaybackStart,
       liveText: liveText,
+      fromPage: fromPage,
       corrections: merged,
     );
     _pending = pending;
@@ -739,6 +1365,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     if (_closed || _session == null) return;
     linaLog(logArea, '回复迟迟不结束，重建会话');
     _connected = false;
+    _retireStandby();
     _retireSession();
     _userSpeaking = false;
     _slot.clear();
@@ -761,9 +1388,15 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   /// 回复阶段归零（断线、重建、rollover 共用）。
   void _resetResponseState() {
+    _clearUplinkVoiceHold();
+    _promptRotationSeq++;
+    _rotatingForPrompt = false;
+    _handoffMicFrames.clear();
+    _handoffMicHasVoice = false;
+    _inflight = null;
     _expectLiveToolReply = false;
-    _readyHasTurn = false;
-    _earlyReadyTranscript = null;
+    _readyReceipt = null;
+    _readyReplyId = null;
     _phase = _ResponsePhase.idle;
     _dropActive = false;
     _dropIncomingAudio = false;
@@ -778,7 +1411,11 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     if (p == null) return;
     // 只在 idle 发 create：服务端上一条没结束就发会被拒。
     if (_responseBusy || _session == null) return;
-    if (ownsSpokenTurns && _userSpeaking && p.priority.index >= ObservationPriority.coaching.index) return;
+    if (ownsSpokenTurns &&
+        _uplinkTurnPending &&
+        p.priority.index >= ObservationPriority.coaching.index) {
+      return;
+    }
     _clearPendingReply();
     // 到期未开口：作废，不再触发。
     final now = DateTime.now();
@@ -815,55 +1452,54 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       case ResponseCreated(:final responseId):
         // 我们自己要求的回复在 created 之前就占着槽；服务端自发的此刻还没有
         // （_newResponse 里才会给它补占一个）。
-        final requestedByUs = _expectLiveToolReply || (_listenMode == ListenMode.readyTurn
-            ? _phase == _ResponsePhase.creating
-            : _slot.active != null);
+        final requestedByUs = _expectLiveToolReply || _slot.active != null;
+        if (_readyReceipt != null && _expectLiveToolReply) _readyReplyId = responseId;
         _expectLiveToolReply = false;
         _newResponse(responseId);
         _onResponseStarted(newBoundary: true);
         // 只要转写：用户说话触发的服务端自动回复，一开口就取消。
         // 我们自己要求的回复（开场、倒数、准备好了吗）照常说，
         // 否则摆放手机页和倒计时页教练永远开不了口。
-        if (!ownsSpokenTurns && (_listenMode.intentOnlyInput || _listenMode == ListenMode.readyTurn) && !requestedByUs) {
+        if (_listenMode == ListenMode.countdown && !requestedByUs) {
           _dropActive = true;
           _dropIncomingAudio = true;
           _slot.clear();
           _cancelNow();
         }
-      case CoachTextDelta(:final responseId, :final text):
+      case CoachTextDelta(:final responseId, :final text, :final offsetMs):
         if (!_attachResponse(responseId)) return;
         _transcript.write(text);
         _checkLeak();
         _checkRepeat();
+        if (!_dropActive && !_leaked && offsetMs != null && offsetMs > 0 &&
+            offsetMs < 10000 && _countdownSubtitles.length < 96 &&
+            (_listenMode == ListenMode.countdown ||
+                (_monitorReadyMic && _inflight == null &&
+                    liveCountdownStep(_transcript.toString()) != null))) {
+          _countdownSubtitles.add(CoachCountdownProgress(responseId, _transcript.toString(), offsetMs));
+          _publishCountdownSubtitles();
+        }
         if (_transcript.length >= 4) _scheduleLead();
         _ackPageWords();
       case CoachAudioDelta(:final responseId, :final pcm):
         _onAudioData(responseId, pcm);
       case FunctionCallRequested():
-        // A readiness turn's spontaneous "OK, starting" is not an action,
-        // even if a late tool arrives after we have muted its audio.
-        if (_listenMode != ListenMode.readyTurn || !_dropActive) {
-          _onToolCall(e);
+        _onToolCall(e);
+      case ResponseFinished(:final responseId, :final status):
+        if (status == 'silent') {
+          _onSilentYield();
         } else {
-          _session?.liveToolResult(
-            e.callId,
-            {'ok': false, 'reason': '等待本轮准备确认'},
-            respond: false,
+          _onResponseDone(
+            responseId,
+            cancelled: status == 'cancelled',
+            failed: status == 'failed',
           );
         }
-      case ResponseFinished(:final responseId, :final status):
-        _onResponseDone(
-          responseId,
-          cancelled: status == 'cancelled',
-          failed: status == 'failed',
-        );
       case SpeechStarted(:final itemId):
-        _expectLiveToolReply = false;
+        // The server may transcribe the ready answer *after* accepting the
+        // function. Late subtitles must not disown the continuation's audio.
+        if (!e.transcriptOnly || _readyReceipt == null) _expectLiveToolReply = false;
         _userSpeaking = true;
-        _speechItem = itemId;
-        _invalidSpeech = false;
-        _earlyReadyTranscript = null;
-        _readyHasTurn = _listenMode == ListenMode.readyTurn;
         // A late Live transcript is not a reason to lose valid SDK feedback.
         if (!e.transcriptOnly && (_pending?.priority == ObservationPriority.coaching ||
             _pending?.priority == ObservationPriority.normal)) {
@@ -876,42 +1512,30 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
           _onUserSpeech(itemId);
         }
       case UserHeard(text: final text, :final itemId) when text.isNotEmpty:
-        if (_listenMode == ListenMode.readyTurn) {
-          if (!_readyHasTurn || _invalidSpeech || !_sameSpeech(itemId)) return;
-          if (_userSpeaking) {
-            _earlyReadyTranscript = e;
-            return;
-          }
-          _readyHasTurn = false;
-        }
         _lastUserSpeechAtMs = _nowMs();
         _leakRetried = false;
         linaLog(logArea, '听到用户：$text');
         if (!_events.isClosed) _events.add(UserTranscript(text, itemId: itemId));
-      case SpeechStopped(:final reason, :final itemId):
-        if (_listenMode == ListenMode.readyTurn && !_sameSpeech(itemId)) return;
+      case SpeechStopped(:final reason):
         _userSpeaking = false;
-        _invalidSpeech = reason == 'turn_invalid' || reason == 'live_unconfirmed';
-        if (reason == 'live_unconfirmed' && _listenMode == ListenMode.readyTurn) {
-          _readyHasTurn = false;
-          if (!_events.isClosed) _events.add(const ReadyInputUnclear());
-        }
-        final early = _earlyReadyTranscript;
-        _earlyReadyTranscript = null;
-        if (early != null && !_invalidSpeech) _onEvent(early);
         if (ownsSpokenTurns && _pending != null) scheduleMicrotask(_flushPendingReply);
         linaLog(logArea, '用户说完了${reason == null ? '' : '（$reason）'}');
-      case ServerError(:final type, :final code, :final message):
+      case ServerError(:final type, :final code, :final message, :final clientEventId):
+        // A delayed error for a different item or config update is not a
+        // rejection of the current coaching observation.
+        if (type == 'invalid_request_error' && clientEventId != null &&
+            _session?.ownsPrompt(clientEventId) != true) {
+          return;
+        }
         _onServerError(type, code, message);
       case UserHeard() || UnknownEvent():
         break;
     }
   }
 
-  bool _sameSpeech(String? id) => id == null || _speechItem == null || id == _speechItem;
-
   /// 服务端开始回这条回复（created / 字幕 / 音频 / 工具调用任一到达）。
   void _onResponseStarted({bool newBoundary = false}) {
+    _clearUplinkVoiceHold();
     final cancelOnStart = _cancelOnStart;
     _cancelOnStart = false;
     // cancel 发出后到的在途事件不改阶段；新回复边界例外（那次 cancel 针对上一条）。
@@ -928,6 +1552,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   /// 回复边界：开一条新回复，重置转写/泄露/首包状态。
   void _newResponse(String responseId) {
+    _countdownSubtitles.clear();
     _pageAudioAwaitingWords = null;
     _clearLead();
     _wireFirstMs = null;
@@ -960,11 +1585,6 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   bool _attachResponse(String responseId) {
     if (_closedResponses.contains(responseId)) return false;
     final isNew = responseId.isNotEmpty && responseId != _currentResponseId;
-    if (_listenMode == ListenMode.readyTurn && isNew && _phase != _ResponsePhase.creating) {
-      // A service may omit response.created or deliver PCM before it.
-      _dropActive = true;
-      _dropIncomingAudio = true;
-    }
     if (isNew) {
       _newResponse(responseId);
     } else {
@@ -1078,8 +1698,17 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     _queuedBytes += pcm.length;
     _replyBytes += pcm.length;
     _playingCue = active?.isTrainingCue ?? false;
+    _playingSafety = active?.priority == ObservationPriority.safety;
     audioSink.write(pcm);
-    if (firstPacket) active?.onPlaybackStart?.call();
+    if (firstPacket) {
+      active?.onPlaybackStart?.call();
+      final receipt = _readyReceipt;
+      if (receipt != null && _readyReplyId == _currentResponseId) {
+        _readyReceipt = null;
+        if (receipt.expires?.isBefore(DateTime.now()) != true) receipt.start(_currentResponseId);
+      }
+    }
+    _publishCountdownSubtitles();
     // 排空时刻：回复已 done 的话这时才发 CoachAudioEnd。
     _playOverTimer?.cancel();
     _playOverTimer = Timer(
@@ -1090,6 +1719,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   void _onPlaybackDrained() {
     _playingCue = false;
+    _playingSafety = false;
     _playOverTimer = null;
     _playingUntilMs = 0;
     _queuedBytes = 0;
@@ -1098,6 +1728,22 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       _doneAudioRid = null;
       if (!_events.isClosed) _events.add(CoachAudioEnd(rid));
     }
+  }
+
+  /// 组中观察轮在 [silenceYieldWait] 内未收到输出：立即释放发声槽与
+  /// creating 状态供后续计次/纠错通行；不置 `_dropIncomingAudio`，若仅是慢网延迟，
+  /// 随后到达的首包音频仍可由 `_attachResponse` 正常认领播放，不会被腰斩。
+  void _onSilentYield() {
+    if (_phase != _ResponsePhase.creating) return;
+    linaLog(logArea, '可选带教轮等待期内未收到输出，释放发声槽');
+    _phase = _ResponsePhase.idle;
+    _inflight = null;
+    _cancelOnStart = false;
+    _stuckTimer?.cancel();
+    _stuckTimer = null;
+    if (!_dropActive) _slot.clear();
+    _dropActive = false;
+    _flushPendingReply();
   }
 
   void _onResponseDone(
@@ -1151,7 +1797,11 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         '服务端转写 rid=$rid：${text.isEmpty ? '（没有文字）' : text}'
         '${_firstAudioSeen ? '' : '（没有收到音频）'}',
       );
-      if (text.isNotEmpty) _session?.recordAssistant(text);
+      // Instructional narration may be shown on this page but must not be
+      // replayed as conversation history in its successor. Keep actual Q&A.
+      if (text.isNotEmpty && _inflight?.fromPage != true) {
+        _session?.recordAssistant(text);
+      }
       if (text.length >= _repeatMinChars) {
         _lastReplyText = text;
         _lastReplyAtMs = _nowMs();
@@ -1175,6 +1825,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     _transcriptEmitted = false;
     _currentResponseId = '';
     _pageAudioAwaitingWords = null;
+    _inflight = null;
     _flushPendingReply();
   }
 
@@ -1221,6 +1872,8 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   void _checkRepeat() {
     if (_repeatDropped || _leaked || _dropActive) return;
+    // 两次不同动作可能需要同一个提醒，也可能前半句相同、后半句换了部位。
+    if (_inflight?.optionalInSet == true) return;
     // Native replies can precede ASR (e.g. “say that again”). Deduplicate app
     // cues, not two different user turns that happen to begin the same way.
     if (ownsSpokenTurns && _record == null) return;
@@ -1287,16 +1940,6 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       return;
     }
     // invalid_request_error：只是通知，连接保持。
-    // Live 只有明确的音色拒绝才回退，不把其他握手错误当成音色问题。
-    final voiceError = '$code $message'.toLowerCase();
-    if (!_connected &&
-        _configuredVoice != null &&
-        !_voiceRejected &&
-        (voiceError.contains('voice') || voiceError.contains('音色'))) {
-      _voiceRejected = true;
-      linaLog(logArea, '音色 $_configuredVoice 不可用，改用默认音色');
-      return;
-    }
     // 请求被拒：这条回复不会有完成边界，阶段回 idle、槽放掉、丢弃标记清掉。
     if (_phase == _ResponsePhase.creating) {
       _resetResponseState();
@@ -1316,6 +1959,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   @override
   Future<void> rollover(String systemPrompt) async {
     _prompt = systemPrompt;
+    _retireStandby();
     _userSpeaking = false;
     // 新会话从干净状态开始：旧回复的槽、转写、补发都不能带过来。
     _slot.clear();
@@ -1346,12 +1990,17 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
+    _clearUplinkVoiceHold();
     _clearLead();
     _connected = false;
     _clearPendingReply();
     _playOverTimer?.cancel();
+    _retireStandby();
     _retireSession();
     await audioSink.flush().catchError((Object _) {});
+    if (audioSink case final PcmPlayerSink pcmSink) {
+      await pcmSink.dispose().catchError((Object _) {});
+    }
     await _events.close();
   }
 }
@@ -1366,6 +2015,7 @@ class _PendingReply {
     this.expiresAt, {
     this.onPlaybackStart,
     this.liveText,
+    this.fromPage = false,
     this.corrections = const [],
   });
 
@@ -1373,8 +2023,12 @@ class _PendingReply {
   final int? maxTokens;
   final void Function()? onPlaybackStart;
   final String? liveText;
+  final bool fromPage;
   final DateTime? expiresAt;
   final List<_CorrectionInput> corrections;
+
+  bool get optionalInSet => !fromPage &&
+      (priority == ObservationPriority.normal || priority == ObservationPriority.coaching);
 
   List<_CorrectionInput> validCorrectionsAt(DateTime now) =>
       corrections.where((e) => e.expiresAt?.isAfter(now) ?? true).toList();

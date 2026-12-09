@@ -86,7 +86,6 @@ void main() {
                 },
               },
             ],
-            voice: 'qingyou',
           )
           .then((_) => ready = true);
       await Future<void>.delayed(Duration.zero);
@@ -114,13 +113,19 @@ void main() {
       await s.close();
     });
 
-    test('不指定音色时不带 voice 字段', () async {
-      final t = FakeTransport();
-      final s = sessionOf(t);
-      await s.configure(instructions: 'p');
-      final raw = jsonEncode(t.sentOf('session.update').single);
-      expect(raw, isNot(contains('"voice"')));
-      await s.close();
+    test('unknown or missing effective voice is never accepted', () async {
+      for (final voice in [null, 'other']) {
+        final t = FakeTransport(autoReply: false);
+        final s = sessionOf(t);
+        final configured = expectLater(s.configure(instructions: 'p'), throwsStateError);
+        final requested = t.sentOf('session.update').single['session'] as Map;
+        expect(requested['voice'], 'qingyou');
+        t.emit('session.updated', {'session': {...requested, 'voice': voice}});
+        await configured;
+        s.appendAudio(audio(640));
+        expect(t.sentOf('session.input_audio.append'), isEmpty);
+        await s.close();
+      }
     });
 
     test('建会话时服务端报错：configure 抛错', () async {
@@ -132,7 +137,7 @@ void main() {
         };
       final s = sessionOf(t);
       await expectLater(
-        s.configure(instructions: 'p', voice: 'nope'),
+        s.configure(instructions: 'p'),
         throwsA(isA<StateError>()),
       );
       await s.close();
@@ -175,6 +180,66 @@ void main() {
     });
   });
 
+  group('训练控制回执与无污染提示前置条件', () {
+    test('新连接仅在未发送上行音频且未发过提示前标记 canPromptCleanly', () async {
+      final t1 = FakeTransport(), s1 = sessionOf(t1);
+      await s1.configure(instructions: 'p');
+      expect(s1.canPromptCleanly, isTrue);
+      s1.prompt('第一句带教');
+      expect(s1.canPromptCleanly, isFalse, reason: '同一连接不能再写第二条 message');
+      await s1.close();
+
+      final t2 = FakeTransport(), s2 = sessionOf(t2);
+      await s2.configure(instructions: 'p');
+      expect(s2.canPromptCleanly, isTrue);
+      s2.appendAudio(audio(640));
+      expect(s2.canPromptCleanly, isFalse, reason: '上行音频已开启后不可再直接写 message');
+      await s2.close();
+    });
+
+    test('工具结果若收到报错，绝不追发无委派编号的孤儿 commentary.append', () async {
+      final t = FakeTransport(), s = sessionOf(t);
+      final calls = <FunctionCallRequested>[];
+      s.events
+          .where((e) => e is FunctionCallRequested)
+          .cast<FunctionCallRequested>()
+          .listen(calls.add);
+      await s.configure(instructions: 'p');
+      t.tool('f0:call_1', name: 'pause');
+      s.liveToolResult('f0:call_1', {'ok': true}, respond: true);
+      final id = t.sentOf('session.item.create').single['event_id'];
+      t.emit('error', {
+        'error': {
+          'type': 'invalid_request_error',
+          'code': 'invalid_value',
+          'event_id': id,
+        },
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(t.sentOf('session.commentary.append'), isEmpty);
+      expect(calls, hasLength(1));
+      expect(t.toolOutputs, hasLength(1));
+      expect(t.prompts, isEmpty);
+      await s.close();
+    });
+
+    test('静默更新被拒时，旧计数单列为历史，本次计数在当前输入中', () async {
+      final t = FakeTransport(), s = sessionOf(t);
+      await s.configure(instructions: 'p');
+      t.sessionError = {'type': 'invalid_request_error', 'code': 'invalid_value'};
+      s.noteLiveBackground('第2次；已记录腕部变化');
+      await Future<void>.delayed(Duration.zero);
+      s.prompt('第3次');
+      final blocks = t.prompts.single.split('\n本次输入：\n');
+      expect(blocks, hasLength(2));
+      expect(blocks.first, contains('第2次；已记录腕部变化'));
+      expect(blocks.last, '第3次');
+      s.prompt('第4次');
+      expect(t.prompts.last, '第4次');
+      await s.close();
+    });
+  });
+
   group('对话历史', () {
     test('记下用户转写、教练回复和标记为需记忆的条目，上限 20 条', () async {
       final t = FakeTransport();
@@ -194,6 +259,26 @@ void main() {
   });
 
   group('指令热更新与断开', () {
+    test('前台请求被拒，不会误伤同时等待确认的背景更新', () async {
+      final t = FakeTransport(autoReply: false);
+      final s = sessionOf(t);
+      final initial = s.configure(instructions: 'Lumi');
+      final config = t.sentOf('session.update').single['session'] as Map;
+      t.emit('session.updated', {'session': config});
+      await initial;
+      final updating = s.updateInstructions('本次训练');
+      await Future<void>.value();
+      s.prompt('新的动作观察');
+      final foreground = t.sentOf('session.item.create').single['event_id'];
+      final errors = <ServerError>[];
+      final sub = s.events.where((e) => e is ServerError).cast<ServerError>().listen(errors.add);
+      t.emit('error', {'error': {'type': 'invalid_request_error', 'event_id': foreground, 'message': 'bad item'}});
+      t.emit('session.updated', {'session': t.sentOf('session.update').last['session']});
+      await updating;
+      expect(errors.single.clientEventId, foreground);
+      await sub.cancel();
+      await s.close();
+    });
     test('updateInstructions 等到 session.updated 才返回', () async {
       final t = FakeTransport(autoReply: false);
       final s = sessionOf(t);
@@ -215,7 +300,8 @@ void main() {
       t.emit('session.updated', {'session': nextSession});
       await updating;
       expect(done, isTrue);
-      expect(nextSession['instructions'], '新指令');
+      expect(nextSession['instructions'], contains('新指令'));
+      expect(nextSession['voice'], 'qingyou');
       await s.close();
     });
 

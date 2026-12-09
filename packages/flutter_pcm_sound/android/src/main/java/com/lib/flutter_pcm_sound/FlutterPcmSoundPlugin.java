@@ -17,7 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.ArrayList;
 import java.util.concurrent.LinkedBlockingQueue;
-import java.util.concurrent.TimeUnit;
+
 import java.io.StringWriter;
 import java.io.PrintWriter;
 import java.nio.ByteBuffer;
@@ -36,7 +36,9 @@ public class FlutterPcmSoundPlugin implements
     MethodChannel.MethodCallHandler
 {
     private static final String CHANNEL_NAME = "flutter_pcm_sound/methods";
-    private static final int MAX_FRAMES_PER_BUFFER = 200;
+    // One write per 20 ms of PCM. The old 200-*byte* chunk produced 240
+    // blocking writes/second at 24 kHz mono, each with a full queue scan.
+    private int writeBlockBytes;
 
     private MethodChannel mMethodChannel;
     private Handler mainThreadHandler = new Handler(Looper.getMainLooper());
@@ -54,6 +56,7 @@ public class FlutterPcmSoundPlugin implements
     private long writtenBytes;
 
     private long mFeedThreshold = 8000;
+    private long pendingBytes;
     private long mTotalFeeds = 0;
     private long mLastLowBufferFeed = 0;
     private long mLastZeroFeed = 0;
@@ -64,7 +67,7 @@ public class FlutterPcmSoundPlugin implements
         final long generation;
         Block(ByteBuffer pcm, long generation) { this.pcm = pcm; this.generation = generation; }
     }
-    private long generation;
+    private volatile long generation;
     private final Object trackLock = new Object();
     private final LinkedBlockingQueue<Block> mSamples = new LinkedBlockingQueue<>();
 
@@ -103,6 +106,7 @@ public class FlutterPcmSoundPlugin implements
                 case "setup": {
                     int sampleRate = call.argument("sample_rate");
                     mNumChannels = call.argument("num_channels");
+                    writeBlockBytes = Math.max(1, sampleRate / 50) * mNumChannels * 2;
                     // Lina 改动：语音通话用途。录音端开了回声消除（语音通话录音源）时，
                     // 播放也必须走通话通道，系统才知道扬声器里放的是什么、把它从
                     // 麦克风里减掉。默认仍是媒体播放，和原插件一致。
@@ -163,6 +167,7 @@ public class FlutterPcmSoundPlugin implements
 
                     // reset
                     mSamples.clear();
+                    pendingBytes = 0;
                     writeFailed = false;
                     synchronized (writtenCrc) { writtenCrc.reset(); writtenBytes = 0; }
                     mShouldCleanup = false;
@@ -188,13 +193,14 @@ public class FlutterPcmSoundPlugin implements
                     byte[] buffer = call.argument("buffer");
 
                     // Split for better performance
-                    List<ByteBuffer> chunks = split(buffer, MAX_FRAMES_PER_BUFFER);
+                    List<ByteBuffer> chunks = split(buffer, writeBlockBytes);
 
                     // Push samples
                     synchronized (mSamples) {
                         for (ByteBuffer chunk : chunks) {
                             mSamples.add(new Block(chunk, generation));
                         }
+                        pendingBytes += buffer.length;
                         mTotalFeeds += 1;
                     }
 
@@ -232,9 +238,12 @@ public class FlutterPcmSoundPlugin implements
                     // Serialize with the writer: a block it already took must not
                     // re-enter the hardware buffer after this clear is acknowledged.
                     if (mDidSetup) {
-                        mSamples.clear(); // stop dequeuing before waiting on the one in-flight write
-                        synchronized (trackLock) {
+                        synchronized (mSamples) {
                             generation++;
+                            mSamples.clear();
+                            pendingBytes = 0;
+                        }
+                        synchronized (trackLock) {
                             if (mAudioTrack != null) {
                                 mAudioTrack.pause(); // flush is a no-op while playing
                                 mAudioTrack.flush();
@@ -314,6 +323,9 @@ public class FlutterPcmSoundPlugin implements
             try {
                 // blocks indefinitely until new data
                 data = mSamples.take();
+                synchronized (mSamples) {
+                    if (data.generation == generation) pendingBytes -= data.pcm.remaining();
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 continue;
@@ -337,11 +349,7 @@ public class FlutterPcmSoundPlugin implements
 
             // grab shared data
             synchronized (mSamples) {
-                long totalBytes = 0;
-                for (Block sampleBuffer : mSamples) {
-                    totalBytes += sampleBuffer.pcm.remaining();
-                }
-                remainingFrames = totalBytes / (2 * mNumChannels);
+                remainingFrames = pendingBytes / (2 * mNumChannels);
                 totalFeeds = mTotalFeeds;
                 feedThreshold = mFeedThreshold;
             }

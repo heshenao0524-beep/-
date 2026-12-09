@@ -40,13 +40,11 @@ class Lumi {
   static const skyTint = Color(0xFFE6F0FE);
   static const skyTintInk = Color(0xFF1B58B8);
   static const accent = Color(0xFF2563EB);
-  static const accentSoft = Color(0x1F2563EB);
 
   // 状态色
   static const warm = Color(0xFFD96B27);
   static const warmSoft = Color(0xFFFEF2EA);
   static const danger = Color(0xFFD13D3D);
-  static const dangerSoft = Color(0xFFFEECEC);
 
   // 安静暗色舞台（实时镜头 / 原地休息 / 语音通话）
   static const darkCanvas = Color(0xFF0E1116);
@@ -102,14 +100,6 @@ class Lumi {
     border: Border.all(color: hairline),
     boxShadow: shadowCard,
   );
-
-  /// 暗色舞台上的半透明面板。
-  static BoxDecoration darkPanelDecoration({double radius = radiusMd}) =>
-      BoxDecoration(
-        color: darkSurface,
-        borderRadius: BorderRadius.circular(radius),
-        border: Border.all(color: darkBorder),
-      );
 
   /// 全 App 主题（在 lina_app.dart 里使用）。
   static ThemeData theme() {

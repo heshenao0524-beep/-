@@ -83,9 +83,13 @@ class CallController {
   Timer? _silence;
   Timer? _maxTimer;
   Timer? _farewell;
+  Timer? _farewellFollowUp;
   bool _userSpoke = false;
   bool _coachSpeaking = false;
   bool _endAfterSpeech = false;
+  bool _toolEndedCall = false;
+  bool _coachSaidFarewell = false;
+  bool _userSaidFarewell = false;
   bool _reconnecting = false;
 
   /// 正在挂断收尾（写计划、落通知）：此时 phase 还没到 ended，防重入用。
@@ -96,7 +100,6 @@ class CallController {
   CallEndReason? get endReason => _endReason;
   List<PendingChange> get pending => List.unmodifiable(_pending);
   List<AppliedChange> get applied => _applied;
-  bool get userHasSpoken => _userSpoke;
 
   /// 开始监听桥接层。连接成功后调用 [markConnected]。
   void start() {
@@ -147,20 +150,111 @@ class CallController {
 
   // ── 桥接层事件 ────────────────────────────────────────
 
+  static final _notFarewell = RegExp(
+    r'等一下|等等|等会儿?|先别|别挂|还有|再问|顺便|对了|什么|怎么|为什么|[?？]|吗',
+  );
+  static final _userFarewell = RegExp(
+    r'拜拜|掰掰|\bbye\b|再见|先挂了|我挂了|挂了啊|挂啦|挂了吧|挂电话了|那先这样|先这样吧|回头聊|回头再聊|回见',
+    caseSensitive: false,
+  );
+  static final _coachFarewell = RegExp(
+    r'拜拜|掰掰|\bbye\b|再见|回头聊|回头再聊|待会见|一会儿见|回见|先挂了|那先这样',
+    caseSensitive: false,
+  );
+  static final _terminalCoachFarewell = RegExp(
+    r'拜拜|掰掰|\bbye\b|再见|先挂了',
+    caseSensitive: false,
+  );
+
+  static bool _isUserFarewell(String text) {
+    final t = text.trim();
+    return t.isNotEmpty &&
+        !_notFarewell.hasMatch(t) &&
+        _userFarewell.hasMatch(t);
+  }
+
+  static bool _isCoachFarewell(String text) =>
+      _coachFarewell.hasMatch(text.trim());
+
+  static bool _isTerminalCoachFarewell(String text) {
+    final t = text.trim();
+    return t.isNotEmpty &&
+        !_notFarewell.hasMatch(t) &&
+        _terminalCoachFarewell.hasMatch(t);
+  }
+
   void _onEvent(BridgeEvent e) {
     switch (e) {
       case UserSpeechStart():
         _userSpoke = true;
+        _farewellFollowUp?.cancel();
+        _farewellFollowUp = null;
+        if (_phase == CallPhase.active && !_toolEndedCall) {
+          _pause?.cancel();
+          _pause = null;
+          _userSaidFarewell = false;
+          if (_endAfterSpeech) {
+            _endAfterSpeech = false;
+            if (_endReason == CallEndReason.coachEnded) _endReason = null;
+          }
+        }
         _armSilence();
       case UserTranscript():
         _userSpoke = true;
         _armSilence();
         // 只提示用户先停下休息。记什么由模型通过 save_body_status 决定：
         // 关键词命中不能把整句原话直接写进记忆（误命中也会写，还会和模型的记录重复）。
-        if (SafetyKeywords.triggered(e.text)) onSafety?.call(e.text);
+        if (SafetyKeywords.triggered(e.text)) {
+          onSafety?.call(e.text);
+          return;
+        }
+        if (_isUserFarewell(e.text) &&
+            _phase == CallPhase.active &&
+            !_endAfterSpeech) {
+          _userSaidFarewell = true;
+          _farewellFollowUp?.cancel();
+          if (_coachSaidFarewell) {
+            _endReason ??= CallEndReason.coachEnded;
+            _endAfterSpeech = true;
+            if (!_coachSpeaking) _hangUpAfterPause();
+          } else {
+            // 双工语音模型听到“拜拜”常直接沉默或只口头回“拜拜”忘调 end_call；
+            // 若 1.6s 内没开口也没调 end_call，主动收尾道别挂断。
+            _farewellFollowUp = Timer(
+              const Duration(milliseconds: 1600),
+              () {
+                _farewellFollowUp = null;
+                if (_phase != CallPhase.active ||
+                    _finishing ||
+                    _endAfterSpeech ||
+                    _coachSpeaking) {
+                  return;
+                }
+                unawaited(_end(CallEndReason.coachEnded));
+              },
+            );
+          }
+        }
       case CoachAudioStart():
         _coachSpeaking = true;
         _silence?.cancel(); // 教练在说话：不计用户静默
+        _farewellFollowUp?.cancel();
+        _farewellFollowUp = null;
+        if (_userSaidFarewell &&
+            _phase == CallPhase.active &&
+            !_endAfterSpeech) {
+          _endReason ??= CallEndReason.coachEnded;
+          _endAfterSpeech = true;
+        }
+      case CoachTranscript(:final text):
+        _coachSaidFarewell = _isCoachFarewell(text);
+        if (_isTerminalCoachFarewell(text) &&
+            _phase == CallPhase.active &&
+            !_endAfterSpeech) {
+          _endReason ??= CallEndReason.coachEnded;
+          _endAfterSpeech = true;
+          if (!_coachSpeaking) _hangUpAfterPause();
+        }
       case CoachAudioEnd():
         _coachSpeaking = false;
         if (_endAfterSpeech) {
@@ -293,6 +387,7 @@ class CallController {
         case 'end_call':
           result = {'ok': true};
           respond = false; // 结束语已经说了，不要再开口
+          _toolEndedCall = true;
           _endAfterSpeech = true;
           // 结束语和挂断在同一轮：她此刻没在说话（已说完或只调用了挂断）就停一下再挂；
           // 在说就等说完再停。
@@ -397,6 +492,7 @@ class CallController {
     _silence?.cancel();
     _maxTimer?.cancel();
     _farewell?.cancel();
+    _farewellFollowUp?.cancel();
     _pause?.cancel();
     // 先断开语音连接：通话已经结束，不能因为后面写计划慢而一直占着连接。
     // 订阅取消和关闭连接同时发起，不互相等。

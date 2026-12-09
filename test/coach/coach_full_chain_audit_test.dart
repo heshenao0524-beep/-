@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_lina/api/business/schedule_api.dart';
+import 'package:flutter_lina/app/app_session.dart';
 import 'package:flutter_lina/call/call_controller.dart';
 import 'package:flutter_lina/call/call_models.dart';
 import 'package:flutter_lina/call/call_session.dart';
@@ -13,6 +14,7 @@ import 'package:flutter_lina/call/plan_editor.dart';
 import 'package:flutter_lina/coach/care_cue_builder.dart';
 import 'package:flutter_lina/coach/coach_config.dart';
 import 'package:flutter_lina/coach/coach_context.dart';
+import 'package:flutter_lina/coach/coach_link.dart';
 import 'package:flutter_lina/coach/coach_prompts.dart';
 import 'package:flutter_lina/coach/coach_runtime.dart';
 import 'package:flutter_lina/coach/observation_builder.dart';
@@ -33,9 +35,12 @@ import 'package:flutter_lina/models/v1/training_profile.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/pages/coach/ai_coach_page.dart';
 import 'package:flutter_lina/pages/mine/training_profile_page.dart';
+import 'package:flutter_lina/voice/audio_route.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_chat_client.dart';
+import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../call/call_controller_test.dart' as phone show FakeBridge, flush;
@@ -127,6 +132,33 @@ class _NoopMic implements MicInput {
   Future<void> dispose() async {}
 }
 
+class _SilentSink implements AudioSink {
+  int packets = 0;
+  @override
+  void write(Uint8List pcm16) => packets++;
+  @override
+  Future<void> flush() async {}
+}
+
+class _FakeRouteControl implements AudioRouteControl {
+  _FakeRouteControl(this.initial);
+  final AudioOutputRoute initial;
+  void Function(AudioOutputRoute)? onChanged;
+  bool stopped = false;
+
+  @override
+  Future<AudioOutputRoute> start(void Function(AudioOutputRoute) cb) async {
+    onChanged = cb;
+    return initial;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopped = true;
+    onChanged = null;
+  }
+}
+
 class _AutoReplyTransport extends FakeTransport {
   bool _configured = false;
 
@@ -170,24 +202,17 @@ Map<String, dynamic> _finalRepFrame({
 void main() {
   setUp(() {
     TestWidgetsFlutterBinding.ensureInitialized();
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(
-          const MethodChannel('flutter_tts'),
-          (call) async => 1,
-        );
     PeriodRecordStore.useStoreForTesting(null);
     TodayCallStateStore.useStoreForTesting(null);
   });
 
   tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(const MethodChannel('flutter_tts'), null);
     PeriodRecordStore.useStoreForTesting(null);
     TodayCallStateStore.useStoreForTesting(null);
   });
 
   group('链路 1：实时带训手腕正反馈、防假夸、异步手腕对齐与大白话零泄露', () {
-    test('塌腕改好触发 RulePassEvent 即刻夸奖；遮挡未评估绝不假造通过', () {
+    test('塌腕改好给模型正式改善事实；遮挡未评估绝不假造通过', () {
       final bridge = _AuditBridge();
       final machine = TrainingStateMachine(initial: TrainingState.guiding);
       final orchestrator = Orchestrator(
@@ -278,11 +303,11 @@ void main() {
       );
       expect(v2, isNull, reason: '遮挡或不可见不能当成手腕改好了');
       expect(
-        bridge.sent.where((s) => s.text.contains('通过了检查')),
+        bridge.sent.where((s) => s.text.contains('确认改善：')),
         isEmpty,
       );
 
-      // 第 3 次：明确观测到双腕中立（WristState.normal）-> 发出 RulePassEvent('塌腕') 即刻夸奖！
+      // 第 3 次：明确观测到双腕中立才有改善事实；不规定要夸。
       for (final e in adapter.onFrame({
         'row': {'valid': true, 'phase': 'CLOSING'},
         'completed_reps': 2,
@@ -319,7 +344,8 @@ void main() {
       );
       expect(v3, isA<RulePassEvent>());
       orchestrator.onPerception(v3!);
-      expect(bridge.sent.last.text, contains('第3次，刚才的「塌腕」这项通过了检查'));
+      expect(bridge.sent.last.text, contains('确认改善：塌腕（仅此项）'));
+      expect(bridge.sent.last.text, contains('计数 3'));
       expect(bridge.sent.last.priority, ObservationPriority.coaching);
     });
 
@@ -378,31 +404,35 @@ void main() {
           ),
         );
         expect(resolved?.wrist?.left, isTrue);
+        final adapter = SdkPerceptionAdapter(effortPhase: 'CLOSING', returnPhase: 'OPENING');
         orchestrator.onPerception(
-          const FormErrorEvent(
+          adapter.wristVerdict(
             980,
-            errorType: '塌腕',
-            repIndex: 1,
-            side: 'left',
-          ),
+            repId: 1,
+            left: resolved!.wrist!.left,
+            right: resolved!.wrist!.right,
+            normalObserved: resolved!.wristNormalObserved,
+          )!,
         );
         orchestrator.settlePendingWrist(1);
         async.flushMicrotasks();
 
         expect(bridge.sent, hasLength(1));
-        expect(bridge.sent.single.text, contains('第1次出现塌腕，左手'));
-        expect(bridge.sent.single.text, contains('白话做法：手腕挺直'));
+        expect(bridge.sent.single.text, contains('观察到：左手塌腕'));
+        expect(bridge.sent.single.text, contains('计数 1'));
+        expect(bridge.sent.single.text, contains('手腕向手背一侧弯折'));
+        expect(bridge.sent.single.text, contains('动作参考：手背与小臂保持一条直线'));
         expect(bridge.sent.single.text, isNot(contains('没有收到任何纠错')));
       });
     });
 
-    test('RulePassEvent 早于顶点到达时，经 recoveredFrom 走 CueScheduler 正反馈通道', () {
+    test('RulePassEvent 早于顶点到达时，合入该次的具体改善事实', () {
       final bridge = _AuditBridge();
       final machine = TrainingStateMachine(initial: TrainingState.guiding);
       final orchestrator = Orchestrator(
         bridge: bridge,
         machine: machine,
-        config: const CoachConfig(verdictWait: Duration.zero, minGapReps: 1),
+        config: const CoachConfig(verdictWait: Duration.zero),
       )..startSet(targetReps: 12);
 
       orchestrator.onPerception(
@@ -419,11 +449,12 @@ void main() {
         const RepPhaseEvent(900, phase: RepPhase.peak, repIndex: 2),
       );
 
-      expect(bridge.sent.last.text, contains('刚才的「耸肩」这一次改过来了'));
+      expect(bridge.sent.last.text, contains('确认改善：耸肩（仅此项）'));
+      expect(bridge.sent.last.text, contains('计数 2'));
       expect(bridge.sent.last.priority, ObservationPriority.coaching);
     });
 
-    test('所有专业词配大白话观察与反差夸奖道别均通过 LeakDetector 零泄露检查', () {
+    test('各动作标签与道别观察都不泄露内部标识符', () {
       final detector = LeakDetector();
       const builder = ObservationBuilder();
       const allErrors = [
@@ -448,9 +479,9 @@ void main() {
         '手肘往后送',
       ];
       for (final err in allErrors) {
-        expect(ObservationBuilder.plainActionGuide(err), isNotNull, reason: err);
         final text = builder.correction(
           setIndex: 1,
+          currentCount: 2,
           errors: [FormErrorEvent(100, errorType: err, repIndex: 2, side: 'left')],
         );
         final body = text.replaceAll('[观察]', '').replaceAll('[需要回应]', '');
@@ -477,10 +508,11 @@ void main() {
           periodStatus: '经期第1天（初期易疲惫）',
         ),
       );
-      expect(prompt, contains('专业词 + 大白话指路'));
+      expect(prompt, contains('让第一次练的人也听得懂'));
       expect(prompt, contains('性别：女'));
       expect(prompt, contains('经期第1天'));
-      expect(prompt, contains('外放环境'));
+      expect(prompt, contains('外放环境或路由不确定时，不主动提及或暗示这项隐私'));
+      expect(prompt, isNot(contains('一律用“这两天身体特殊时期')));
       expect(prompt, isNot(contains('{')));
     });
   });
@@ -538,7 +570,10 @@ void main() {
 
     test('电话记录经期与今日临时状态 -> 收件箱纪要 + 训练端 CoachContextLoader 全自动承接 + 隐私闸门', () async {
       final kv = MemoryKeyValueStore();
-      final now = DateTime(2026, 12, 4, 18, 30);
+      final today = DateTime.now();
+      final now = DateTime(today.year, today.month, today.day, 18, 30);
+      PeriodRecordStore.useStoreForTesting(kv);
+      TodayCallStateStore.useStoreForTesting(kv);
       final memory = MemoryService(
         store: LocalMemoryStore(kv),
         userId: 'u1',
@@ -796,7 +831,6 @@ void main() {
               required instructions,
               required tools,
               required onToolCall,
-              voice,
             }) {
               builtCount++;
               onTool = onToolCall;
@@ -804,7 +838,6 @@ void main() {
                 instructions: instructions,
                 tools: tools,
                 onToolCall: onToolCall,
-                voice: voice,
                 transportFactory: ({required credential, required model}) async =>
                     _AutoReplyTransport(),
                 credentialFetch: ({bool forceRefresh = false}) async =>
@@ -896,7 +929,6 @@ void main() {
               required instructions,
               required tools,
               required onToolCall,
-              voice,
             }) {
               builtCount++;
               latestPrompt = instructions;
@@ -905,7 +937,6 @@ void main() {
                 instructions: instructions,
                 tools: tools,
                 onToolCall: onToolCall,
-                voice: voice,
                 transportFactory: ({required credential, required model}) async =>
                     _AutoReplyTransport(),
                 credentialFetch: stubCredential,
@@ -954,6 +985,263 @@ void main() {
       expect(builtCount, 2);
       expect(latestPrompt, contains('经期刚结束'));
       expect(find.text('收到，今天慢慢来就好'), findsNWidgets(3));
+    });
+  });
+
+  group('链路 4：沉默不卡槽、慢网不断音、资料页空 ID 对齐、音频路由与情境自适应私教节奏回归', () {
+    tearDown(() => AppSession.current = null);
+
+    test('组中模型选择沉默时在窗口期立即让槽，后续纠错零卡顿；慢网迟到语音照常播放', () async {
+      final wire = FakeTransport();
+      final sink = _SilentSink();
+      final events = <BridgeEvent>[];
+      final bridge = QwenLiveBridge(
+        audioSink: sink,
+        transportFactory: transportFor(wire),
+        credentialFetch: stubCredential,
+        silenceYieldWait: const Duration(milliseconds: 120),
+      );
+      final sub = bridge.events.listen(events.add);
+      addTearDown(() async {
+        await sub.cancel();
+        await bridge.close();
+      });
+
+      await bridge.connect(systemPrompt: '带教', tools: const []);
+      // 第 1 下普通计次：模型决定保持沉默（不回任何音频）。
+      bridge.sendObservation(
+        '[观察] 第1组 第2/12次 到顶点',
+        respond: true,
+        priority: ObservationPriority.normal,
+      );
+      expect(wire.prompts, hasLength(1));
+
+      // 等 150ms（远小于旧版 7000ms）：槽位已静默释放，且不会误发 CoachReplyFailed。
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(events.whereType<CoachReplyFailed>(), isEmpty);
+
+      // 紧接着第 3 下发生塌腕纠错：无需排队等 7 秒，立即送进服务端并播放！
+      bridge.sendObservation(
+        '[观察] 第1组动作纠错：第3次出现塌腕\n[需要回应] 提醒手腕挺直',
+        respond: true,
+        priority: ObservationPriority.coaching,
+      );
+      expect(wire.prompts, hasLength(2));
+      wire.voice('三，手腕挺直别往后弯');
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      expect(sink.packets, greaterThan(0));
+
+      // 等上一条彻底排空结算后，模拟慢网：超过 120ms 后（200ms 时）服务端才送来音频，不断音。
+      await Future<void>.delayed(const Duration(milliseconds: 650));
+      final beforeSlow = sink.packets;
+      bridge.sendObservation(
+        '[观察] 第1组 第4/12次 到顶点',
+        respond: true,
+        priority: ObservationPriority.normal,
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      wire.voice('四');
+      await Future<void>.delayed(const Duration(milliseconds: 220));
+      expect(
+        sink.packets,
+        greaterThan(beforeSlow),
+        reason: '慢网迟到的正常语音不能被沉默让槽机制腰斩',
+      );
+    });
+
+    testWidgets('训练资料页本地档案 userId 为空时自动绑定登录会话 ID，教练端 100% 读到经期', (
+      t,
+    ) async {
+      t.view.physicalSize = const Size(900, 2400);
+      t.view.devicePixelRatio = 2.0;
+      addTearDown(() {
+        t.view.resetPhysicalSize();
+        t.view.resetDevicePixelRatio();
+      });
+
+      final kv = MemoryKeyValueStore();
+      final periodStore = PeriodRecordStore(store: kv);
+      AppSession.current = AppSession()..id = 'u-logged-in';
+
+      // 模拟本地首次填写的训练资料（服务端尚未回填 user_id，profile.userId == ''）。
+      await t.pumpWidget(
+        MaterialApp(
+          home: TrainingProfilePage(
+            periodStore: periodStore,
+            loader: () async => const TrainingProfile(
+              userId: '',
+              gender: 'female',
+              periodTrackingEnabled: true,
+            ),
+            saver: (_) async {},
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.tap(find.text('腰酸'));
+      await t.pump();
+      await t.tap(find.byKey(const ValueKey('period-mark-start-btn')));
+      await t.pumpAndSettle();
+
+      // 教练端按真实登录账号 'u-logged-in' 加载上下文：必须读到刚才在资料页记下的经期！
+      final memory = MemoryService(
+        store: LocalMemoryStore(kv),
+        userId: 'u-logged-in',
+      );
+      final ctx = await CoachContextLoader(
+        memory: memory,
+        periodStore: periodStore,
+        profileLoader: _StubProfile(
+          const UserProfile(
+            nickname: '小鹿',
+            gender: '女',
+            periodTrackingEnabled: true,
+          ),
+        ),
+      ).load(
+        exerciseName: '蝴蝶机夹胸',
+        firstExerciseOfDay: true,
+        targetReps: 12,
+        totalSets: 3,
+      );
+      expect(ctx.prompt.periodStatus, contains('经期第1天'));
+      expect(ctx.prompt.periodStatus, contains('腰酸'));
+
+      // 未登录且传空 userId 时：写入与读取一致，不产生孤立脏键。
+      AppSession.current = null;
+      await periodStore.markStart(userId: '');
+      expect(await periodStore.readRecord(''), isNull);
+    });
+
+    test('训练中插拔耳机动态同步音频路由给教练，退出时释放路由监听', () async {
+      final bridge = _AuditBridge();
+      final route = _FakeRouteControl(AudioOutputRoute.headset);
+      final link = ValueNotifier(CoachLink.idle);
+      final rt = await CoachRuntime.start(
+        action: const {
+          'features': {
+            'phase_labels': ['CLOSING', 'OPENING'],
+          },
+        },
+        prompt: const TrainingPromptInput(
+          gender: '女',
+          periodStatus: '经期第1天（初期易疲惫）',
+        ),
+        facts: const OpeningFacts(
+          exerciseName: '蝴蝶机夹胸',
+          firstExerciseOfDay: true,
+          targetReps: 12,
+          totalSets: 3,
+        ),
+        link: link,
+        bridgeOverride: bridge,
+        mic: _NoopMic(),
+        audioRoute: route,
+
+      );
+      expect(rt, isNotNull);
+      expect(rt!.audioRoute, AudioOutputRoute.headset);
+      expect(
+        bridge.sent.any((s) => !s.respond && s.text.contains('耳机（只有他自己听得到）')),
+        isTrue,
+      );
+
+      // 中途摘掉耳机切为手机外放：立刻静默同步给教练，触发外放隐私保护。
+      route.onChanged!(AudioOutputRoute.speaker);
+      expect(rt.audioRoute, AudioOutputRoute.speaker);
+      expect(
+        bridge.sent.any((s) => !s.respond && s.text.contains('改走手机外放')),
+        isTrue,
+      );
+
+      await rt.dispose();
+      expect(route.stopped, isTrue);
+    });
+
+    test('情境自适应节奏：普通观察可选开口、逐下报数由用户决定与暂停清腕部挂起', () {
+      fakeAsync((async) {
+        var nowTime = DateTime(2026, 12, 4, 19, 0, 0);
+        final bridge = _AuditBridge();
+        final machine = TrainingStateMachine(initial: TrainingState.guiding);
+        final orchestrator = Orchestrator(
+          bridge: bridge,
+          machine: machine,
+          clock: () => nowTime,
+          config: const CoachConfig(verdictWait: Duration.zero),
+        )..startSet(targetReps: 12);
+
+        // 第 1 下出错：事实保留第 1 次塌腕，但指令不再强迫句首硬套“第1下”或“一拍一音”模板。
+        orchestrator.onPerception(
+          const FormErrorEvent(100, errorType: '塌腕', repIndex: 1, side: 'left'),
+        );
+        async.flushMicrotasks();
+        expect(bridge.sent.last.text, contains('观察到：左手塌腕'));
+        expect(bridge.sent.last.text, contains('检测所属动作：1'));
+        expect(bridge.sent.last.text, isNot(contains('动作参考：')));
+        expect(bridge.sent.last.text, isNot(contains('[需要回应]')));
+        expect(bridge.sent.last.text, isNot(contains('一拍一音')));
+        expect(bridge.sent.last.text, isNot(contains('句首顺口带上')));
+        nowTime = nowTime.add(const Duration(seconds: 4));
+        orchestrator.noteCoachUtterance('诶，左手手腕立住别往后折，有点塌腕了');
+
+        // 2 秒后下一下照常传事实，不设发言禁区。
+        nowTime = nowTime.add(const Duration(seconds: 2));
+        orchestrator.onPerception(
+          const RepPhaseEvent(2100, phase: RepPhase.peak, repIndex: 2),
+        );
+        expect(bridge.sent.last.respond, isTrue);
+        expect(bridge.sent.last.text, contains('距最近转写2秒'));
+
+        // 再下一次同样有可选开口机会。
+        nowTime = nowTime.add(const Duration(seconds: 1));
+        orchestrator.onPerception(
+          const RepPhaseEvent(4100, phase: RepPhase.peak, repIndex: 3),
+        );
+        expect(bridge.sent.last.respond, isTrue);
+
+        // 若用户偏好明确要求逐个报数，即使刚说完纠错也不跳拍静默。
+        expect(CoachRuntime.wantsEveryRepCount('请帮我每一下都报数'), isTrue);
+        expect(CoachRuntime.wantsEveryRepCount('温柔鼓励为主'), isFalse);
+        orchestrator.prefersEveryRepCount = true;
+        nowTime = nowTime.add(const Duration(seconds: 4));
+        orchestrator.onPerception(
+          const FormErrorEvent(8100, errorType: '耸肩', repIndex: 4),
+        );
+        async.flushMicrotasks();
+        nowTime = nowTime.add(const Duration(seconds: 2));
+        orchestrator.onPerception(
+          const RepPhaseEvent(10100, phase: RepPhase.peak, repIndex: 5),
+        );
+        expect(bridge.sent.last.respond, isTrue, reason: '明确偏好逐下报数时保留开口机会');
+        expect(bridge.sent.last.text, contains('用户明确要求逐下报数'));
+
+        expect(
+          buildTrainingPrompt(const TrainingPromptInput()),
+          allOf(
+            contains('上一句是背景，眼前的变化才决定下一句'),
+            isNot(contains('一拍一音')),
+          ),
+        );
+
+        // 识别暂停恢复时 clearPendingWrist 清空挂起的手腕等待标记。
+        final heldOrch = Orchestrator(
+          bridge: bridge,
+          machine: machine,
+          clock: () => nowTime,
+          config: const CoachConfig(verdictWait: Duration(milliseconds: 2500)),
+        )..startSet(targetReps: 12);
+        heldOrch.onPerception(
+          const RepPhaseEvent(3000, phase: RepPhase.peak, repIndex: 1),
+        );
+        heldOrch.deferPeakReleaseForWrist(1);
+        heldOrch.clearPendingWrist();
+        heldOrch.onPerception(
+          const RepPhaseEvent(3500, phase: RepPhase.end, repIndex: 1),
+        );
+        async.flushMicrotasks();
+        expect(bridge.sent.last.text, contains('第1/12次'));
+      });
     });
   });
 }

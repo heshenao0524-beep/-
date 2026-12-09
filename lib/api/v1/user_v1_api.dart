@@ -15,11 +15,6 @@ class UserV1Api {
 
   final LiNaApiClient _client;
 
-  /// 读取训练档案。服务端未返回档案对象时视为异常，避免用空档案覆盖用户数据。
-  Future<TrainingProfile> getProfile() async {
-    return await fetchRecordedProfile() ?? (throw const LiNaRequestException('服务端未返回训练档案'));
-  }
-
   Future<TrainingProfile?> fetchRecordedProfile() async {
     final response = await _client.get('/api/v1/user/profile');
     final data = response['data'];

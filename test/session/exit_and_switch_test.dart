@@ -12,12 +12,11 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'multi_exercise_day_test.dart'
-    show FakeBridge, FakeMic, NoTts, Obs, StubProfile;
+    show FakeBridge, FakeMic, Obs, StubProfile;
 
 const _ex1 = PlannedExercise(
   name: '蝴蝶机夹胸',
@@ -64,10 +63,7 @@ void main() {
         bridgeOverride: bridge,
         mic: FakeMic(),
         machine: machine,
-        localSpeech: TrainingSpeech(
-          engine: NoTts(),
-          cooldown: const Duration(milliseconds: 1500),
-        ),
+
       );
 
   Future<void> pumpAsync(WidgetTester t) async {

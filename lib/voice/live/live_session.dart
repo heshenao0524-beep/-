@@ -33,7 +33,7 @@ class SpeechStarted extends LiveEvent {
   final bool transcriptOnly;
 }
 
-/// 用户停下。`reason = live_unconfirmed` 表示准备回合无有效确认，不会作为用户确认。
+/// 用户转写已稳定；它不决定教练何时回复或是否接受准备确认。
 class SpeechStopped extends LiveEvent {
   const SpeechStopped(this.reason, [this.itemId]);
   final String? reason;
@@ -53,7 +53,8 @@ class ResponseCreated extends LiveEvent {
 }
 
 class CoachTextDelta extends LiveEvent {
-  const CoachTextDelta(this.responseId, this.text);
+  const CoachTextDelta(this.responseId, this.text, [this.offsetMs]);
+  final int? offsetMs;
   final String responseId;
   final String text;
 }
@@ -79,10 +80,11 @@ class ResponseFinished extends LiveEvent {
 }
 
 class ServerError extends LiveEvent {
-  const ServerError(this.type, this.code, this.message);
+  const ServerError(this.type, this.code, this.message, {this.clientEventId});
   final String type;
   final String code;
   final String message;
+  final String? clientEventId;
 }
 
 class UnknownEvent extends LiveEvent {
@@ -97,6 +99,7 @@ ServerError _parseServerError(Map<String, Object?> json) {
     error['type'] as String? ?? '',
     error['code']?.toString() ?? '',
     error['message'] as String? ?? '',
+    clientEventId: error['event_id'] is String ? error['event_id'] as String : null,
   );
 }
 
@@ -125,6 +128,7 @@ class LiveSession {
   late final StreamSubscription<String> _sub;
   final _buffer = BytesBuilder(copy: false);
   Completer<void>? _updated;
+  String? _updateEventId;
 
   /// 最近 10 轮对话文本，重连时拼接进背景指令。由桥接层持有并传入，重建会话后历史仍在。
   final List<Map<String, Object?>> history;
@@ -147,12 +151,30 @@ class LiveSession {
   }
 
   bool ownsLiveCall(String id) => _live.ownsCall(id);
+  bool ownsPrompt(String id) => _live.ownsPrompt(id);
+  bool get hasStreamedAudio => _live._audioSent;
+  int get promptCount => _live._promptCount;
+  bool get canPromptCleanly => !_live._audioSent && _live._promptCount == 0;
+  List<String> get backgroundFacts => List<String>.unmodifiable(_live._background);
+  List<String> takeStagedContext() {
+    final staged = List<String>.of(_live.context);
+    _live.context.clear();
+    return staged;
+  }
+  void stageContext(String text) => _live.remember(text);
+  bool callInOpenSpan(String call, String span) =>
+      _live.ownsCall(call) && _live._outputId == span;
   bool liveToolResult(
     String id,
     Map<String, Object?> result, {
     required bool respond,
-  }) => _live.toolResult(id, result, respond: respond);
-  void setReadyGate(bool value) => _live.setGated(value);
+    bool continueVoicedSpan = false,
+  }) => _live.toolResult(
+    id,
+    result,
+    respond: respond,
+    continueVoicedSpan: continueVoicedSpan,
+  );
 
   void _linkClosed() {
     _live.stop();
@@ -183,8 +205,11 @@ class LiveSession {
       case ServerError(:final type, :final message):
         linaLog(logArea, '服务端报错：$type $message');
         final updated = _updated;
-        if (updated != null && !updated.isCompleted) {
+        if (updated != null && !updated.isCompleted &&
+            (event.clientEventId == null || event.clientEventId == _updateEventId ||
+                type == 'server_error')) {
           updated.completeError(StateError(message));
+          if (_live.ready && type != 'server_error') return;
         }
       case UserHeard(text: final text) when text.isNotEmpty:
         _remember(_textItem('user', text));
@@ -200,12 +225,11 @@ class LiveSession {
   Future<void> configure({
     required String instructions,
     List<Map<String, Object?>> tools = const [],
-    String? voice,
   }) async {
     final updated = Completer<void>();
     _updated = updated;
     try {
-      _live.configure(instructions, tools, voice);
+      _live.configure(instructions, tools);
       await updated.future.timeout(liveSessionTimeout);
     } finally {
       _updated = null;
@@ -251,6 +275,16 @@ class LiveSession {
   }
 
   void prompt([String? instruction]) => _live.prompt(instruction);
+
+  void promptObservation(
+    String? instruction, {
+    Duration noOutputTimeout = const Duration(seconds: 7),
+    bool silentYield = false,
+  }) => _live.prompt(
+    instruction,
+    noOutputTimeout: noOutputTimeout,
+    silentYield: silentYield,
+  );
 
   void cancelOutput() => _live.cancelOutput();
 

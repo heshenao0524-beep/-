@@ -12,7 +12,6 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/counter/exercise_counter_screen.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/training_speech.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -49,6 +48,7 @@ class FakeBridge implements LiveBridge {
   }) {
     observations.add(Obs(text, respond));
     if (respond) onPlaybackStart?.call('fake-reply');
+    if (text.contains('3、2、1，开始')) controller.add(const CoachReplyComplete('fake-reply', '好，三二一，开始', 1800));
   }
 
   @override
@@ -78,17 +78,6 @@ class FakeMic implements MicInput {
       StreamController<Uint8List>().stream;
   @override
   Future<void> dispose() async {}
-}
-
-/// 替身系统 TTS：立即完成，不碰平台通道。真实 FlutterTts 在测试里 stop()
-/// 永远不返回，dispose 会留下 5 秒超时计时器，测试结束时被判挂起。
-class NoTts implements TrainingSpeechEngine {
-  @override
-  Future<void> initialize() async {}
-  @override
-  Future<void> speak(String text) async {}
-  @override
-  Future<void> stop() async {}
 }
 
 const squat = PlannedExercise(
@@ -172,10 +161,7 @@ void main() {
         bridgeOverride: bridge,
         mic: FakeMic(),
         machine: machine,
-        localSpeech: TrainingSpeech(
-          engine: NoTts(),
-          cooldown: const Duration(milliseconds: 1500),
-        ),
+
       );
     };
   }

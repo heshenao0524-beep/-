@@ -54,7 +54,6 @@ class ConnectionSupervisor {
 
   void markConnecting() => _set(CoachLink.connecting);
   void markReady() => _set(CoachLink.ready);
-  void markUnavailable() => _set(CoachLink.unavailable);
 
   void _onEvent(BridgeEvent e) {
     if (_disposed || _retrying) return;

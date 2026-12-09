@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../app/lumi_design.dart';
@@ -77,6 +79,9 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
   bool _loading = false;
   bool _pointsLoading = false;
   bool _pointsRequested = false;
+  Future<void>? _pointsFuture;
+  Timer? _pointsWaitTimer;
+  bool _startingTraining = false;
   String? _pointsError;
   bool _videoLoading = false;
   bool _videoFailed = false;
@@ -153,6 +158,7 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
 
   @override
   void dispose() {
+    _pointsWaitTimer?.cancel();
     _videoController?.dispose();
     super.dispose();
   }
@@ -346,6 +352,7 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
   }
 
   Future<void> _startTraining() async {
+    if (_startingTraining) return;
     if (!_aiEnabled) {
       Modal.of(context).msg('训练准备页建设中~');
       return;
@@ -355,31 +362,59 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
       Modal.of(context).msg('动作资料还未加载完成');
       return;
     }
-    final String? actionId;
+    _startingTraining = true;
     try {
-      actionId = await FitnessAction.idForExerciseCode(exercise.code);
-    } catch (error) {
-      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-        Modal.of(context).msg('动作配置加载失败：$error');
+      final String? actionId;
+      try {
+        actionId = await FitnessAction.idForExerciseCode(exercise.code);
+      } catch (error) {
+        if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+          Modal.of(context).msg('动作配置加载失败：$error');
+        }
+        return;
       }
-      return;
-    }
-    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-    if (actionId == null) {
-      Modal.of(context).msg('暂不支持此动作的评价（编码：${exercise.code}）');
-      return;
-    }
-    _videoController?.pause();
-    Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => SessionPage(
-          videoPlanTitle: exercise.name,
-          exercises: [_plannedExercise(exercise)],
-          exerciseModels: [exercise],
-          nickname: _nickname(),
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      if (actionId == null) {
+        Modal.of(context).msg('暂不支持此动作的评价（编码：${exercise.code}）');
+        return;
+      }
+      if (_points == null && _pointsFuture != null) {
+        await _awaitPointsBounded(
+          _pointsFuture!,
+          const Duration(milliseconds: 500),
+        );
+        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      }
+      await _videoController?.pause();
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => SessionPage(
+            videoPlanTitle: exercise.name,
+            exercises: [_plannedExercise(exercise)],
+            exerciseModels: [exercise],
+            nickname: _nickname(),
+          ),
         ),
-      ),
-    );
+      );
+      if (mounted) HomeRefresh.trigger();
+    } finally {
+      _startingTraining = false;
+    }
+  }
+
+  Future<void> _awaitPointsBounded(Future<void> future, Duration limit) {
+    final done = Completer<void>();
+    void finish() {
+      _pointsWaitTimer?.cancel();
+      _pointsWaitTimer = null;
+      if (!done.isCompleted) done.complete();
+    }
+
+    _pointsWaitTimer?.cancel();
+    _pointsWaitTimer = Timer(limit, finish);
+    future.then((_) => finish(), onError: (_) => finish());
+    return done.future;
   }
 
   /// 昵称交给训练页，开场才叫得出名字；取不到（没登录、测试里没有会话）就不传。
@@ -466,11 +501,19 @@ class _ExerciseDetailPageState extends State<ExerciseDetailPage> {
   ///
   /// 动作库入口已经带 [Exercise]，今日动作入口直接有计划项的 exerciseId；
   /// 只有计划项仅带 code 时，才等动作资料返回后再拉。
-  Future<void> _loadPoints() async {
+  Future<void> _loadPoints() {
     final exerciseId = _exercise?.id ?? _item?.exerciseId;
-    if (exerciseId == null) return;
+    if (exerciseId == null) return Future<void>.value();
     _pointsRequested = true;
+    late final Future<void> run;
+    run = _loadPointsImpl(exerciseId).whenComplete(() {
+      if (identical(_pointsFuture, run)) _pointsFuture = null;
+    });
+    _pointsFuture = run;
+    return run;
+  }
 
+  Future<void> _loadPointsImpl(int exerciseId) async {
     setState(() {
       _pointsLoading = true;
       _pointsError = null;

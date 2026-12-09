@@ -20,12 +20,16 @@ class Obs {
   final ObservationPriority priority;
 }
 
-class FakeBridge implements LiveBridge {
+class FakeBridge implements LiveBridge, WorkoutTransitionFeedback {
   final controller = StreamController<BridgeEvent>.broadcast();
   final observations = <Obs>[];
   final toolResults = <String, Map<String, Object?>>{};
   final modes = <ListenMode>[];
+  final continuedTransitions = <String, bool>{};
+  @override
+  bool hasPlayableCall(String callId) => false;
   int cancels = 0;
+  void Function(String)? playback;
 
   @override
   Stream<BridgeEvent> get events => controller.stream;
@@ -38,7 +42,7 @@ class FakeBridge implements LiveBridge {
     int? maxOutputTokens,
     DateTime? expiresAt,
     void Function(String responseId)? onPlaybackStart,
-  }) => observations.add(Obs(text, respond, priority));
+  }) { observations.add(Obs(text, respond, priority)); playback = onPlaybackStart; }
   @override
   void cancelCurrentResponse() => cancels++;
   @override
@@ -48,7 +52,9 @@ class FakeBridge implements LiveBridge {
     String callId,
     Map<String, Object?> result, {
     bool respond = true,
+    bool continueTransition = false,
   }) {
+    if (continueTransition) continuedTransitions[callId] = true;
     toolResults[callId] = result;
     toolReplies[callId] = respond;
   }
@@ -82,6 +88,7 @@ void main() {
   late Orchestrator orchestrator;
   late CoachSession session;
   late List<String> safety;
+  late DateTime now;
 
   /// 重建会话（换初始状态）。先解散旧会话，避免两个会话同时听同一个桥。
   Future<void> rebuild({TrainingState initial = TrainingState.guiding}) async {
@@ -100,7 +107,8 @@ void main() {
   setUp(() {
     bridge = FakeBridge();
     machine = TrainingStateMachine(initial: TrainingState.guiding);
-    orchestrator = Orchestrator(bridge: bridge, machine: machine);
+    now = DateTime(2026, 12, 7, 12);
+    orchestrator = Orchestrator(bridge: bridge, machine: machine, clock: () => now);
     safety = [];
     session = CoachSession(
       bridge: bridge,
@@ -133,6 +141,73 @@ void main() {
 
   int told(String needle) =>
       bridge.observations.where((o) => o.text.contains(needle)).length;
+
+  group('组中连续带教', () {
+    for (final ms in [250, 3500, 3600, 3700]) {
+      test('播完纠错后 ${ms}ms 的普通动作仍有可选开口机会', () async {
+        repWith(1);
+        await pump();
+        bridge.controller.add(const CoachTranscript('r1', '手腕立住'));
+        bridge.controller.add(const CoachAudioEnd('r1'));
+        await pump();
+        now = now.add(Duration(milliseconds: ms));
+        repWith(2, error: false);
+        final next = bridge.observations.last;
+        expect(next.respond, isTrue);
+        expect(next.priority, ObservationPriority.normal);
+        expect(next.text, contains('第2/12次'));
+        expect(next.text, contains('“手腕立住”'));
+        expect(next.text, isNot(contains('[需要回应]')));
+      });
+    }
+
+    test('当前组明确要求逐下报数时，不跳拍，进入下一组后恢复', () async {
+      call('set_rep_count_preference', {'every_rep': true, 'scope': 'set'});
+      await pump();
+      expect(orchestrator.prefersEveryRepCount, isTrue);
+      repWith(1);
+      await pump();
+      bridge.controller.add(const CoachAudioEnd('error'));
+      await pump();
+      repWith(2, error: false);
+      expect(bridge.observations.last.respond, isTrue);
+      expect(bridge.observations.last.text, contains('用户明确要求逐下报数'));
+      orchestrator.prefersEveryRepCount = false; // 档案刷新不能覆盖当前组。
+      expect(orchestrator.prefersEveryRepCount, isTrue);
+      session.startSet(targetReps: 12);
+      expect(orchestrator.prefersEveryRepCount, isFalse);
+    });
+
+    test('听到偏好不冒充已办理；本组取消不擦掉其他组的偏好', () async {
+      bridge.controller.add(const UserTranscript('我刚做了几个？'));
+      bridge.controller.add(const UserTranscript('这组每一下都帮我数。'));
+      await pump();
+      expect(orchestrator.prefersEveryRepCount, isFalse);
+      expect(bridge.toolResults, isEmpty);
+
+      call('set_rep_count_preference', {'every_rep': true, 'scope': 'session'});
+      await pump();
+      bridge.controller.add(const UserTranscript('这组不用再数了。'));
+      await pump();
+      expect(orchestrator.prefersEveryRepCount, isTrue);
+      call('set_rep_count_preference', {'every_rep': false, 'scope': 'set'});
+      await pump();
+      expect(orchestrator.prefersEveryRepCount, isFalse);
+      expect(bridge.toolResults['c-set_rep_count_preference'],
+          {'ok': true, 'every_rep': false, 'scope': 'set'});
+      session.startSet(targetReps: 12);
+      expect(orchestrator.prefersEveryRepCount, isTrue);
+    });
+
+    test('组间设置本场逐下报数会确认，下一组继续采用', () async {
+      machine.go(TrainingState.resting);
+      call('set_rep_count_preference', {'every_rep': true, 'scope': 'session'});
+      await pump();
+      expect(bridge.toolReplies['c-set_rep_count_preference'], isTrue);
+      session.startSet(targetReps: 12);
+      expect(orchestrator.prefersEveryRepCount, isTrue);
+    });
+  });
 
   group('safety', () {
     test(
@@ -683,6 +758,9 @@ void main() {
         confirmed++;
         machine.tryGo(TrainingState.prepareCountdown);
       };
+      session.askReady(exerciseName: '推胸', firstExerciseOfDay: true, targetReps: 10, totalSets: 1);
+      bridge.playback!('ready-question');
+      bridge.controller.add(const UserSpeechStart());
       call('confirm_ready');
       await pump();
       expect(confirmed, 1);
@@ -707,6 +785,46 @@ void main() {
       expect(bridge.toolResults['c-resume']!['reason'], '现在没有暂停');
     });
 
+    test('pause/resume 真实迁移标记延续原声段，且 get_current_workout 只读返回实时进度并允许开口', () async {
+      orchestrator.repCount = 2;
+      call('pause');
+      await pump();
+      expect(bridge.continuedTransitions['c-pause'], isTrue);
+      expect(bridge.toolReplies['c-pause'], isTrue);
+
+      call('get_current_workout');
+      await pump();
+      expect(bridge.toolResults['c-get_current_workout'], {
+        'ok': true,
+        'stage': 'forcedPause',
+        'stage_summary': '这一组已暂停，等他选再试、跳过或结束',
+        'set': 1,
+        'target_reps': 12,
+        'reps': 2,
+        'reps_recorded': true,
+        'every_rep_count': false,
+      });
+      expect(
+        bridge.toolReplies['c-get_current_workout'],
+        isTrue,
+        reason: '暂停页询问做了几个必须允许教练有声回答，不能静音吞掉',
+      );
+      expect(machine.state, TrainingState.forcedPause, reason: '只读查询绝不擅自恢复');
+
+      call('confirm_ready');
+      await pump();
+      expect(bridge.toolResults['c-confirm_ready']!['ok'], isFalse);
+      expect(
+        bridge.toolResults['c-confirm_ready']!['reason'],
+        contains('resume'),
+      );
+
+      call('resume');
+      await pump();
+      expect(bridge.continuedTransitions['c-resume'], isTrue);
+      expect(machine.state, TrainingState.guiding);
+    });
+
     test('pause outside a set is refused', () async {
       machine.go(TrainingState.resting);
       call('pause');
@@ -715,6 +833,7 @@ void main() {
         bridge.toolResults['c-pause']!['reason'],
         '现在没有在做的一组，没有可暂停的',
       );
+      expect(bridge.continuedTransitions, isEmpty);
     });
 
     test('the page can veto a pause or a resume', () async {
@@ -965,43 +1084,43 @@ void main() {
       orchestrator: orchestrator,
       config: const CoachConfig(
         awayConfirm: Duration(seconds: 2),
-        awayGrace: Duration(seconds: 5),
       ),
       screenAwake: ScreenAwake(backend: NoWakelock()),
       onSafety: safety.add,
     );
 
-    test('开组头几秒人不在：宽限期内不报，他很快回来就什么都不说', () {
+    test('短暂跟丢又恢复不制造离开或回来的观察', () {
       fakeAsync((async) {
         final s = build()..startSet(targetReps: 12);
         final n = bridge.observations.length;
         s.personAway(true);
-        async.elapse(const Duration(seconds: 3));
-        expect(bridge.observations.length, n, reason: '宽限期内不报');
+        async.elapse(const Duration(seconds: 1));
+        expect(bridge.observations.length, n);
         s.personAway(false);
         async.elapse(const Duration(seconds: 6));
         expect(bridge.observations.length, n, reason: '没报过「看不到」，回来也不用说');
       });
     });
 
-    test('持续不在才开口；回来只记事实不再开口', () {
+    test('持续不在即使是开组也形成一次事实；回来也是可选机会', () {
       fakeAsync((async) {
         final s = build()..startSet(targetReps: 12);
         final n = bridge.observations.length;
         s.personAway(true);
-        async.elapse(const Duration(seconds: 4));
-        expect(bridge.observations.length, n, reason: '宽限期还没过');
-        async.elapse(const Duration(seconds: 2));
+        async.elapse(const Duration(seconds: 1));
+        s.personAway(true); // 重复跟丢样本不重启证据计时。
+        async.elapse(const Duration(seconds: 1));
         expect(bridge.observations.length, n + 1);
         expect(bridge.observations.last.respond, isTrue);
         s.personAway(false);
-        expect(bridge.observations.last.respond, isFalse);
+        expect(bridge.observations.last.priority, ObservationPriority.normal);
+        expect(bridge.observations.last.respond, isTrue);
       });
     });
   });
 
   group('keeping him company', () {
-    // 这一组测试按「立刻报」的口径写：确认时间和开组宽限去掉，防抖另有测试。
+    // 直接构造已确认的画面变化；跟踪防抖另有测试。
     setUp(() async {
       await session.dispose();
       session = CoachSession(
@@ -1010,7 +1129,6 @@ void main() {
         orchestrator: orchestrator,
         config: const CoachConfig(
           awayConfirm: Duration.zero,
-          awayGrace: Duration.zero,
         ),
         screenAwake: ScreenAwake(backend: NoWakelock()),
         onSafety: safety.add,
@@ -1027,18 +1145,19 @@ void main() {
       expect(back, contains('已经做了4次'));
       // 不给还没做的那一次的数：她会在他还没动时就报“5”。
       expect(back, isNot(contains('第5次')));
-      expect(back, contains('这一轮不用报数'));
+      expect(back, contains('下一次还没开始'));
     });
 
-    test('flapping in and out of the frame makes her speak once, not every time', () {
-      // 检测一抖动，画面会一会儿在一会儿不在：只有第一次让她开口，其余只记下事实。
+    test('重复帧不制造事件，不同的真实离开和回来不按时间限次', () {
       session.personAway(true);
+      session.personAway(true);
+      session.personAway(false);
       session.personAway(false);
       session.personAway(true);
       session.personAway(false);
-      final spoken = bridge.observations.where((o) => o.respond).length;
-      expect(spoken, 1);
-      expect(bridge.observations.length, 4, reason: '事实照样写进上下文');
+      expect(bridge.observations.length, 4);
+      expect(bridge.observations.every((o) => o.respond &&
+          o.priority == ObservationPriority.normal && !o.text.contains('[需要回应]')), isTrue);
     });
 
     test('away does nothing outside a set', () async {
@@ -1046,20 +1165,6 @@ void main() {
       final before = bridge.observations.length;
       session.personAway(true);
       expect(bridge.observations.length, before);
-    });
-
-    test('a set that did not happen is told at the new countdown', () async {
-      await rebuild(initial: TrainingState.prepareCountdown);
-      session.redoSet(reps: 1);
-      final text = bridge.observations.last.text;
-      expect(text, contains('只做了1次就停了，不算一组'));
-      expect(text, contains('重新倒数'));
-    });
-
-    test('redoSet outside the countdown sends nothing', () {
-      final n = bridge.observations.length;
-      session.redoSet(reps: 1); // guiding：页面没在重新倒数
-      expect(bridge.observations.length, n);
     });
 
     test('the rest reminder carries the next set focus', () async {

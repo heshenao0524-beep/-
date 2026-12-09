@@ -44,12 +44,6 @@ class UserFeedback {
     _ => '其他',
   };
 
-  String get statusLabel => switch (status) {
-    'processing' => '处理中',
-    'resolved' => '已处理',
-    _ => '待处理',
-  };
-
   bool get hasReply => (reply ?? '').trim().isNotEmpty;
 
   factory UserFeedback.fromJson(Map<String, Object?> json) {

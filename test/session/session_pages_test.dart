@@ -576,7 +576,7 @@ void main() {
     ) async {
       phone(t);
       await t.pumpWidget(wrap(Scaffold(body: overlay(consecutive: 4))));
-      expect(find.text('同类错误连续 4 次'), findsOneWidget);
+      expect(find.text('连续 4 次有动作偏差'), findsOneWidget);
       expect(
         find.textContaining('4 / 3'),
         findsNothing,
@@ -691,7 +691,6 @@ void main() {
       final s = ReviewSummary.from(r);
       expect(s.stabilityPercent, 75);
       expect(s.mainError, '右膝内扣');
-      expect(s.mainErrorReps, [9, 10, 11]);
     });
 
     test('the same rep with two errors counts once', () {
