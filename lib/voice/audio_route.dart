@@ -52,10 +52,16 @@ class NoopAudioRoute implements AudioRouteControl {
 
 /// 真实实现：走 `lina/audio_route` 原生通道（安卓 MainActivity、iOS AppDelegate）。
 class SystemAudioRoute implements AudioRouteControl {
-  SystemAudioRoute({MethodChannel? channel})
-    : _channel = channel ?? const MethodChannel('lina/audio_route');
+  SystemAudioRoute({
+    MethodChannel? channel,
+    this.voiceCommunication = true,
+  }) : _channel = channel ?? const MethodChannel('lina/audio_route');
 
   final MethodChannel _channel;
+
+  /// true：语音电话（接管通话音频设备，无耳机时强制扬声器免提）；
+  /// false：训练带练（保持系统普通媒体外放模式，不切入通话模式，仅监听耳机/外放连接变化）。
+  final bool voiceCommunication;
   void Function(AudioOutputRoute route)? _onChanged;
 
   static AudioOutputRoute parse(Object? value) => switch (value) {
@@ -77,7 +83,11 @@ class SystemAudioRoute implements AudioRouteControl {
       return null;
     });
     try {
-      final route = parse(await _channel.invokeMethod<String>('start'));
+      final route = parse(
+        await _channel.invokeMethod<String>('start', {
+          'voiceCommunication': voiceCommunication,
+        }),
+      );
       linaLog('audio', '声音路由：${route.name}');
       return route;
     } on MissingPluginException {

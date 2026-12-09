@@ -29,8 +29,13 @@ class PcmPlayerSink implements AudioSink {
     PcmEngine? engine,
     this.sampleRate = 24000,
     bool voiceCommunication = true,
+    bool? iosPlayAndRecord,
   }) : _engine =
-           engine ?? FlutterPcmEngine(voiceCommunication: voiceCommunication);
+           engine ??
+           FlutterPcmEngine(
+             voiceCommunication: voiceCommunication,
+             iosPlayAndRecord: iosPlayAndRecord ?? voiceCommunication,
+           );
 
   final PcmEngine _engine;
   final int sampleRate;
@@ -84,11 +89,17 @@ class PcmPlayerSink implements AudioSink {
 
 /// 真实引擎：flutter_pcm_sound（本地修改版，见 packages/flutter_pcm_sound）。
 class FlutterPcmEngine implements PcmEngine {
-  FlutterPcmEngine({this.voiceCommunication = true});
+  FlutterPcmEngine({
+    this.voiceCommunication = true,
+    bool? iosPlayAndRecord,
+  }) : iosPlayAndRecord = iosPlayAndRecord ?? voiceCommunication;
 
-  /// 用语音通话通道播放。录音端开了回声消除时必须这样，系统才能把扬声器里
-  /// Lumi 的声音从麦克风里减掉；否则外放时她会被自己的声音打断。
+  /// 安卓端是否走语音通话通道（USAGE_VOICE_COMMUNICATION）。
+  /// 仅语音电话需要开启；带练与文本对话页传 false 走媒体外放通道（USAGE_MEDIA），保证不戴耳机时大音量外放。
   final bool voiceCommunication;
+
+  /// iOS 端边播边录（电话与带练）需保持 playAndRecord（含 DefaultToSpeaker）；纯播放（文本页）用 playback。
+  final bool iosPlayAndRecord;
 
   // The plugin has one native track per Flutter engine, not one per page.
   // Serialize ownership as well as calls: an old page's late flush/release
@@ -110,8 +121,8 @@ class FlutterPcmEngine implements PcmEngine {
       sampleRate: sampleRate,
       channelCount: channels,
       voiceCommunication: voiceCommunication,
-      // iOS：播放和录音同时进行，系统的语音处理（含回声消除）才会生效。
-      iosAudioCategory: voiceCommunication
+      // iOS：边播边录场景用 playAndRecord（含 DefaultToSpeaker），纯播放场景用 playback。
+      iosAudioCategory: iosPlayAndRecord
           ? IosAudioCategory.playAndRecord
           : IosAudioCategory.playback,
     );

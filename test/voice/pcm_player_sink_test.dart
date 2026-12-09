@@ -130,6 +130,49 @@ void main() {
     expect(engine.log, ['setup:24000:1', 'feed:4', 'clear']);
   });
 
+  test('训练带练与文本对话页走媒体外放通道（非通话模式），语音电话走通话通道', () async {
+    const ch = MethodChannel('flutter_pcm_sound/methods');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final setups = <Map<Object?, Object?>>[];
+    messenger.setMockMethodCallHandler(ch, (c) async {
+      if (c.method == 'setup') {
+        setups.add(Map<Object?, Object?>.from(c.arguments as Map));
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+
+    // 1) 文本页语音播放：媒体外放通道 + iOS playback
+    final chatSink = PcmPlayerSink(voiceCommunication: false);
+    chatSink.write(bytes(4));
+    await settle();
+    await chatSink.dispose();
+
+    // 2) 训练带练页语音播放：安卓媒体外放通道（USAGE_MEDIA，大音量外放）+ iOS playAndRecord（含 DefaultToSpeaker）
+    final trainSink = PcmPlayerSink(
+      voiceCommunication: false,
+      iosPlayAndRecord: true,
+    );
+    trainSink.write(bytes(4));
+    await settle();
+    await trainSink.dispose();
+
+    // 3) 语音电话：通话通道
+    final callSink = PcmPlayerSink(voiceCommunication: true);
+    callSink.write(bytes(4));
+    await settle();
+    await callSink.dispose();
+
+    expect(setups, hasLength(3));
+    expect(setups[0]['voice_communication'], isFalse);
+    expect(setups[0]['ios_audio_category'], 'playback');
+    expect(setups[1]['voice_communication'], isFalse);
+    expect(setups[1]['ios_audio_category'], 'playAndRecord');
+    expect(setups[2]['voice_communication'], isTrue);
+    expect(setups[2]['ios_audio_category'], 'playAndRecord');
+  });
+
   test('engine failure does not throw and next write retries setup', () async {
     final engine = _FailOnceEngine();
     final sink = PcmPlayerSink(engine: engine);

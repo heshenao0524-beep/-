@@ -130,14 +130,19 @@ typedef NS_ENUM(NSUInteger, LogLevel) {
                 return;
             }
 
-            // 语音通话模式：录音端的系统回声消除才会生效。
+            // 语音通话用 VoiceChat；远距离免提带练（playAndRecord + voice_communication=NO）用 VideoChat 放大扬声器音量并保留系统回声消除；纯媒体播放切回 Default。
+            BOOL voiceCommunication = [args[@"voice_communication"] boolValue];
+            NSError *modeError = nil;
             if ([iosAudioCategory isEqualToString:@"playAndRecord"]) {
-                // 用独立的 error：setActive 成功不保证清空出参，共用会误判激活失败。
-                NSError *modeError = nil;
-                [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeVoiceChat error:&modeError];
-                if (modeError) {
-                    NSLog(@"Error setting AVAudioSession mode: %@", modeError);
-                }
+                AVAudioSessionMode targetMode = voiceCommunication
+                    ? AVAudioSessionModeVoiceChat
+                    : AVAudioSessionModeVideoChat;
+                [[AVAudioSession sharedInstance] setMode:targetMode error:&modeError];
+            } else {
+                [[AVAudioSession sharedInstance] setMode:AVAudioSessionModeDefault error:&modeError];
+            }
+            if (modeError) {
+                NSLog(@"Error setting AVAudioSession mode: %@", modeError);
             }
 
             // Activate the audio session

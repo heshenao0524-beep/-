@@ -36,6 +36,18 @@ void main() {
     );
   });
 
+  test('训练带练录音保持系统普通媒体模式（MODE_NORMAL），不切入通话模式且不抢占媒体音频焦点', () {
+    final cfg = RecordMicInput.mediaConfig;
+    final android = cfg.androidConfig;
+
+    expect(android.audioManagerMode, AudioManagerMode.modeNormal);
+    expect(android.audioSource, AndroidAudioSource.voiceCommunication);
+    expect(android.speakerphone, isFalse);
+    expect(cfg.audioInterruption, AudioInterruptionMode.none);
+    expect(cfg.echoCancel, isTrue);
+    expect(cfg.noiseSuppress, isTrue);
+  });
+
   group('SystemAudioRoute 原生通道', () {
     const channel = MethodChannel('lina/audio_route');
     final messenger =
@@ -77,6 +89,26 @@ void main() {
       final route = SystemAudioRoute();
       expect(await route.start((_) {}), AudioOutputRoute.unknown);
       await route.stop();
+    });
+
+    test('训练模式向原生通道传递 voiceCommunication=false，电话模式默认传 true', () async {
+      final startArgs = <Object?>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'start') startArgs.add(call.arguments);
+        return 'speaker';
+      });
+      final trainRoute = SystemAudioRoute(voiceCommunication: false);
+      expect(await trainRoute.start((_) {}), AudioOutputRoute.speaker);
+      await trainRoute.stop();
+
+      final callRoute = SystemAudioRoute();
+      expect(await callRoute.start((_) {}), AudioOutputRoute.speaker);
+      await callRoute.stop();
+
+      expect(startArgs, [
+        {'voiceCommunication': false},
+        {'voiceCommunication': true},
+      ]);
     });
 
     test('无法识别的值按不确定处理', () {

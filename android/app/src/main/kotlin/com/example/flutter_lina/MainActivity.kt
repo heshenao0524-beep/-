@@ -26,7 +26,10 @@ class MainActivity : FlutterActivity() {
         ).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "start" -> result.success(startAutoRoute())
+                    "start" -> {
+                        val voiceComm = call.argument<Boolean>("voiceCommunication") ?: true
+                        result.success(startAutoRoute(voiceComm))
+                    }
                     "stop" -> {
                         stopAutoRoute()
                         result.success(null)
@@ -187,6 +190,7 @@ class MainActivity : FlutterActivity() {
     private var routeChannel: MethodChannel? = null
     private var routeCallback: AudioDeviceCallback? = null
     private var lastRoute: String? = null
+    private var routeVoiceCommunication: Boolean = true
 
     private val headsetTypes: Set<Int> by lazy {
         val types = mutableSetOf(
@@ -201,8 +205,29 @@ class MainActivity : FlutterActivity() {
         types
     }
 
-    private fun startAutoRoute(): String {
+    private val mediaHeadsetTypes: Set<Int> by lazy {
+        val types = mutableSetOf(
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            types.add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+            types.add(AudioDeviceInfo.TYPE_BLE_BROADCAST)
+        }
+        types
+    }
+
+    private fun startAutoRoute(voiceCommunication: Boolean): String {
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
+        routeVoiceCommunication = voiceCommunication
+        volumeControlStream = if (voiceCommunication) {
+            AudioManager.STREAM_VOICE_CALL
+        } else {
+            AudioManager.STREAM_MUSIC
+        }
         if (routeCallback == null) {
             val callback = object : AudioDeviceCallback() {
                 override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
@@ -238,6 +263,20 @@ class MainActivity : FlutterActivity() {
     private fun applyAutoRoute(): String {
         return try {
             val am = getSystemService(AUDIO_SERVICE) as AudioManager
+            if (!routeVoiceCommunication) {
+                // 训练带练走系统普通媒体外放（MODE_NORMAL + STREAM_MUSIC）：不进系统通话模式，保证远距离外放大音量。
+                if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_NORMAL
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (am.communicationDevice != null) am.clearCommunicationDevice()
+                } else if (am.isSpeakerphoneOn) {
+                    am.isSpeakerphoneOn = false
+                }
+                val outputs = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                val hasHeadset = outputs.any { it.type in mediaHeadsetTypes }
+                return if (hasHeadset) "headset" else "speaker"
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val devices = am.availableCommunicationDevices
                 val headset = devices.firstOrNull { it.type in headsetTypes }
@@ -272,14 +311,22 @@ class MainActivity : FlutterActivity() {
             } catch (ignored: Exception) {
             }
         }
+        val wasVoiceComm = routeVoiceCommunication
         if (routeCallback == null && lastRoute == null) return
         routeCallback = null
         lastRoute = null
+        routeVoiceCommunication = true
+        volumeControlStream = AudioManager.STREAM_MUSIC
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                am.clearCommunicationDevice()
-            } else {
-                am.isSpeakerphoneOn = false
+            if (wasVoiceComm) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    am.clearCommunicationDevice()
+                } else {
+                    am.isSpeakerphoneOn = false
+                }
+                if (am.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                    am.mode = AudioManager.MODE_NORMAL
+                }
             }
         } catch (ignored: Exception) {
         }

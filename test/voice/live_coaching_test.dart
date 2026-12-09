@@ -9,6 +9,7 @@ import 'package:flutter_lina/coach/perception_event.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/voice/audio_route.dart';
 import 'package:flutter_lina/voice/live/live_endpoint.dart';
 import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
@@ -1233,6 +1234,117 @@ void main() {
       flushesBeforeRealtimeCut + 1,
       reason: '1x 实时分包流式播报包间余量跌破 180ms 时，流式话轮未结束仍须立即响应开口打断',
     );
+  });
+
+  test('带练媒体外放回声防护：不戴耳机外放播报期间上行送静音帧防自激回声，播完尾音后即刻恢复收音；戴耳机保持全双工打断', () async {
+    final sockets = <_Wire>[];
+    final sink = FakeSink();
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      mediaSpeakerEchoGuard: true,
+      transportFactory: ({required credential, required model}) async {
+        final w = _Wire();
+        sockets.add(w);
+        scheduleMicrotask(() {
+          w.emit('session.created', {'session': {'id': 'm_${sockets.length}'}});
+          w.emit('session.updated', {
+            'session': {
+              'model': 'qwen-audio-4.0-realtime-preview',
+              'voice': 'qingyou',
+              'delegation': {'type': 'client'},
+              'turn_detection': {'type': 'duplex'},
+            },
+          });
+        });
+        return w;
+      },
+      credentialFetch: stubCredential,
+    )..currentAudioRoute = AudioOutputRoute.speaker;
+    addTearDown(b.close);
+
+    await b.connect(systemPrompt: '训练', tools: const []);
+    final active = sockets.first;
+
+    Uint8List pcm16WithAmp(int bytes, int amp) {
+      final buf = Uint8List(bytes);
+      final bd = ByteData.sublistView(buf);
+      for (var i = 0; i + 1 < bytes; i += 2) {
+        bd.setInt16(i, amp, Endian.little);
+      }
+      return buf;
+    }
+
+    // 1) 未戴耳机（speaker）：教练大音量外放 200ms 语音期间，麦克风录到的扬声器回声被替换为静音帧，不自激打断
+    active.emit('session.output_transcript.delta', {
+      'delta': '准备好了跟我说一声。',
+      'start_ms': 0,
+      'end_ms': 600,
+    });
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(9600, 2200)), // 200ms 有声播报
+      'start_ms': 0,
+      'end_ms': 200,
+    });
+    await wait(20);
+    final sentBeforeEcho = active.sent.length;
+    final speakerEcho = pcm16WithAmp(640, 2800);
+    for (var i = 0; i < 6; i++) {
+      b.pushMicAudio(speakerEcho);
+    }
+    expect(sink.flushed, 0, reason: '不戴耳机走媒体外放时不能被自己的扬声器回声打断');
+    final appendedDuringSpeaker = active.sent
+        .skip(sentBeforeEcho)
+        .where((m) => m['type'] == 'session.input_audio.append')
+        .toList();
+    expect(appendedDuringSpeaker, hasLength(6));
+    for (final msg in appendedDuringSpeaker) {
+      final raw = base64Decode(msg['audio'] as String);
+      expect(raw.every((byte) => byte == 0), isTrue, reason: '外放发声期上行必须送连续静音帧防回声');
+    }
+
+    // 2) 200ms 播完 + 260ms 房间混响尾音结束后，用户开口说话立即原样上行
+    await wait(490);
+    final sentBeforeUser = active.sent.length;
+    final userReply = pcm16WithAmp(640, 1900);
+    b.pushMicAudio(userReply);
+    final appendedUser = active.sent
+        .skip(sentBeforeUser)
+        .where((m) => m['type'] == 'session.input_audio.append')
+        .single;
+    expect(
+      base64Decode(appendedUser['audio'] as String).any((byte) => byte != 0),
+      isTrue,
+      reason: '教练外放播完后须立即恢复真实麦克风收音',
+    );
+
+    // 3) 戴上耳机（headset）：即使教练正在播报，麦克风音频也原样全双工上行并支持随时开口打断
+    b.currentAudioRoute = AudioOutputRoute.headset;
+    active.emit('session.output_transcript.delta', {
+      'delta': '左手手腕立住别往后折。',
+      'start_ms': 2000,
+      'end_ms': 3200,
+    });
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(48000, 1800)), // 1000ms
+      'start_ms': 2000,
+      'end_ms': 3000,
+    });
+    await wait(320);
+    final sentBeforeHeadsetVoice = active.sent.length;
+    for (var i = 0; i < 12; i++) {
+      b.pushMicAudio(userReply);
+    }
+    await wait(10);
+    final headsetAppended = active.sent
+        .skip(sentBeforeHeadsetVoice)
+        .where((m) => m['type'] == 'session.input_audio.append')
+        .first;
+    expect(
+      base64Decode(headsetAppended['audio'] as String).any((byte) => byte != 0),
+      isTrue,
+      reason: '戴耳机无扬声器串音，播报期间上行须保持全双工',
+    );
+    expect(sink.flushed, 1, reason: '戴耳机播报期间用户开口应立即打断清空播放');
   });
 }
 

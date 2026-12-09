@@ -124,8 +124,9 @@ class _AiCoachPageState extends State<AiCoachPage> {
   Future<LiveChatClient>? _clientFuture;
   AudioSink? _sinkInstance;
 
-  /// 语音提问的回复用 Lumi 本人的声音（千问，和训练、电话同一个音色）。
-  AudioSink get _voice => _sinkInstance ??= widget.voiceSink ?? PcmPlayerSink();
+  /// 语音提问的回复用 Lumi 本人的声音（媒体外放通道，不进系统通话模式，保证不戴耳机时正常大音量外放）。
+  AudioSink get _voice =>
+      _sinkInstance ??= widget.voiceSink ?? PcmPlayerSink(voiceCommunication: false);
 
   // Only the foreground chat turn can send audio to the shared phone speaker.
   bool _callOpen = false;
@@ -864,6 +865,11 @@ class _AiCoachPageState extends State<AiCoachPage> {
           encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
           numChannels: 1,
+          audioInterruption: AudioInterruptionMode.none,
+          androidConfig: AndroidRecordConfig(
+            audioManagerMode: AudioManagerMode.modeNormal,
+            speakerphone: false,
+          ),
         ),
       );
       if (!mounted || !widget.active || _callOpen || recGen != _voiceRecordGen) {

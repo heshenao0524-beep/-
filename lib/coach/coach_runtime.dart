@@ -56,26 +56,35 @@ abstract interface class MicInput {
 }
 
 class RecordMicInput implements MicInput {
-  RecordMicInput();
+  RecordMicInput({this.voiceCommunication = true});
+
+  /// true：语音电话（进系统通话模式，配对 USAGE_VOICE_COMMUNICATION 做双工硬件回声消除）；
+  /// false：训练带练（保持系统普通媒体模式 MODE_NORMAL，配对 USAGE_MEDIA 保证不戴耳机时大音量外放，
+  ///        且不抢占媒体音频焦点以免被示范视频或系统提示音暂停收音）。
+  final bool voiceCommunication;
 
   final AudioRecorder _rec = AudioRecorder();
 
-  /// 回声消除交给系统：录音源用语音通话模式，系统的 AEC 才会把扬声器里
-  /// Lumi 的声音从麦克风里减掉（播放端同样走通话通道，见 PcmPlayerSink）。
-  /// 走耳机还是外放不在这里写死：戴耳机时强开外放会把声音从耳机拽回手机，
-  /// 由 [AudioRouteControl] 在麦克风开启后按有没有耳机自动选（见 audio_route.dart）。
-  /// 录音停止时插件会把通话模式恢复原样。
-  static final config = _config(null);
-  static RecordConfig _config(int? readBytes) => RecordConfig(
+  static final config = _config(null, voiceCommunication: true);
+  static final mediaConfig = _config(null, voiceCommunication: false);
+  static RecordConfig _config(
+    int? readBytes, {
+    required bool voiceCommunication,
+  }) => RecordConfig(
     encoder: AudioEncoder.pcm16bits,
     sampleRate: 16000,
     numChannels: 1,
     streamBufferSize: readBytes,
     echoCancel: true,
     noiseSuppress: true,
-    androidConfig: const AndroidRecordConfig(
+    audioInterruption: voiceCommunication
+        ? AudioInterruptionMode.pauseResume
+        : AudioInterruptionMode.none,
+    androidConfig: AndroidRecordConfig(
       audioSource: AndroidAudioSource.voiceCommunication,
-      audioManagerMode: AudioManagerMode.modeInCommunication,
+      audioManagerMode: voiceCommunication
+          ? AudioManagerMode.modeInCommunication
+          : AudioManagerMode.modeNormal,
       speakerphone: false,
     ),
     iosConfig: const IosRecordConfig(
@@ -105,14 +114,19 @@ class RecordMicInput implements MicInput {
       }
       if (minimum != null && minimum > 0) {
         try {
-          return await _rec.startStream(_config(((minimum + 639) ~/ 640) * 640));
+          return await _rec.startStream(
+            _config(
+              ((minimum + 639) ~/ 640) * 640,
+              voiceCommunication: voiceCommunication,
+            ),
+          );
         } on Exception {
           // A route change may invalidate the size between query and open.
         }
       }
     }
     // 16kHz 16bit 单声道，逐帧推给实时会话。
-    return _rec.startStream(config);
+    return _rec.startStream(voiceCommunication ? config : mediaConfig);
   }
 
   @override
@@ -271,7 +285,11 @@ class CoachRuntime {
       final bridge =
           bridgeOverride ??
           QwenLiveBridge(
-            audioSink: PcmPlayerSink(voiceCommunication: true),
+            audioSink: PcmPlayerSink(
+              voiceCommunication: false,
+              iosPlayAndRecord: true,
+            ),
+            mediaSpeakerEchoGuard: true,
           );
       cleanups.add(bridge.close);
       final orchestrator = Orchestrator(
@@ -302,7 +320,7 @@ class CoachRuntime {
         session: session,
         machine: stateMachine,
         adapter: adapter,
-        mic: mic ?? RecordMicInput(),
+        mic: mic ?? RecordMicInput(voiceCommunication: false),
         link: link,
         facts: facts,
         config: cfg,
@@ -310,7 +328,9 @@ class CoachRuntime {
       // 真麦克风才接管系统声音路由；测试注入的麦克风不碰原生通道。
       runtime._route =
           audioRoute ??
-          (mic == null ? SystemAudioRoute() : const NoopAudioRoute());
+          (mic == null
+              ? SystemAudioRoute(voiceCommunication: false)
+              : const NoopAudioRoute());
       // 静态提示词放本场稳定的档案与当前动作/总组数；每次新建/轮换连接时附带当下页面快照。
       String promptNow() {
         final action = runtime.prompt.currentAction == '无'

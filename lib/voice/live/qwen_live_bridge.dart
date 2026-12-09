@@ -47,6 +47,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     this.silenceYieldWait = const Duration(milliseconds: 1100),
     this.connectTimeout = liveConnectTimeout,
     this.logArea = 'train',
+    this.mediaSpeakerEchoGuard = false,
     LeakDetector? leakDetector,
     LatencyLog? latencyLog,
     int Function()? nowMs,
@@ -70,6 +71,11 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   /// 日志分区：train / call。
   final String logArea;
+
+  /// 媒体外放回声防护（训练带练走媒体外放通道 USAGE_MEDIA、不进系统通话模式时开启）：
+  /// 当未佩戴耳机（外放）且扬声器正在发出教练人声及房间混响尾音时，上行送静音帧防自激回声；
+  /// 戴耳机时（AudioOutputRoute.headset）自动关闭防护，保持全双工随时插话。
+  final bool mediaSpeakerEchoGuard;
 
   final String model;
 
@@ -242,6 +248,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   int? _lastReadyMicMs;
   bool _monitorReadyMic = false;
   AudioOutputRoute currentAudioRoute = AudioOutputRoute.unknown;
+  int _speakerEchoTailUntilMs = 0;
   double _micNoiseFloor = 80.0;
   double _playbackEchoFloor = 120.0;
   int _replyFirstAudioAtMs = -1000000;
@@ -1141,6 +1148,12 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     unawaited(audioSink.flush().catchError((Object _) {}));
     _playOverTimer?.cancel();
     _playOverTimer = null;
+    final nowAtFlush = _nowMs();
+    if (_playingUntilMs > nowAtFlush) {
+      _speakerEchoTailUntilMs = nowAtFlush + 100;
+    } else {
+      _speakerEchoTailUntilMs = 0;
+    }
     _playingUntilMs = 0;
     _queuedBytes = 0;
     _replyBytes = 0;
@@ -1169,6 +1182,13 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     if (_closed || !_connected || pcm16.isEmpty) return;
     if (_listenMode == ListenMode.muted) return;
     _hasLiveMic = true;
+    final guardMediaEcho =
+        mediaSpeakerEchoGuard &&
+        currentAudioRoute != AudioOutputRoute.headset &&
+        _nowMs() < _speakerEchoTailUntilMs;
+    if (guardMediaEcho) {
+      pcm16 = Uint8List(pcm16.length);
+    }
     if (pcm16.length >= 4) {
       // Presence of a non-silent uplink only, not VAD or an intent classifier.
       // Never delay/filter mic frames. Silence cannot authorize holding a tool
@@ -1772,6 +1792,9 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     final now = _nowMs();
     final start = _playingUntilMs > now ? _playingUntilMs : now;
     _playingUntilMs = start + pcm.length ~/ _bytesPerMs;
+    if (mediaSpeakerEchoGuard && _hasAudiblePcm(pcm)) {
+      _speakerEchoTailUntilMs = _playingUntilMs + 260;
+    }
     _queuedBytes += pcm.length;
     _replyBytes += pcm.length;
     _playingCue = active?.isTrainingCue ?? false;
@@ -1792,6 +1815,15 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       Duration(milliseconds: _playingUntilMs - now),
       _onPlaybackDrained,
     );
+  }
+
+  static bool _hasAudiblePcm(Uint8List pcm) {
+    if (pcm.length < 2) return false;
+    final data = ByteData.sublistView(pcm);
+    for (var i = 0; i + 1 < data.lengthInBytes; i += 8) {
+      if (data.getInt16(i, Endian.little).abs() > 160) return true;
+    }
+    return false;
   }
 
   void _onPlaybackDrained() {
