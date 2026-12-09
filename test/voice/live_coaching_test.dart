@@ -608,7 +608,7 @@ void main() {
       addTearDown(c.dispose);
       final answer = c.askText('查询我的训练记录');
       await wait(0);
-      expect(w.prompts, ['查询我的训练记录']);
+      expect(w.prompts, [LiveChatClient.formatLiveChatPrompt('查询我的训练记录')]);
       w.tool('history');
       w.tool('history');
       // Allow the local span to end before the asynchronous query resolves.

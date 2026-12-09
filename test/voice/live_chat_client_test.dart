@@ -116,7 +116,7 @@ void main() {
       slow.emit('session.updated', {'session': initSession});
       await settle();
       expect(c.isConnected, isTrue);
-      expect(slow.prompts, ['你好']);
+      expect(slow.prompts, [LiveChatClient.formatLiveChatPrompt('你好')]);
       slow.subtitle('好的');
       expect(await asking, '好的');
     });
@@ -198,7 +198,10 @@ void main() {
       final c = client();
       final asking = c.askText('今天练什么');
       await settle();
-      expect(transport.prompts, ['今天练什么']);
+      expect(
+        transport.prompts,
+        [LiveChatClient.formatLiveChatPrompt('今天练什么')],
+      );
       expect(transport.sentOf('response.create'), isEmpty);
       transport.subtitle('今天');
       transport.subtitle('练胸');
@@ -235,7 +238,13 @@ void main() {
       final c = client(t: t);
       final answers = await Future.wait([c.askText('一'), c.askText('二')]);
       expect(answers, ['好的', '好的']);
-      expect(t.prompts, ['一', '二']);
+      expect(
+        t.prompts,
+        [
+          LiveChatClient.formatLiveChatPrompt('一'),
+          LiveChatClient.formatLiveChatPrompt('二'),
+        ],
+      );
     });
   });
 
@@ -521,5 +530,47 @@ void main() {
             as String;
     expect(newInstructions, contains('我今天练胸'));
     expect(newInstructions, contains('好的，先热身'));
+    expect(newInstructions, isNot(contains('[观察]')));
+  });
+
+  test('工具调用期间前置垫话尾字与句首孤立标点：等工具结果后的新话轮完整收束且去掉前导逗号', () async {
+    final calls = <String>[];
+    final c = client(
+      onToolCall: (name, args) async {
+        calls.add(name);
+        return {'ok': true, 'summary': '已改到12:10'};
+      },
+    );
+    final partials = <String>[];
+    final asking = c.askText('今天这一次', onTextDelta: partials.add);
+    await settle();
+
+    // 1) 模型先吐出带舞台标签+前导逗号的垫话前半段（start_ms=0），同时发出工具调用
+    transport.subtitle('[说话]，好，我来看看', 0);
+    transport.tool('call_change', name: 'save_preference', args: '{"text":"12:10"}');
+    await settle();
+    expect(calls, ['save_preference']);
+    expect(transport.toolOutputs, hasLength(1));
+
+    // 2) 工具回执发出后，服务端继续吐完同一前置话轮（start_ms=0）的尾字“怎么改。”并静默思考 700ms
+    transport.subtitle('怎么改。', 0);
+    await settle(700);
+    var completedEarly = false;
+    unawaited(asking.then((_) => completedEarly = true));
+    await pump();
+    expect(
+      completedEarly,
+      isFalse,
+      reason: '前置垫话（start_ms=0）的尾字绝不能把本轮提前判为已完成而丢掉工具后的正式回答',
+    );
+
+    // 3) 服务端基于工具结果开启新话轮（start_ms=1600）播报完成结果
+    transport.subtitle('已经帮你把今天的训练改到中午12点10分了。', 1600);
+    final finalReply = await asking;
+    expect(
+      finalReply,
+      '好，我来看看怎么改。已经帮你把今天的训练改到中午12点10分了。',
+    );
+    expect(partials.first.startsWith('，'), isFalse);
   });
 }

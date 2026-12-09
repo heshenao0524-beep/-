@@ -53,8 +53,9 @@ class ResponseCreated extends LiveEvent {
 }
 
 class CoachTextDelta extends LiveEvent {
-  const CoachTextDelta(this.responseId, this.text, [this.offsetMs]);
+  const CoachTextDelta(this.responseId, this.text, [this.offsetMs, this.startMs]);
   final int? offsetMs;
+  final int? startMs;
   final String responseId;
   final String text;
 }
@@ -300,6 +301,8 @@ class LiveSession {
     _live.remember(text);
     if (remember) _remember(_textItem(role, text));
   }
+
+  void recordUser(String text) => _remember(_textItem('user', text));
 
   void recordAssistant(String text) => _remember(_textItem('assistant', text));
 

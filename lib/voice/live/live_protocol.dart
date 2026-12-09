@@ -441,7 +441,14 @@ class _LiveProtocol {
         }
         _emit(
           pcm == null
-              ? CoachTextDelta(_outputId!, chunk, start is num && end is num && end > start ? (end - start).round() : null)
+              ? CoachTextDelta(
+                  _outputId!,
+                  chunk,
+                  start is num && end is num && end > start
+                      ? (end - start).round()
+                      : null,
+                  start is num ? start.round() : null,
+                )
               : CoachAudioDelta(_outputId!, pcm),
         );
       case 'session.event':
@@ -552,7 +559,7 @@ class _LiveProtocol {
   // PCM units. Once a subtitle/voice has opened a span, preserve soft onsets.
   static bool _hasSignal(Uint8List pcm, {required bool insideReply}) {
     final data = ByteData.sublistView(pcm);
-    final threshold = insideReply ? 32 : 512;
+    final threshold = insideReply ? 220 : 512;
     var above = 0;
     final needed = (pcm.length ~/ 2).clamp(1, 8);
     for (var i = 0; i < pcm.length; i += 2) {

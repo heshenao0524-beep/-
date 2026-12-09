@@ -107,9 +107,18 @@ class LiveChatClient {
   /// 等着旧回复 settled 的下一问。
   final _settledWaiters = <Completer<void>>[];
 
-  /// 这一轮发起过工具调用：当前分段结束时等工具结果驱动的下一段。
-  bool _turnHadToolCall = false;
+  /// 这一轮是否有在途工具或尚未收到工具调用后的回复续接。
   int _inFlightTools = 0;
+  bool _pendingToolRoundTrip = false;
+  bool _receivedPostToolText = false;
+  bool _preToolSpanSettled = false;
+  int? _latestTranscriptStartMs;
+  int? _toolTranscriptStartMs;
+  Timer? _postToolIdleTimer;
+
+  static String formatLiveChatPrompt(String text) =>
+      '[观察] 他刚在对话框发来消息：$text\n'
+      '[需要回应] 请结合上下文直接回复他；若涉及查计划、改训练时间、记偏好/临时状态/生理期/体重或查记录，必须在本轮直接调用对应工具并在拿到工具结果后告诉他';
 
   /// 当前是否有可用的连接。断开或出错后为 false，上层据此重建会话。
   bool get isConnected => _connected && !_disposed;
@@ -222,7 +231,7 @@ class LiveChatClient {
       recent.add({'角色': m['role'], '内容': text});
     }
     if (recent.isEmpty) return instructions;
-    return '$instructions\n最近对话仅作背景，不要重播：${jsonEncode(recent)}';
+    return '$instructions\n以下是你们刚进行的最近对话记录（不要重复念出旧回复；若用户最新消息是在回答你上一句的提问或确认修改，请直接结合前文里的目标时间和意图调用对应工具完成操作）：${jsonEncode(recent)}';
   }
 
   Future<void> _ensureConnected() {
@@ -387,8 +396,13 @@ class LiveChatClient {
     final completer = Completer<String>();
     final gen = _beginTurn(completer, speak: null, onTextDelta: onTextDelta);
     final session = _session!;
-    session.createItem(role: 'user', text: text);
-    _startTurn(gen);
+    session.recordUser(text);
+    session.createItem(
+      role: 'user',
+      remember: false,
+      text: formatLiveChatPrompt(text),
+    );
+    _startTurn(gen, noOutputTimeout: const Duration(seconds: 15));
     // Live's duplex timeline is driven by 16 kHz input even for typed turns.
     // This client never has a live mic; no fabricated speech and no idle timer
     // while warming/updating the connection or after the question completes.
@@ -590,15 +604,28 @@ class LiveChatClient {
     _onUserTranscript = onUserTranscript;
     _reply.clear();
     _segment.clear();
-    _turnHadToolCall = false;
     _inFlightTools = 0;
+    _clearToolRoundTripState();
     return gen;
   }
 
-  void _startTurn(int gen) {
+  void _clearToolRoundTripState() {
+    _postToolIdleTimer?.cancel();
+    _postToolIdleTimer = null;
+    _pendingToolRoundTrip = false;
+    _receivedPostToolText = false;
+    _preToolSpanSettled = false;
+    _latestTranscriptStartMs = null;
+    _toolTranscriptStartMs = null;
+  }
+
+  void _startTurn(
+    int gen, {
+    Duration noOutputTimeout = const Duration(seconds: 7),
+  }) {
     _ownerGen = gen;
     _phase = _ResponsePhase.creating;
-    _session?.prompt();
+    _session?.promptObservation(null, noOutputTimeout: noOutputTimeout);
   }
 
   /// 超时即作废这一轮并重置连接：Live 无前台取消回执，旧连接的迟到音频不能串进下一问。
@@ -610,8 +637,8 @@ class LiveChatClient {
     _onUserTranscript = null;
     _reply.clear();
     _segment.clear();
-    _turnHadToolCall = false;
     _inFlightTools = 0;
+    _clearToolRoundTripState();
     _gen++;
     _resetConnection();
   }
@@ -625,9 +652,21 @@ class LiveChatClient {
     switch (e) {
       case ResponseCreated():
         _phase = _ResponsePhase.active;
-      case CoachTextDelta(:final text):
+      case CoachTextDelta(:final text, :final startMs):
         if (!_acceptContent) return;
         _phase = _ResponsePhase.active;
+        if (startMs != null) _latestTranscriptStartMs = startMs;
+        if (_pendingToolRoundTrip && _inFlightTools == 0) {
+          final advancedUtterance =
+              _toolTranscriptStartMs == null ||
+              (startMs != null && startMs != _toolTranscriptStartMs) ||
+              _preToolSpanSettled;
+          if (advancedUtterance) {
+            _receivedPostToolText = true;
+            _postToolIdleTimer?.cancel();
+            _postToolIdleTimer = null;
+          }
+        }
         _segment.write(text);
         final onDelta = _onTextDelta;
         if (onDelta != null) {
@@ -679,7 +718,14 @@ class LiveChatClient {
 
   void _onToolCall(String callId, String name, Map<String, Object?> arguments) {
     if (callId.isEmpty || name.isEmpty) return;
-    _turnHadToolCall = true;
+    _postToolIdleTimer?.cancel();
+    _postToolIdleTimer = null;
+    _pendingToolRoundTrip = true;
+    _receivedPostToolText = false;
+    _preToolSpanSettled = false;
+    _toolTranscriptStartMs = _latestTranscriptStartMs;
+    final hadPreToolSpeech =
+        _latestTranscriptStartMs != null || _segment.isNotEmpty;
     _inFlightTools++;
     final gen = _gen;
     final session = _session;
@@ -700,8 +746,40 @@ class LiveChatClient {
           gen != _gen) {
         return;
       }
-      _session!.liveToolResult(callId, result, respond: true);
+      _session!.liveToolResult(
+        callId,
+        result,
+        respond: true,
+        continueVoicedSpan: hadPreToolSpeech,
+      );
+      if (_inFlightTools == 0 &&
+          _pendingToolRoundTrip &&
+          !_receivedPostToolText) {
+        _armPostToolIdleFallback(gen);
+      }
     }());
+  }
+
+  void _armPostToolIdleFallback(int gen) {
+    _postToolIdleTimer?.cancel();
+    _postToolIdleTimer = Timer(const Duration(milliseconds: 5500), () {
+      _postToolIdleTimer = null;
+      if (_disposed ||
+          gen != _gen ||
+          !_pendingToolRoundTrip ||
+          _inFlightTools > 0 ||
+          _receivedPostToolText) {
+        return;
+      }
+      final existing = stripStageCues(
+        '${_reply.toString()}${_segment.toString()}',
+      );
+      if (existing.isNotEmpty) {
+        _reply.write(_segment.toString());
+        _segment.clear();
+        _completeTurn();
+      }
+    });
   }
 
   void _onResponseDone(String status) {
@@ -717,20 +795,27 @@ class LiveChatClient {
     _reply.write(_segment.toString());
     _segment.clear();
     if (status != 'completed') {
-      _turnHadToolCall = false;
       _inFlightTools = 0;
+      _clearToolRoundTripState();
       _phase = _ResponsePhase.idle;
       _notifySettled();
       _failPending(status == 'cancelled' ? '回复被取消' : '回复未完成');
       return;
     }
-    final hadTool = _turnHadToolCall || _inFlightTools > 0;
-    _turnHadToolCall = false;
-    // 这条分段发起了工具调用：保持 creating 等待工具结果驱动的下一轮输出再放行下一问。
-    if (hadTool) {
+    final waitingForTool =
+        _inFlightTools > 0 ||
+        (_pendingToolRoundTrip && !_receivedPostToolText);
+    // 这条分段发起了工具调用且尚未拿到工具后的新话轮回复：保持 creating 等待后续输出或二次工具调用。
+    if (waitingForTool) {
+      _preToolSpanSettled = true;
       _phase = _ResponsePhase.creating;
       return;
     }
+    _completeTurn();
+  }
+
+  void _completeTurn() {
+    _clearToolRoundTripState();
     _phase = _ResponsePhase.idle;
     _notifySettled();
 
@@ -774,8 +859,8 @@ class LiveChatClient {
     _sub = null;
     _reply.clear();
     _segment.clear();
-    _turnHadToolCall = false;
     _inFlightTools = 0;
+    _clearToolRoundTripState();
     _phase = _ResponsePhase.idle;
     _failSettledWaiters('连接已断开');
     final session = _session;

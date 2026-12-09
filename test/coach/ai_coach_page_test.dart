@@ -1110,7 +1110,10 @@ void main() {
       await open(t);
       await send(t, '你好');
       expect(sink.written, isEmpty, reason: '文字提问即使收到下行音频也不外放');
-      expect(transports.single.prompts, ['你好']);
+      expect(
+        transports.single.prompts,
+        [LiveChatClient.formatLiveChatPrompt('你好')],
+      );
     });
   });
 

@@ -27,7 +27,8 @@ import 'voice_slot.dart';
 String stripStageCues(String text) => text
     .replaceAll(RegExp(r'[\[【（(][^\]】）)\s]{1,6}[\]】）)]'), '')
     .replaceAll(RegExp(r'\s+'), ' ')
-    .trim();
+    .trim()
+    .replaceFirst(RegExp(r'^[，,。、；;：:！!？?\s]+'), '');
 
 /// 24kHz 16bit 单声道：每毫秒 48 字节。
 const _bytesPerMs = 48;
