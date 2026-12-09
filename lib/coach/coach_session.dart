@@ -880,7 +880,7 @@ class CoachSession {
             if (machine.state == TrainingState.prepareCountdown && continuingReadyCall) {
               bridge.sendToolResult(call.callId, {
                 'ok': true,
-                'next': '训练页已进入倒数阶段，现在必须立刻在语音里完整数出“3、2、1，开始”（不能只说开始而省略3、2、1倒数）；已经数到哪就从那里接完，不用重来。',
+                'next': '训练页已进入倒数阶段。先温和简短接一句（如“好，那我们开始。”；若刚才已说完就不用重复），说完后务必先明显停顿约一秒钟给他上手握好器械的时间，再放慢语速、按一秒一拍的从容慢节奏稳稳数出：“三…… 二…… 一…… 开始。”（“三”、“二”、“一”、“开始”每两个词之间都要留出约一秒的清晰停顿，绝不能连读快报，也不能省略倒数）。',
               });
               return;
             }

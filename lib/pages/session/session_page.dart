@@ -1033,7 +1033,7 @@ class _SessionPageState extends State<SessionPage> {
     _cdWait?.cancel();
     _cdWait = null;
     final run = _cdRun;
-    _cdWait = Timer(const Duration(seconds: 12), () {
+    _cdWait = Timer(const Duration(seconds: 16), () {
       if (mounted && run == _cdRun) _countdownUnavailable();
     });
     _cdMode = _CdMode.anchored;
@@ -1063,6 +1063,12 @@ class _SessionPageState extends State<SessionPage> {
   /// 没有可用的逐拍时间戳时，用同一条回复的完整文字与音长校准。
   void _onCdReplyComplete(CoachReplyComplete e) {
     if (_cdMode != _CdMode.anchored || e.responseId != _cdRid) return;
+    if (_cdLiveScheduled >= 3) {
+      _cdFromReadyContinuation = false;
+      _cdVerified = true;
+      _cdWait?.cancel();
+      return;
+    }
     final cues = countdownCues(e.text, e.audioMs);
     if (cues == null) {
       // 双工连接上 confirm_ready 工具调用前后的垫话（如“好，那我们就开始。”）可能先独立成段落定；

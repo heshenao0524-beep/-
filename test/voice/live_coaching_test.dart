@@ -1346,6 +1346,99 @@ void main() {
     );
     expect(sink.flushed, 1, reason: '戴耳机播报期间用户开口应立即打断清空播放');
   });
+
+  test('倒数开场应答句后停顿再按一秒一拍慢数：句号后 start_ms 推进不塌缩 offsetMs，且单段完整保留呼吸停顿', () async {
+    final w = _Wire(), sink = FakeSink();
+    var writtenBytes = 0;
+    sink.onWrite = (pcm) => writtenBytes += pcm.length;
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      transportFactory: transportFor(w),
+      credentialFetch: stubCredential,
+    );
+    addTearDown(b.close);
+    final progress = <CoachCountdownProgress>[];
+    final replies = <CoachReplyComplete>[];
+    final sub = b.events.listen((e) {
+      if (e is CoachCountdownProgress) progress.add(e);
+      if (e is CoachReplyComplete) replies.add(e);
+    });
+    addTearDown(sub.cancel);
+
+    await b.connect(systemPrompt: 'Lumi', tools: trainingTools);
+    b.setListenMode(ListenMode.countdown);
+    final starts = <String>[];
+    b.sendObservation(
+      '先回应确认，停顿一秒再慢数 3、2、1，开始',
+      respond: true,
+      priority: ObservationPriority.high,
+      onPlaybackStart: starts.add,
+    );
+
+    // 第一分句：“好，那我们开始。”（start_ms=7440..7740，300ms 语音）：
+    w.emit('session.output_transcript.delta', {
+      'delta': '好，那我们开始。',
+      'start_ms': 7440,
+      'end_ms': 7740,
+    });
+    w.emit('session.output_audio.delta', {
+      'delta': base64Encode(signalPcm(300 * 48)),
+      'start_ms': 7440,
+      'end_ms': 7740,
+    });
+
+    // 模拟 1.6s 呼吸停顿静音帧（总耗时 1720ms > 300+1300=1600ms，在 300+2200=2500ms 宽限内）：
+    final quietChunk = Uint8List(400 * 48);
+    for (var i = 0; i < 4; i++) {
+      await wait(430);
+      w.emit('session.output_audio.delta', {
+        'delta': base64Encode(quietChunk),
+        'start_ms': 7740 + i * 400,
+        'end_ms': 8140 + i * 400,
+      });
+    }
+    expect(replies, isEmpty, reason: '应答句后的 1.6s 准备停顿不得提前截断倒数语音段');
+
+    // 第二分句：千问在句号后将 start_ms 推进到 9340，逐拍输出“三…… 二…… 一…… 开始。”
+    for (final (word, endMs) in [
+      ('三……', 9640),
+      ('二……', 9940),
+      ('一……', 10240),
+      ('开始。', 10540),
+    ]) {
+      w.emit('session.output_transcript.delta', {
+        'delta': word,
+        'start_ms': 9340,
+        'end_ms': endMs,
+      });
+    }
+    w.emit('session.output_audio.delta', {
+      'delta': base64Encode(signalPcm(1200 * 48)),
+      'start_ms': 9340,
+      'end_ms': 10540,
+    });
+
+    await wait(2700);
+    expect(starts, hasLength(1));
+    expect(replies, hasLength(1));
+    expect(replies.single.responseId, starts.single);
+    expect(
+      writtenBytes,
+      (300 + 1600 + 1200) * 48,
+      reason: '倒数前 1.6s 自然停顿静音帧应完整送入播放器，不被裁短',
+    );
+    expect(
+      progress.map((p) => (p.text, p.offsetMs)).toList(),
+      [
+        ('好，那我们开始。', 300),
+        ('好，那我们开始。三……', 2200),
+        ('好，那我们开始。三……二……', 2500),
+        ('好，那我们开始。三……二……一……', 2800),
+        ('好，那我们开始。三……二……一……开始。', 3100),
+      ],
+      reason: '多句倒数的字幕时间戳必须锚定整段起点 7440ms，且末拍在整段完成时完整发布',
+    );
+  });
 }
 
 class _ReachedDial implements Exception {

@@ -2426,4 +2426,42 @@ void main() {
     await t.pump();
     expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
   });
+
+  testWidgets('慢节奏倒数流式提前生成完毕时，CoachReplyComplete 保留服务端逐拍时间戳不抢跑', (t) async {
+    bridge.autoCountdown = false;
+    await open(t);
+    await toReadyCheck(t);
+    await sayReady(t);
+
+    bridge.countdownPlayback!('slow-cd');
+    // 应答句“好，那我们开始。”后停顿约 1.5s，再按约 1.1s 一拍慢数：
+    for (final (text, ms) in [
+      ('好，那我们开始。', 800),
+      ('好，那我们开始。三', 2300),
+      ('好，那我们开始。三、二', 3400),
+      ('好，那我们开始。三、二、一', 4500),
+      ('好，那我们开始。三、二、一，开始。', 5600),
+    ]) {
+      bridge.controller.add(CoachCountdownProgress('slow-cd', text, ms));
+    }
+    await t.pump();
+
+    // 播到 2.5s 时屏幕刚亮“3”，此时网络下行已流式收完并触发 CoachReplyComplete：
+    await t.pump(const Duration(milliseconds: 2500));
+    expect(find.text('3'), findsOneWidget);
+    bridge.controller.add(
+      const CoachReplyComplete('slow-cd', '好，那我们开始。三、二、一，开始。', 6000),
+    );
+    await t.pump();
+
+    // 若误用字符位置线性插值（14/17*6000=4941ms），5.2s 时就会提前抢跑进 guiding；
+    // 保留服务端逐拍时间戳后，5.2s 仍停留在“1”，直到 5.6s+sinkLatency 才进入 guiding：
+    await t.pump(const Duration(milliseconds: 2700));
+    expect(embedded!.runtime()!.machine.state, TrainingState.prepareCountdown);
+    expect(find.text('1'), findsOneWidget);
+
+    await t.pump(const Duration(milliseconds: 650));
+    await t.pump();
+    expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
+  });
 }

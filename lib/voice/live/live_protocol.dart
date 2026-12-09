@@ -21,6 +21,12 @@ class _LiveProtocol {
   bool _hasVoice = false;
   bool _pacedPrompt = false;
   static const _beatGrace = Duration(milliseconds: 1300);
+  static const _preStartBeatGrace = Duration(milliseconds: 2200);
+  static final _fullCountdownPattern = RegExp(
+    r'[3三][、，,。．.！!？?：:；;…—\-\s]*[2二][、，,。．.！!？?：:；;…—\-\s]*[1一][、，,。．.！!？?：:；;…—\-\s]*(?:开始|出发)',
+  );
+  num? _outputOriginStartMs;
+  String _outputText = '';
   String? _lastOutputId;
   bool _quietAfterTool = false;
   num _minOutputEnd = -1;
@@ -382,7 +388,10 @@ class _LiveProtocol {
             if (_hasVoice &&
                 !_discardOutput &&
                 _outputId != null &&
-                _quietBytes + pcm.length <= (_pacedPrompt ? _beatGrace.inMilliseconds * 48 : 24000)) {
+                _quietBytes + pcm.length <=
+                    (_pacedPrompt
+                        ? _preStartBeatGrace.inMilliseconds * 48
+                        : 24000)) {
               _quietBytes += pcm.length;
               _emit(
                 CoachAudioDelta(_outputId!, pcm),
@@ -432,7 +441,12 @@ class _LiveProtocol {
         }
         if (pcm != null) _cancelledVoiceEndMs = null;
         if (_discardOutput || _suppressResidualOutput) return;
+        if (pcm == null) _outputText += chunk;
         _beginOutput(audioBytes: pcm?.length ?? 0, subtitle: pcm == null);
+        if (start is num &&
+            (_outputOriginStartMs == null || start < _outputOriginStartMs!)) {
+          _outputOriginStartMs = start;
+        }
         if (pcm != null) {
           _hasVoice = true;
           _quietBytes = 0;
@@ -440,13 +454,18 @@ class _LiveProtocol {
             _lastVoicedEndMs = end.round();
           }
         }
+        final spanOrigin = _outputOriginStartMs;
         _emit(
           pcm == null
               ? CoachTextDelta(
                   _outputId!,
                   chunk,
                   start is num && end is num && end > start
-                      ? (end - start).round()
+                      ? (end -
+                                (spanOrigin != null && spanOrigin <= start
+                                    ? spanOrigin
+                                    : start))
+                            .round()
                       : null,
                   start is num ? start.round() : null,
                 )
@@ -591,7 +610,11 @@ class _LiveProtocol {
     // This grace does not delay playing PCM, user interruption or tool results.
     final grace = owner.spokenConversation && subtitle && !_hasVoice && !_discardOutput
         ? const Duration(milliseconds: 1500)
-        : (_pacedPrompt && !_discardOutput ? _beatGrace : _settle);
+        : (_pacedPrompt && !_discardOutput
+              ? (_fullCountdownPattern.hasMatch(_outputText)
+                    ? _beatGrace
+                    : _preStartBeatGrace)
+              : _settle);
     _outputIdle = Timer(
       grace + Duration(microseconds: _playTailUs - now),
       _endOutput,
@@ -610,6 +633,8 @@ class _LiveProtocol {
       );
     }
     _outputId = null;
+    _outputOriginStartMs = null;
+    _outputText = '';
     _pacedPrompt = false;
     _hasVoice = false;
     _quietBytes = 0;

@@ -236,10 +236,13 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
   String? _readyReplyId;
   final _countdownSubtitles = <CoachCountdownProgress>[];
 
-  void _publishCountdownSubtitles() {
+  void _publishCountdownSubtitles({bool completed = false}) {
     if (!_firstAudioSeen || _listenMode != ListenMode.countdown || _dropActive || _leaked) return;
     final submittedMs = _replyBytes ~/ _bytesPerMs;
-    while (_countdownSubtitles.isNotEmpty && submittedMs >= _countdownSubtitles.first.offsetMs + 160) {
+    while (_countdownSubtitles.isNotEmpty &&
+        (completed
+            ? submittedMs + 80 >= _countdownSubtitles.first.offsetMs
+            : submittedMs >= _countdownSubtitles.first.offsetMs + 160)) {
       if (!_events.isClosed) _events.add(_countdownSubtitles.first);
       _countdownSubtitles.removeAt(0);
     }
@@ -1555,7 +1558,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         _checkLeak();
         _checkRepeat();
         if (!_dropActive && !_leaked && offsetMs != null && offsetMs > 0 &&
-            offsetMs < 10000 && _countdownSubtitles.length < 96 &&
+            offsetMs < 16000 && _countdownSubtitles.length < 96 &&
             (_listenMode == ListenMode.countdown ||
                 (_monitorReadyMic && _inflight == null &&
                     liveCountdownStep(_transcript.toString()) != null))) {
@@ -1919,6 +1922,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       if (_firstAudioSeen) {
         _replyText = text;
         if (_replyBytes > 0 && !_events.isClosed) {
+          _publishCountdownSubtitles(completed: true);
           final ms = _replyBytes ~/ _bytesPerMs;
           linaLog(logArea, '音频提交至本地队列 rid=$rid 时长${ms}ms（非播放回执）');
           _events.add(CoachReplyComplete(rid, text, ms));
