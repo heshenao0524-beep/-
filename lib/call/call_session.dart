@@ -227,8 +227,10 @@ class CallSession {
   Future<void> _startRoute() async {
     try {
       final route = await _route.start((r) {
+        if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = r;
         linaLog('call', '通话中声音路由变化：${r.name}');
       });
+      if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
       linaLog('call', '通话声音路由：${route.name}');
     } catch (_) {}
   }

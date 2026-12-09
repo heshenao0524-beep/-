@@ -34,6 +34,11 @@ class _LiveProtocol {
   bool _suppressResidualOutput = false, _backgroundUpdateRejected = false;
   int? _lastVoicedEndMs, _cancelledVoiceEndMs;
   int _cancelledAtMs = 0;
+  int? _activeTranscriptStartMs, _activeTranscriptEndMs;
+  int? _bargeInCancelledTranscriptStart, _bargeInCancelledTranscriptMinEnd;
+  int? _bargeInAudioMinStart;
+  bool _bargeInDroppingAudio = false;
+  int _bargeInQuietBytes = 0;
   String? _inputId, _outputId;
   String _input = '';
   Timer? _inputIdle, _outputIdle, _noOutput;
@@ -179,6 +184,7 @@ class _LiveProtocol {
     }
     _quietAfterTool = false;
     _suppressResidualOutput = false;
+    _clearBargeInFilter();
     _pacedPrompt = owner.countdownCadence;
     _lastOutputId = null;
     // Without a first delta the bridge would remain in 'creating' forever.
@@ -209,7 +215,10 @@ class _LiveProtocol {
     // A late tool result still belongs to its call, not a newer speaker.
     if (origin == _lastOutputId) {
       _quietAfterTool = !respond;
-      if (respond) _suppressResidualOutput = false;
+      if (respond) {
+        _suppressResidualOutput = false;
+        _clearBargeInFilter();
+      }
       if (origin == _outputId && continueVoicedSpan && respond) {
         // No new prompt. Real interruptions and the normal idle deadline
         // still apply; only an actual countdown gets countdown timing.
@@ -348,6 +357,13 @@ class _LiveProtocol {
           // acknowledge a ready question, or occupy the coaching voice slot.
           if (!_hasSignal(pcm, insideReply: _outputId != null)) {
             _cancelledVoiceEndMs = null;
+            if (_bargeInDroppingAudio) {
+              _bargeInQuietBytes += pcm.length;
+              if (_bargeInQuietBytes >= 48 * 480) {
+                _bargeInDroppingAudio = false;
+                _bargeInQuietBytes = 0;
+              }
+            }
             // The model is yielding (or pausing), not the ASR. A natural
             // pause with no overdue voice queued is played unchanged. Reconcile
             // only after consecutive quiet media, never on noise in the mic.
@@ -372,6 +388,35 @@ class _LiveProtocol {
               ); // preserve intra-phrase pauses
             }
             return;
+          }
+        }
+        if (pcm == null) {
+          if (_bargeInCancelledTranscriptStart != null && start is num) {
+            final s = start.round();
+            final e = end is num ? end.round() : null;
+            final isOldTail =
+                s == _bargeInCancelledTranscriptStart &&
+                (_bargeInCancelledTranscriptMinEnd == null ||
+                    (e != null &&
+                        e >= _bargeInCancelledTranscriptMinEnd! &&
+                        e > s));
+            if (isOldTail) return;
+            // 服务端已进入新话轮（start_ms 推进）：解除旧话轮屏蔽，立即放行新回复。
+            _clearBargeInFilter();
+            _suppressResidualOutput = false;
+          }
+          if (start is num) _activeTranscriptStartMs = start.round();
+          if (end is num) _activeTranscriptEndMs = end.round();
+        } else {
+          _bargeInQuietBytes = 0;
+          if (_bargeInDroppingAudio) {
+            if (_bargeInAudioMinStart != null &&
+                start is num &&
+                start.round() < _bargeInAudioMinStart!) {
+              _bargeInDroppingAudio = false;
+            } else {
+              return;
+            }
           }
         }
         if (pcm != null &&
@@ -573,6 +618,32 @@ class _LiveProtocol {
     final left = _playTailUs + _settle.inMicroseconds - _clock.elapsedMicroseconds;
     _outputIdle?.cancel();
     _outputIdle = Timer(Duration(microseconds: left > 0 ? left : 0), _endOutput);
+  }
+
+  void _clearBargeInFilter() {
+    _bargeInCancelledTranscriptStart = null;
+    _bargeInCancelledTranscriptMinEnd = null;
+    _bargeInAudioMinStart = null;
+    _bargeInDroppingAudio = false;
+    _bargeInQuietBytes = 0;
+  }
+
+  void cancelForBargeIn() {
+    _bargeInCancelledTranscriptStart = _activeTranscriptStartMs;
+    _bargeInCancelledTranscriptMinEnd = _activeTranscriptEndMs;
+    _bargeInAudioMinStart = _lastVoicedEndMs;
+    _bargeInDroppingAudio = _hasVoice || _outputId != null;
+    _bargeInQuietBytes = 0;
+    if (_outputId != null) {
+      _discardOutput = true;
+      _outputIdle?.cancel();
+      final cancelledId = _outputId;
+      scheduleMicrotask(() {
+        if (!closing && _outputId == cancelledId && _discardOutput) {
+          _endOutput(cancelled: true);
+        }
+      });
+    }
   }
 
   void cancelOutput() {

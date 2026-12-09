@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import '../../coach/countdown_cues.dart' show liveCountdownStep;
 import '../../models/qwen_live_credential.dart';
 import '../../utils/lina_log.dart';
+import '../audio_route.dart';
 import 'audio_sink.dart';
 import 'pcm_player_sink.dart';
 import 'credential_retry.dart'
@@ -240,7 +241,13 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
 
   int? _lastReadyMicMs;
   bool _monitorReadyMic = false;
+  AudioOutputRoute currentAudioRoute = AudioOutputRoute.unknown;
   double _micNoiseFloor = 80.0;
+  double _playbackEchoFloor = 120.0;
+  int _replyFirstAudioAtMs = -1000000;
+  int _voicedMicFramesSinceReplyStart = 0;
+  int _bargeInScore = 0;
+  String _bargeInCutRid = '';
   int _consecutiveVoicedMicFrames = 0;
   int? _lastUplinkVoiceMs;
   Timer? _uplinkHoldTimer;
@@ -1182,21 +1189,76 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       }
       if (ownsSpokenTurns && !_singleSharedTransport) {
         final meanAbs = count > 0 ? sum / count : 0.0;
-        final floorGate = _micNoiseFloor * 3.0;
-        final threshold = floorGate < 180.0 ? 180.0 : floorGate;
+        final now = _nowMs();
+        final remainingPlayMs = _playingUntilMs - now;
+        final replyElapsedMs = now - _replyFirstAudioAtMs;
+        final floorGate = _micNoiseFloor * 2.6;
+        final threshold = floorGate < 160.0 ? 160.0 : floorGate;
+        final asrVoiceGate = _micNoiseFloor * 1.8 < 120.0
+            ? 120.0
+            : _micNoiseFloor * 1.8;
+        final activeSpeaking =
+            (_responseLive || remainingPlayMs > 180) && _firstAudioSeen;
+        if (meanAbs > asrVoiceGate && activeSpeaking) {
+          _voicedMicFramesSinceReplyStart++;
+        }
         if (meanAbs > threshold) {
           _consecutiveVoicedMicFrames++;
-          _micNoiseFloor = (_micNoiseFloor * 0.995 + meanAbs * 0.005).clamp(
-            40.0,
-            2500.0,
-          );
+          // 人声期间严禁按人声振幅比例拉高底噪（否则大声说一句会把底噪抬高十倍，导致下一句轻声失灵）。
+          _micNoiseFloor = (_micNoiseFloor + 0.35).clamp(40.0, 1500.0);
           if (_consecutiveVoicedMicFrames >= 3) _holdUplinkTurn();
         } else {
           _consecutiveVoicedMicFrames = 0;
           _micNoiseFloor = (_micNoiseFloor * 0.92 + meanAbs * 0.08).clamp(
             40.0,
-            2500.0,
+            1500.0,
           );
+        }
+
+        // 阶段 1 本地声学快速打断：教练播报初期先采样回声消除后的残余底噪；
+        // 千问 Live 下行按 1x 实时分包到达（包间 remainingPlayMs 会在 0~200ms 波动），
+        // 因此只要话轮仍在流式生成（_responseLive）或本地缓冲余量 >180ms 均视为播报中。
+        if (activeSpeaking && replyElapsedMs < 500) {
+          if (meanAbs > _playbackEchoFloor) {
+            _playbackEchoFloor =
+                (_playbackEchoFloor * 0.75 + meanAbs * 0.25).clamp(60.0, 2200.0);
+          } else {
+            _playbackEchoFloor =
+                (_playbackEchoFloor * 0.94 + meanAbs * 0.06).clamp(60.0, 2200.0);
+          }
+          _bargeInScore = 0;
+        } else if (activeSpeaking &&
+            _currentResponseId != _bargeInCutRid &&
+            _slot.active?.priority != ObservationPriority.safety &&
+            !_playingSafety) {
+          final onHeadset = currentAudioRoute == AudioOutputRoute.headset;
+          final minElapsed = onHeadset ? 260 : 500;
+          final echoGate = _playbackEchoFloor * 4.2;
+          final noiseGate = _micNoiseFloor * (onHeadset ? 3.0 : 3.6);
+          final absFloor = onHeadset ? 360.0 : 1350.0;
+          var bargeGate = absFloor;
+          if (noiseGate > bargeGate) bargeGate = noiseGate;
+          if (!onHeadset && echoGate > bargeGate) bargeGate = echoGate;
+          if (replyElapsedMs >= minElapsed && meanAbs > bargeGate) {
+            _bargeInScore++;
+            final targetScore = onHeadset ? 11 : 13;
+            if (_bargeInScore >= targetScore) {
+              _bargeInScore = 0;
+              _bargeInCutRid = _currentResponseId;
+              _onUserSpeech(null, bargeInCutServer: true);
+            }
+          } else {
+            _bargeInScore = _bargeInScore > 2 ? _bargeInScore - 2 : 0;
+            if (meanAbs < _playbackEchoFloor * 1.5) {
+              _playbackEchoFloor =
+                  (_playbackEchoFloor * 0.96 + meanAbs * 0.04).clamp(
+                    60.0,
+                    2200.0,
+                  );
+            }
+          }
+        } else {
+          _bargeInScore = 0;
         }
       }
     } else if ((_monitorReadyMic || _rotatingForPrompt) && pcm16.length >= 2) {
@@ -1505,11 +1567,22 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
             _pending?.priority == ObservationPriority.normal)) {
           _clearPendingReply();
         }
-        _lastUserSpeechAtMs = _nowMs();
-        if (e.transcriptOnly) {
+        final now = _nowMs();
+        _lastUserSpeechAtMs = now;
+        final confirmedMidReplyBargeIn =
+            e.transcriptOnly &&
+            ownsSpokenTurns &&
+            (_responseLive || _playingUntilMs - now > 180) &&
+            _firstAudioSeen &&
+            now - _replyFirstAudioAtMs >= 550 &&
+            (!_hasLiveMic || _voicedMicFramesSinceReplyStart >= 3);
+        if (e.transcriptOnly && !confirmedMidReplyBargeIn) {
           if (!_events.isClosed) _events.add(UserSpeechStart(itemId: itemId));
         } else {
-          _onUserSpeech(itemId);
+          if (_currentResponseId.isNotEmpty) {
+            _bargeInCutRid = _currentResponseId;
+          }
+          _onUserSpeech(itemId, bargeInCutServer: confirmedMidReplyBargeIn);
         }
       case UserHeard(text: final text, :final itemId) when text.isNotEmpty:
         _lastUserSpeechAtMs = _nowMs();
@@ -1684,6 +1757,10 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
       _replyQueueStart = _queuedBytes;
       _replyBytes = 0;
       final now = _nowMs();
+      _replyFirstAudioAtMs = now;
+      _voicedMicFramesSinceReplyStart = 0;
+      _bargeInScore = 0;
+      _playbackEchoFloor = _micNoiseFloor.clamp(60.0, 2200.0);
       _record?.t4 = now;
       final request = _record?.t2;
       linaLog(logArea, '首段送播 rid=$_currentResponseId '
@@ -1842,19 +1919,27 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
     }
   }
 
-  /// 用户开口（服务端判定的人声起点）：停下教练。
-  /// 安全提醒不被打断；正在生成的回复由服务端取消，这里不发 response.cancel。
+  /// 用户开口（本地高信噪比打断或服务端确认的人声起点）：停下教练。
+  /// 安全提醒不被打断；双工模式下同步通知协议层屏蔽当前旧话轮的残余流，放行后续新回复。
   /// 刚触发还没开始的回复不动：本地丢弃它只会留下沉默。
-  void _onUserSpeech(String? itemId) {
+  void _onUserSpeech(String? itemId, {bool bargeInCutServer = false}) {
     _leakRetried = false;
-    if (!_events.isClosed) _events.add(UserSpeechStart(itemId: itemId));
+    if (itemId != null || !bargeInCutServer) {
+      if (!_events.isClosed) _events.add(UserSpeechStart(itemId: itemId));
+    } else if (!_events.isClosed) {
+      _events.add(const UserSpeechStart());
+    }
     final active = _slot.active;
     if (active != null && active.priority == ObservationPriority.safety) return;
+    if (_playingSafety) return;
     if (!_responseLive && _playingUntilMs <= _nowMs()) return;
     linaLog(logArea, '用户插话，停下教练并清空播放');
     if (_responseLive) _replyText = _transcript.toString();
     _noteHeardUntil();
     _dropCurrent(byUser: true);
+    if (bargeInCutServer) {
+      _session?.cancelForBargeIn();
+    }
     if (active != null) _slot.release(active.id);
   }
 

@@ -288,6 +288,9 @@ class LiveSession {
 
   void cancelOutput() => _live.cancelOutput();
 
+  /// 用户开口打断当前播报：立即结清当前分段并屏蔽该旧话轮的残余下行流，但允许模型随后针对用户插话生成的新话轮正常播放。
+  void cancelForBargeIn() => _live.cancelForBargeIn();
+
   /// 暂存一条待随下次 prompt 一起发出的文本上下文（如用户打断提示或用户提问），并记入对话历史。
   void createItem({
     String role = 'user',

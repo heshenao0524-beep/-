@@ -467,6 +467,7 @@ class CoachRuntime {
     if (_disposed) return;
     final changed = route != _audioRoute;
     _audioRoute = route;
+    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
     // 系统提示词建连时还不知道路由：知道了就静默告诉她，重连时提示词里也会带上。
     if (changed && route != AudioOutputRoute.unknown) {
       bridge.sendObservation('[观察] 声音输出：${route.promptLabel}', respond: false);
@@ -476,6 +477,7 @@ class CoachRuntime {
   void _onRouteChanged(AudioOutputRoute route) {
     if (_disposed || route == _audioRoute) return;
     _audioRoute = route;
+    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
     linaLog('coach', '训练中声音路由变化：${route.name}');
     bridge.sendObservation('[观察] ${route.changedFact}', respond: false);
   }

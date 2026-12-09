@@ -1091,6 +1091,149 @@ void main() {
     expect(active.toolOutputs, hasLength(1));
     expect(jsonDecode(active.toolOutputs.single['output'] as String)['ok'], true);
   });
+
+  test('语音通话双工打断：近场开口即刻清空播放并屏蔽旧长句残余流，轻声插话经服务端转写兜底打断，提问前延迟转写不误切新回复', () async {
+    final sockets = <_Wire>[];
+    final sink = FakeSink();
+    final b = QwenLiveBridge(
+      audioSink: sink,
+      transportFactory: ({required credential, required model}) async {
+        final w = _Wire();
+        sockets.add(w);
+        scheduleMicrotask(() {
+          w.emit('session.created', {'session': {'id': 'c_${sockets.length}'}});
+          w.emit('session.updated', {
+            'session': {
+              'model': 'qwen-audio-4.0-realtime-preview',
+              'voice': 'qingyou',
+              'delegation': {'type': 'client'},
+              'turn_detection': {'type': 'duplex'},
+            },
+          });
+        });
+        return w;
+      },
+      credentialFetch: stubCredential,
+      logArea: 'call',
+    );
+    addTearDown(b.close);
+
+    await b.connect(systemPrompt: '电话', tools: const []);
+    final quiet = Uint8List(640);
+    b.pushMicAudio(quiet);
+    await wait(20);
+    final active = sockets.first;
+
+    Uint8List pcm16WithAmp(int bytes, int amp) {
+      final buf = Uint8List(bytes);
+      final bd = ByteData.sublistView(buf);
+      for (var i = 0; i + 1 < bytes; i += 2) {
+        bd.setInt16(i, amp, Endian.little);
+      }
+      return buf;
+    }
+
+    // 1) 提问前已说的话，其延迟转写在教练新回复刚开口 150ms 后到达：绝不能误切新回复
+    active.emit('session.output_transcript.delta', {
+      'delta': '嗯，听到了，',
+      'start_ms': 0,
+      'end_ms': 480,
+    });
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(48000, 1800)), // 1000ms 语音
+      'start_ms': 0,
+      'end_ms': 1000,
+    });
+    await wait(120);
+    active.input('有点小累。', 900);
+    await wait(20);
+    expect(sink.flushed, 0, reason: '提问前语音的延迟转写不能掐断正在回答它的新回复');
+
+    // 2) 教练开始讲 10 秒长句，600ms 后用户近场开口插话（无需等服务端 ASR 即可在 ~260ms 内清空播放器）
+    await wait(520);
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(240000, 1800)), // 5000ms 积压语音
+      'start_ms': 1000,
+      'end_ms': 6000,
+    });
+    final writtenBeforeCut = sink.written;
+    final loudUserVoice = pcm16WithAmp(640, 2600);
+    for (var i = 0; i < 14; i++) {
+      b.pushMicAudio(loudUserVoice);
+    }
+    await wait(10);
+    expect(sink.flushed, 1, reason: '近场连续开口应在 ~260ms 内立即清空播放器');
+
+    // 即使随后到达用户转写，服务端继续吐出旧话轮（start_ms=0）的残余文字和音频也必须被全部屏蔽
+    active.input('好的，我知道了。', 3200);
+    active.emit('session.output_transcript.delta', {
+      'delta': '要是越来越疼就去看医生。',
+      'start_ms': 0,
+      'end_ms': 7200,
+    });
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(38400, 1800)),
+      'start_ms': 6000,
+      'end_ms': 6800,
+    });
+    await wait(20);
+    expect(sink.written, writtenBeforeCut, reason: '被打断旧话轮的残余音频包绝不能重新漏进播放器');
+
+    // 服务端开启新话轮（start_ms=8000 > 0）回答用户插话时，立即正常放行播放
+    active.emit('session.output_transcript.delta', {
+      'delta': '好，那今天好好歇着。',
+      'start_ms': 8000,
+      'end_ms': 8600,
+    });
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(24000, 1800)),
+      'start_ms': 8000,
+      'end_ms': 8500,
+    });
+    await wait(20);
+    expect(sink.written, writtenBeforeCut + 1, reason: '新话轮应立即恢复播放');
+
+    // 3) 远场/轻声插话（未触发本地高阈值），服务端转写到达时同样立即兜底打断并清空积压音频
+    active.emit('session.output_audio.delta', {
+      'delta': base64Encode(pcm16WithAmp(192000, 1800)), // 再积压 4000ms
+      'start_ms': 8500,
+      'end_ms': 12500,
+    });
+    await wait(600);
+    final softUserVoice = pcm16WithAmp(640, 420); // 高于底噪 180，但低于外放本地硬切阈值 1350
+    for (var i = 0; i < 5; i++) {
+      b.pushMicAudio(softUserVoice);
+    }
+    final flushesBeforeAsr = sink.flushed;
+    active.input('知道了，先换个话题。', 10500);
+    await wait(20);
+    expect(sink.flushed, flushesBeforeAsr + 1, reason: '轻声插话在服务端转写到达时必须立即兜底打断');
+
+    // 4) 1x 实时分包流式下行（每包 200ms、包间剩余余量跌破 180ms 但话轮仍处于 active）：近场开口积分不断档
+    active.emit('session.output_transcript.delta', {
+      'delta': '这周安排了三次分化训练，',
+      'start_ms': 14000,
+      'end_ms': 14800,
+    });
+    for (var pkt = 0; pkt < 3; pkt++) {
+      active.emit('session.output_audio.delta', {
+        'delta': base64Encode(pcm16WithAmp(9600, 1800)), // 200ms 实时分包
+        'start_ms': 14000 + pkt * 200,
+        'end_ms': 14200 + pkt * 200,
+      });
+      await wait(pkt < 2 ? 210 : 120); // 累计 ~540ms，当前剩余播放余量仅 ~80ms (<180ms)
+    }
+    final flushesBeforeRealtimeCut = sink.flushed;
+    for (var i = 0; i < 14; i++) {
+      b.pushMicAudio(loudUserVoice);
+    }
+    await wait(10);
+    expect(
+      sink.flushed,
+      flushesBeforeRealtimeCut + 1,
+      reason: '1x 实时分包流式播报包间余量跌破 180ms 时，流式话轮未结束仍须立即响应开口打断',
+    );
+  });
 }
 
 class _ReachedDial implements Exception {
