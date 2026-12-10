@@ -112,7 +112,11 @@ Future<LiveTransport> openQwenSocket({
   final uri = candidates.first;
   // 只记主机和模型，不记凭证。
   linaLog('net', '连接语音服务 Live model=$liveGatewayModel');
-  final socket = await (dial ?? _dial)(uri, credential.authorizationHeader);
+  return connectQwenTransport(uri, credential.authorizationHeader, dial: dial);
+}
+
+Future<LiveTransport> connectQwenTransport(Uri uri, String authorization, {WebSocketDial? dial}) async {
+  final socket = await (dial ?? _dial)(uri, authorization);
   socket.pingInterval = livePingInterval;
   return _SocketTransport(socket);
 }

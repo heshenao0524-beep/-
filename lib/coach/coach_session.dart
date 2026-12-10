@@ -510,8 +510,8 @@ class CoachSession {
   }
 
   /// 一组结束：请教练收尾。状态迁移（guiding → resting）由页面在收尾播完后执行。
-  void endSet({bool clean = false, int? reps}) {
-    orchestrator.endSet(clean: clean, reps: reps);
+  void endSet({bool clean = false, int? reps, bool announce = true}) {
+    orchestrator.endSet(clean: clean, reps: reps, announce: announce);
     if (machine.state == TrainingState.guiding) {
       // The flow, not the voice wrap-up, emits the single authoritative set_committed event.
       _pushProgress();
