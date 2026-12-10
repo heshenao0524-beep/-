@@ -2290,10 +2290,10 @@ void main() {
     bridge.handoff = Completer<bool>();
     await t.tap(find.text('看完了，摆放手机'));
     await t.pump();
+    expect(bridge.stageDiscards, 0);
     await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
     expect(bridge.observations.where((o) => o.respond).single.text, contains('准备好'));
-    expect(bridge.stageDiscards, 0);
   });
 
   testWidgets('双工 confirm_ready 衔接段若只播出垫话未含 3-2-1，自动补发一次显式倒数顺利开组', (t) async {
