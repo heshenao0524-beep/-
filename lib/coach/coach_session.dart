@@ -336,7 +336,7 @@ class CoachSession {
     orchestrator.targetReps = targetReps;
     bridge.sendObservation(
       returningSet != null
-          ? '[观察] $returningSet。开始前先问他准备好了吗，听到本人明确答复才调用确认工具。'
+          ? '[观察] $returningSet。有上一组纠错记录时先简短总结并给一个具体调整提示。最后说“准备好了告诉我”，等本人表达愿意开始再调用确认工具。'
           : orchestrator.builder.readyCheck(
               exerciseName: exerciseName,
               firstExerciseOfDay: firstExerciseOfDay,
@@ -523,16 +523,15 @@ class CoachSession {
   void restEnding({
     required int secondsLeft,
     required String next,
-    String? focus,
   }) {
-    if (machine.state != TrainingState.resting) return;
+    if (machine.state != TrainingState.resting || secondsLeft <= 0 || secondsLeft > 10) return;
     bridge.sendObservation(
       '[观察] 休息还剩$secondsLeft秒，接下来是$next\n'
-      '${focus == null ? '' : '下一组的重点：$focus\n'}'
-      '[需要回应] 休息快结束了，该你开口了${focus == null ? '' : '，顺便点一下下一组的重点'}',
+      '[需要回应] 简短提醒剩余休息时间。',
       respond: true,
       priority: ObservationPriority.high,
       maxOutputTokens: 40,
+      expiresAt: DateTime.now().add(Duration(seconds: secondsLeft)),
     );
   }
 
@@ -1084,12 +1083,11 @@ class CoachSession {
   void _applyListenMode(TrainingState s) {
     final mode = switch (s) {
       _ when _farewellSent => ListenMode.muted,
-      TrainingState.completed => ListenMode.muted,
+      TrainingState.completed || TrainingState.resting => ListenMode.muted,
       // 示范页教练要开场介绍动作：只听意图，她自己要说的话照常出声。
       TrainingState.prepareDemo => ListenMode.intentOnly,
       TrainingState.prepareCountdown => ListenMode.countdown,
       TrainingState.prepareCameraGuide ||
-      TrainingState.resting ||
       TrainingState.forcedPause => ListenMode.intentOnly,
       _ => ListenMode.full,
     };

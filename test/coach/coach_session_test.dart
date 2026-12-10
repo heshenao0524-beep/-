@@ -405,12 +405,11 @@ void main() {
       expect(bridge.observations.length, before);
     });
 
-    test('resting: she still answers', () async {
+    test('resting: quiet while the timer runs', () async {
       machine.go(TrainingState.resting);
       bridge.controller.add(const UserTranscript('下一组我想加点重量'));
       await pump();
-      expect(bridge.observations.last.text, contains('他在组间休息'));
-      expect(bridge.observations.last.respond, isTrue);
+      expect(bridge.observations.where((o) => o.respond), isEmpty);
     });
 
     test('paused: he is told what his choices are', () async {
@@ -495,7 +494,7 @@ void main() {
       expect(obs.text, contains('当天第一个动作：蝴蝶机夹胸'));
       expect(obs.text, contains('他叫小雨'));
       expect(obs.text, contains('3组，每组12次'));
-      expect(obs.text, contains('准备好了吗'));
+      expect(obs.text, contains('准备好了告诉我'));
       expect(orchestrator.targetReps, 12);
     });
 
@@ -692,7 +691,7 @@ void main() {
           ListenMode.full, // prepareReadyCheck
           ListenMode.countdown, // prepareCountdown
           ListenMode.full, // guiding
-          ListenMode.intentOnly, // resting
+          ListenMode.muted, // resting
           ListenMode.full, // prepareReadyCheck
           ListenMode.countdown, // prepareCountdown
           ListenMode.full, // guiding
@@ -1167,12 +1166,12 @@ void main() {
       expect(bridge.observations.length, before);
     });
 
-    test('the rest reminder carries the next set focus', () async {
+    test('the rest reminder only announces time', () async {
       machine.go(TrainingState.resting);
-      session.restEnding(secondsLeft: 8, next: '第2组', focus: '别塌腕');
+      session.restEnding(secondsLeft: 8, next: '第2组');
       final text = bridge.observations.last.text;
-      expect(text, contains('下一组的重点：别塌腕'));
-      expect(text, contains('顺便点一下下一组的重点'));
+      expect(text, contains('休息还剩8秒'));
+      expect(text, isNot(contains('下一组的重点')));
     });
 
     test('the rest reminder only speaks while resting', () async {

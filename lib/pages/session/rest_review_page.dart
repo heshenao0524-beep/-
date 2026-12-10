@@ -166,8 +166,8 @@ class _RestReviewPageState extends State<RestReviewPage> {
                     flow.isLastOfAll
                         ? '今天的都练完了，点按钮看总结'
                         : flow.isLastSetOfExercise
-                        ? '也可以说“下一个动作”'
-                        : '也可以说“开始下一组”',
+                        ? '休息结束后进入下一个动作'
+                        : '休息结束后进入准备页',
                     key: const ValueKey('rest-hint'),
                     style: const TextStyle(
                       fontSize: 12,

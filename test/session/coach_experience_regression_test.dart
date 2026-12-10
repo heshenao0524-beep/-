@@ -130,16 +130,17 @@ void main() {
     );
     await settleIo();
     await t.pump(const Duration(seconds: 10));
-    expect(starts, 1);
-    profile.gate.complete(const UserProfile());
-    await settleIo();
-    expect(starts, 1);
-    expect(runtime!.link.value, CoachLink.microphoneUnavailable);
+    expect(starts, 0);
     await t.tap(find.text('看完了，摆放手机'));
     await settleIo();
     await t.tap(find.text('开始摆放机位'));
     await settleIo();
     await t.pump(const Duration(seconds: 15));
+    expect(starts, 1);
+    expect(runtime!.link.value, CoachLink.microphoneUnavailable);
+    profile.gate.complete(const UserProfile());
+    await settleIo();
+    expect(starts, 1);
     expect(runtime!.machine.state, TrainingState.prepareReadyCheck);
     expect(t.widget<LiveOverlay>(find.byType(LiveOverlay)).onStart, isNull);
     expect(find.text('恢复收音'), findsOneWidget);
@@ -154,7 +155,7 @@ void main() {
     await settleIo();
     expect(runtime!.link.value, CoachLink.ready);
     expect(
-      bridge.observations.where((o) => o.text.contains('准备好了吗')),
+      bridge.observations.where((o) => o.text.contains('准备好了告诉我')),
       hasLength(1),
     );
     tool('confirm_ready'); // 即使模型凭空请求，沉默不能开组。

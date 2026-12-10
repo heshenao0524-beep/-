@@ -9,7 +9,7 @@ import 'session_theme.dart';
 /// 做得很好的一组之后的休息：不跳复盘页，留在训练的深色画面，只显示倒计时。
 ///
 /// 真人教练也是这样：这组很好，夸一句，让他喘口气，不会拉他去看一堆数据。
-/// 教练在这一页保持安静，剩 10 秒提醒一次；他说话教练照常回应。
+/// 教练在这一页保持安静，剩 10 秒提醒一次。
 class RestInPlace extends StatefulWidget {
   const RestInPlace({
     super.key,
@@ -140,7 +140,7 @@ class _RestInPlaceState extends State<RestInPlace> {
                   LimeButton(title: next, onPressed: widget.onNext),
                   const SizedBox(height: 10),
                   Text(
-                    flow.isLastSetOfExercise ? '也可以说“下一个动作”' : '也可以说“开始下一组”',
+                    flow.isLastSetOfExercise ? '休息结束后进入下一个动作' : '休息结束后进入准备页',
                     key: const ValueKey('rest-hint'),
                     style: const TextStyle(color: Colors.white54, fontSize: 12),
                   ),

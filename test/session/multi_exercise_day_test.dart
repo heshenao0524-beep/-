@@ -68,8 +68,9 @@ class FakeBridge implements LiveBridge {
   final toolReplies = <String, bool>{};
   @override
   void pushMicAudio(Uint8List pcm16) {}
+  int closes = 0;
   @override
-  Future<void> close() async {}
+  Future<void> close() async => closes++;
 }
 
 class FakeMic implements MicInput {
@@ -243,7 +244,7 @@ void main() {
     unawaited(bridge.controller.close());
   });
 
-  testWidgets('2 exercises x 2 sets run through to done with one coach', (
+  testWidgets('each exercise starts voice on its ready page and reuses it between sets', (
     t,
   ) async {
     t.view.physicalSize = const Size(900, 3200);
@@ -281,9 +282,13 @@ void main() {
     for (var e = 0; e < list.length; e++) {
       expect(find.text('看完了，摆放手机'), findsOneWidget, reason: 'demo $e');
       expect(find.text('第 ${e + 1} / 2 个动作'), findsOneWidget);
+      await t.pump(const Duration(milliseconds: 1));
+      expect(started.length, e);
+      expect(bridge.closes, e);
       final obsBefore = bridge.observations.length;
       await t.tap(find.text('看完了，摆放手机'));
       await pumpAsync(t);
+      expect(started.length, e);
       await throughPrepare(t);
       await waitFor(t, () => bridge.observations.length > obsBefore);
       expect(
@@ -323,7 +328,7 @@ void main() {
     expect(find.text('今天的训练完成了'), findsOneWidget);
     expect(find.text('共 4 组，累计 44 次'), findsOneWidget);
     expect(visited, ['pec_fly_handle', 'dumbbell_lateral_raise']);
-    expect(started, ['蝴蝶机夹胸'], reason: 'one coach connection for the day');
+    expect(started, ['蝴蝶机夹胸', '哑铃侧平举']);
     expect(
       identical(adapters[0], adapters[1]),
       isFalse,

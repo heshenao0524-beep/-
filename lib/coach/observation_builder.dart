@@ -266,10 +266,11 @@ class ObservationBuilder {
     }
     b.writeln('这个动作$totalSets组，每组$targetReps次');
     b.writeln('机位说明已结束，用户还没有确认开始本组。');
-    if (keyPoint != null) b.writeln('这个动作的要领：$keyPoint');
+    if (keyPoint != null && keyPoint.trim().isNotEmpty) b.writeln('这个动作的要领：$keyPoint');
     if (usualError != null) b.writeln('他这个动作以前常犯：$usualError');
     b.write(
-      '[需要回应] 这一句只做一件事：直接问他这组准备好了吗，然后等他回答。'
+      '[需要回应] ${keyPoint == null || keyPoint.trim().isEmpty ? '' : '根据上述动作要领，先简短告诉他这组怎么做。'}'
+      '最后说“准备好了告诉我”，然后等他回答。'
       '不用再教他摆手机，不要预告开始。等本人明确愿意开始，用准备确认工具。',
     );
     return b.toString();

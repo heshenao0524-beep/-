@@ -181,7 +181,7 @@ void main() {
       expect(text, contains('3组，每组12次'));
       // 只给事实，怎么开口由她定；要她做的是问“准备好了吗”。
       expect(text, contains('[需要回应]'));
-      expect(text, contains('准备好了吗'));
+      expect(text, contains('准备好了告诉我'));
       expect(text, isNot(contains('打招呼')));
     });
 
@@ -198,7 +198,7 @@ void main() {
       expect(text, contains('换到下一个动作：坐姿推胸'));
       expect(text, isNot(contains('小雨')));
       expect(text, isNot(contains('现在是')));
-      expect(text, contains('准备好了吗'));
+      expect(text, contains('准备好了告诉我'));
     });
 
     test('a later exercise still gets its own last-time note', () {
