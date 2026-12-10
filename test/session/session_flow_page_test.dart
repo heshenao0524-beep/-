@@ -21,7 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 /// 「准备好了吗」那条观察。示范页、摆放手机页的开场观察排在它前面。
 Obs readyObservation(List<Obs> all) =>
-    all.firstWhere((o) => o.text.contains('准备好了吗'));
+    all.firstWhere((o) => o.text.contains('准备好了告诉我'));
 
 class Obs {
   Obs(this.text, this.respond, this.fromPage);
@@ -446,7 +446,7 @@ void main() {
     await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
     expect(started, ['徒手深蹲']);
-    expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
+    expect(readyObservation(bridge.observations).text, contains('准备好了告诉我'));
   });
 
   group('demo video address', () {
@@ -502,7 +502,7 @@ void main() {
     expect(find.byKey(const ValueKey('live-reps')), findsOneWidget);
     expect(started, ['徒手深蹲']);
     expect(readyObservation(bridge.observations).text, contains('当天第一个动作：徒手深蹲'));
-    expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
+    expect(readyObservation(bridge.observations).text, contains('准备好了告诉我'));
     expect(embedded!.runtime()!.machine.state, TrainingState.guiding);
     expect(bridge.modes.last, ListenMode.full, reason: '组中全量收音');
   });
@@ -514,7 +514,7 @@ void main() {
       await pumpAsync(t);
       expect(find.text('开始摆放机位'), findsOneWidget);
       expect(
-        bridge.observations.where((o) => o.text.contains('准备好了吗')),
+        bridge.observations.where((o) => o.text.contains('准备好了告诉我')),
         isEmpty,
         reason: '机位页还不问准备好了吗',
       );
@@ -522,7 +522,7 @@ void main() {
       await pumpAsync(t);
       expect(find.text('准备好了'), findsNothing, reason: '训练界面里没有准备好了按钮');
       expect(find.byKey(const ValueKey('fake-camera')), findsOneWidget);
-      expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
+      expect(readyObservation(bridge.observations).text, contains('准备好了告诉我'));
     });
 
     testWidgets('ready check shows the camera and does not count yet', (
@@ -556,7 +556,7 @@ void main() {
       await t.tap(find.text('重听准备提示'));
       await t.pump();
       expect(bridge.observations.length, beforeTap + 1);
-      expect(bridge.observations.last.text, contains('准备好了吗'));
+      expect(bridge.observations.last.text, contains('准备好了告诉我'));
       expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
       expect(find.text('重听准备提示'), findsNothing);
     });
@@ -813,7 +813,7 @@ void main() {
       await open(t);
       await toSet(t);
       await endSetAndWrapUp(t, 12);
-      expect(bridge.modes.last, ListenMode.intentOnly, reason: '休息页只听意图');
+      expect(bridge.modes.last, ListenMode.muted, reason: '休息中不触发自由对话');
     },
   );
 
@@ -988,6 +988,31 @@ void main() {
       fixedNow = const Duration(seconds: 36);
       await t.pump(const Duration(seconds: 1));
       expect(reminders(), 1);
+    });
+
+    testWidgets('休息归零在准备页复盘刚结束的一组，等用户表达意图', (t) async {
+      await restFor(t, flawed: true);
+      expect(bridge.modes.last, ListenMode.muted);
+      fixedNow = const Duration(seconds: 36);
+      await t.pump(const Duration(seconds: 1));
+      expect(bridge.observations.last.text, isNot(contains('塌腕')));
+      fixedNow = const Duration(seconds: 45);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+      final brief = bridge.observations.last.text;
+      expect(brief, contains('上一组纠错记录：塌腕（4次）'));
+      expect(brief, contains('准备好了告诉我'));
+      bridge.controller.add(const UserTranscript('我还要调一下'));
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareReadyCheck);
+      bridge.controller.add(const UserSpeechStart());
+      bridge.controller.add(const UserTranscript('就位，咱们走起'));
+      bridge.controller.add(const ToolCallEvent(ToolCall(
+        callId: 'next-ready', name: 'confirm_ready', arguments: {},
+      )));
+      await t.pump();
+      expect(embedded!.runtime()!.machine.state, TrainingState.prepareCountdown);
     });
 
     testWidgets('extending the rest waits for the new 10 seconds', (t) async {

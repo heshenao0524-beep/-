@@ -1600,7 +1600,7 @@ class QwenLiveBridge implements LiveBridge, TransientCueControl, ForegroundTurnC
         // 我们自己要求的回复（开场、倒数、准备好了吗）照常说，
         // 否则摆放手机页和倒计时页教练永远开不了口。
         if ((!requestedByUs && _nowMs() < _suppressSelfEchoUntilMs) ||
-            (_listenMode == ListenMode.countdown && !requestedByUs)) {
+            ((_listenMode == ListenMode.countdown || _listenMode == ListenMode.muted) && !requestedByUs)) {
           _dropActive = true;
           _dropIncomingAudio = true;
           _slot.clear();

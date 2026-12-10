@@ -333,8 +333,6 @@ class _SessionPageState extends State<SessionPage> {
         _exerciseUnsupported = false;
         _retireCoach();
       }
-      final keepWrapUp =
-          prev == TrainingState.guiding && s == TrainingState.resting;
       final keepPauseSpeech =
           (prev == TrainingState.guiding && s == TrainingState.forcedPause) ||
           (prev == TrainingState.forcedPause && s == TrainingState.guiding &&
@@ -345,7 +343,7 @@ class _SessionPageState extends State<SessionPage> {
           _cdRid != null;
       if (!(prev == TrainingState.prepareReadyCheck &&
               s == TrainingState.prepareCountdown && _coach?.session.continuingReadyCall == true) &&
-          !keepWrapUp && !keepPauseSpeech && !keepAnchoredCountdown) {
+          !keepPauseSpeech && !keepAnchoredCountdown) {
         _coach?.discardStageSpeech();
       }
     }
@@ -408,22 +406,6 @@ class _SessionPageState extends State<SessionPage> {
             : '${k.title.trim()}：${k.detail.trim()}',
   ];
 
-  /// 下一组的重点：刚做完这组出得最多的错误，没有错误就取动作要领里的一条。
-  String? _nextSetFocus() {
-    final o = _coach?.session.orchestrator;
-    if (o == null) return null;
-    String? best;
-    var most = 0;
-    for (final e in o.stats.errors.entries) {
-      if (e.value.count > most) {
-        most = e.value.count;
-        best = e.key;
-      }
-    }
-    if (best != null) return '改掉「$best」（上一组出现了$most次）';
-    return o.keyPoints.isEmpty ? null : o.keyPoints.first;
-  }
-
   /// 休息还剩 10 秒：教练提醒一句准备下一组（休息里唯一一次主动开口）。
   static const restReminderAt = Duration(seconds: 10);
   bool _restReminded = false;
@@ -434,20 +416,26 @@ class _SessionPageState extends State<SessionPage> {
       return;
     }
     final left = _flow.restRemaining;
+    if (_flow.isLastOfAll) return;
+    if (left == Duration.zero) {
+      // Wait for the resting transition and its listeners to finish before advancing.
+      scheduleMicrotask(() {
+        if (mounted && !_leaving && !_exitDialogOpen && _flow.restOver) _goNext();
+      });
+      return;
+    }
     if (left > restReminderAt) {
       _restReminded = false;
       return;
     }
-    if (_restReminded || left <= Duration.zero) return;
-    if (_flow.restTotal <= restReminderAt) return;
+    if (_restReminded || _coachMuted || _coach == null || _link.value != CoachLink.ready) return;
     _restReminded = true;
     final next = _flow.isLastSetOfExercise
         ? '下一个动作'
         : '第${_flow.setIndex + 1}组';
     _coach?.session.restEnding(
-      secondsLeft: left.inSeconds,
+      secondsLeft: (left.inMilliseconds / 1000).ceil(),
       next: next,
-      focus: _nextSetFocus(),
     );
   }
 
@@ -804,7 +792,7 @@ class _SessionPageState extends State<SessionPage> {
     });
     final ctx = _currentContext ?? _basicContext();
     c.session.askReady(
-      returningSet: _returningSet,
+      returningSet: _returningSet ?? (_flow.setIndex > 1 ? _nextSetBrief() : null),
       onPlaybackStart: () {
         if (!mounted || attempt != _readyAttempt) return;
         _readyAudible = true;
@@ -821,7 +809,7 @@ class _SessionPageState extends State<SessionPage> {
       lastTimeNote: ctx.facts.lastTimeNote,
       bodyStatusNote: ctx.facts.bodyStatusNote,
       firstTimeUser: ctx.facts.firstTimeUser,
-      keyPoint: _keyPointLines(_flow.exercise).firstOrNull,
+      keyPoint: _keyPointLines(_flow.exercise).take(3).join('；'),
       usualError: (ctx.exerciseGrowth ?? '').trim().isEmpty
           ? null
           : ctx.exerciseGrowth,
@@ -1377,12 +1365,26 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
+  String _nextSetBrief() {
+    final previous = _flow.committed.where((e) =>
+        e.exerciseIndex == _flow.exerciseIndex && e.result.setIndex == _flow.setIndex - 1
+    ).lastOrNull?.result;
+    final issues = [
+      if (previous != null)
+        for (final e in previous.errors.entries)
+          if (e.value.isNotEmpty && !previous.disputed.contains(e.key))
+            '${e.key}（${e.value.toSet().length}次）',
+    ];
+    return '接下来是${_flow.exercise.name}第${_flow.setIndex}组。'
+        '${issues.isEmpty ? '上一组没有可用的纠错记录，直接询问。' : '上一组纠错记录：${issues.join('、')}。'}';
+  }
+
   /// 休息页“开始下一组 / 下一个动作”。下一组重新确认，换动作回演示页。
   void _goNext() {
     if (_flow.state != TrainingState.resting) return;
     _resetSetState();
     _setEpoch++;
-    _returningSet = '接下来是${_flow.exercise.name}第${_flow.setIndex + 1}组';
+    _returningSet = null;
     _flow.next();
   }
 

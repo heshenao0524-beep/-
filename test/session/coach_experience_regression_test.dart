@@ -155,7 +155,7 @@ void main() {
     await settleIo();
     expect(runtime!.link.value, CoachLink.ready);
     expect(
-      bridge.observations.where((o) => o.text.contains('准备好了吗')),
+      bridge.observations.where((o) => o.text.contains('准备好了告诉我')),
       hasLength(1),
     );
     tool('confirm_ready'); // 即使模型凭空请求，沉默不能开组。
