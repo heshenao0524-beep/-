@@ -1133,10 +1133,9 @@ void main() {
     expect(find.text('看完了，摆放手机'), findsOneWidget);
     expect(find.text('第 2 / 2 个动作'), findsOneWidget);
     await pumpAsync(t);
-    final intro = bridge.observations.lastWhere((o) => o.fromPage).text;
-    expect(intro, contains('本场换动作'));
-    expect(intro, contains('箭步蹲'));
-    expect(intro, isNot(contains('简短介绍自己')));
+    await t.pump(const Duration(milliseconds: 1));
+    expect(started, ['徒手深蹲']);
+    expect(bridge.observations.where((o) => o.fromPage), isEmpty);
   });
 
   group('memory reaches the coach', () {
@@ -1161,10 +1160,7 @@ void main() {
       await open(t);
       await pumpAsync(t);
       await toSet(t);
-      final demo = bridge.observations.firstWhere((o) => o.fromPage && o.text.contains('示范视频页')).text;
-      expect(demo, contains('既往记录'));
-      expect(demo, contains('塌腕'));
-      expect(demo, contains('不代表现在做错'));
+      expect(bridge.observations.where((o) => o.fromPage), isEmpty);
       final opening = readyObservation(bridge.observations).text;
       expect(opening, contains('他叫小雨'));
       expect(opening, contains('上次的情况：'));
@@ -1200,9 +1196,7 @@ void main() {
       await open(t);
       await pumpAsync(t);
       await toSet(t);
-      final demo = bridge.observations.firstWhere((o) => o.fromPage && o.text.contains('示范视频页')).text;
-      expect(demo, isNot(contains('既往记录')));
-      expect(demo, isNot(contains('没有以往的训练记录')));
+      expect(bridge.observations.where((o) => o.fromPage), isEmpty);
       final opening = readyObservation(bridge.observations).text;
       expect(opening, isNot(contains('上次')));
       expect(opening, isNot(contains('膝盖')));
