@@ -14,8 +14,7 @@ import '../../voice/live/live_bridge.dart'
         CoachCountdownProgress,
         CoachAudioStart,
         CoachReplyComplete,
-        CoachTranscript,
-        UserTranscript;
+        CoachTranscript;
 import '../../coach/coach_runtime.dart';
 import '../../coach/countdown_cues.dart';
 import '../../coach/session_flow.dart';
@@ -196,12 +195,12 @@ class _SessionPageState extends State<SessionPage> {
     _readyNeedsRetry = false;
   }
 
-  /// 示范页、摆放手机页的开场：每个动作各说一次。
-  int _demoSpokenFor = -1;
-  int? _loadingDemoFor;
-  int _cameraSpokenFor = -1;
-  Timer? _stageWatch;
-  Future<bool>? _instructionHandoff;
+  bool get _voicePage =>
+      _flow.state != TrainingState.prepareDemo &&
+      _flow.state != TrainingState.prepareCameraGuide;
+
+  Future<void>? _retiringCoach;
+  int _voiceGeneration = 0;
 
   StreamSubscription<dynamic>? _coachSub;
 
@@ -268,9 +267,9 @@ class _SessionPageState extends State<SessionPage> {
     _uploader = TrainingVideoUploader(store: _recorder.store);
     if (widget.videoRecorder == null) unawaited(MemoryProvider.loadSettings());
     _link.addListener(_onLinkChanged);
-    // 教练在进入页面时就连，不等点「看完了」：示范页、摆放手机页她才能开口。
+    // 恢复到训练中途时接回教练。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_ensureCoach());
+      if (mounted && _voicePage) unawaited(_ensureCoach());
     });
     // 训练开始：对话页和电话此时不能改今天的计划。
     TrainingActivity.inProgress.value = true;
@@ -296,7 +295,6 @@ class _SessionPageState extends State<SessionPage> {
     if (_doneSets.isNotEmpty && !_summarySaved) {
       unawaited(_saveSessionSummary(finishedAll: _finishedNormally));
     }
-    _stageWatch?.cancel();
     _resetReady();
     _flow.removeListener(_onFlow);
     _flow.dispose();
@@ -318,6 +316,7 @@ class _SessionPageState extends State<SessionPage> {
       Future.wait<void>([
         ?_coach?.dispose(),
         ?_ensuring,
+        ?_retiringCoach,
       ]).whenComplete(_link.dispose),
     );
     super.dispose();
@@ -330,8 +329,10 @@ class _SessionPageState extends State<SessionPage> {
     final prev = _lastFlowState;
     _lastFlowState = s;
     if (prev != s) {
-      _stageWatch?.cancel();
-      if (prev == TrainingState.prepareDemo) _loadingDemoFor = null;
+      if (!_voicePage) {
+        _exerciseUnsupported = false;
+        _retireCoach();
+      }
       final keepWrapUp =
           prev == TrainingState.guiding && s == TrainingState.resting;
       final keepPauseSpeech =
@@ -342,23 +343,7 @@ class _SessionPageState extends State<SessionPage> {
           prev == TrainingState.prepareCountdown &&
           s == TrainingState.guiding &&
           _cdRid != null;
-      if (prev == TrainingState.prepareDemo ||
-          prev == TrainingState.prepareCameraGuide) {
-        _bubble = const CoachBubble();
-        final handoff = _coach?.leaveInstructionPage();
-        if (handoff != null && !identical(handoff, _instructionHandoff)) {
-          _instructionHandoff = handoff;
-          unawaited(handoff.then((available) {
-            if (!mounted || !identical(_instructionHandoff, handoff)) return;
-            _instructionHandoff = null;
-            if (!available || _leaving) return;
-            // Read the current stage now: camera setup may already be over.
-            _maybeSpeakStage();
-            unawaited(_maybeAskReady());
-            if (_flow.state == TrainingState.completed) _startFarewell();
-          }));
-        }
-      } else if (!(prev == TrainingState.prepareReadyCheck &&
+      if (!(prev == TrainingState.prepareReadyCheck &&
               s == TrainingState.prepareCountdown && _coach?.session.continuingReadyCall == true) &&
           !keepWrapUp && !keepPauseSpeech && !keepAnchoredCountdown) {
         _coach?.discardStageSpeech();
@@ -391,34 +376,12 @@ class _SessionPageState extends State<SessionPage> {
     }
     if (prev == TrainingState.prepareReadyCheck && s != prev) _resetReady();
     if (s == TrainingState.prepareDemo) _returningSet = null;
-    if (s == TrainingState.prepareDemo && prev != s && _coach != null) {
-      final i = _flow.exerciseIndex;
-      _loadingDemoFor = i;
-      _applyContext(_basicContext()); // 不能串用上一个动作的历史。
-      // 给已授权的本动作记忆一个有界窗口，慢档案不阻塞带教，回来也不重播。
-      unawaited(
-        _boundedContextWait(
-          _refreshCoachPrompt(),
-          const Duration(milliseconds: 350),
-          () {},
-        ).then((_) {
-          if (!mounted || _loadingDemoFor != i) return;
-          _loadingDemoFor = null;
-          if (_flow.exerciseIndex == i &&
-              _flow.state == TrainingState.prepareDemo) {
-            _maybeSpeakStage();
-          }
-        }),
-      );
-    } else if (s == TrainingState.prepareDemo && prev != s && _coach == null) {
-      unawaited(_ensureCoach());
-    }
-    if (s == TrainingState.prepareReadyCheck) {
-      unawaited(_maybeAskReady());
-    }
-    if (s == TrainingState.prepareDemo ||
-        s == TrainingState.prepareCameraGuide) {
-      _maybeSpeakStage();
+    if (s == TrainingState.prepareReadyCheck && prev != s) {
+      if (_coach == null) {
+        unawaited(_ensureCoach());
+      } else {
+        unawaited(_maybeAskReady());
+      }
     }
     _maybeRemindRestEnding();
     if (mounted) setState(() {});
@@ -429,7 +392,6 @@ class _SessionPageState extends State<SessionPage> {
     // 教练可能在机位确认之后才连上：连上就补问“准备好了吗”。
     if (_link.value == CoachLink.ready) {
       unawaited(_maybeAskReady());
-      _maybeSpeakStage();
     } else {
       _resetReady();
       // Timed subtitles from the lost connection cannot start the set.
@@ -445,69 +407,6 @@ class _SessionPageState extends State<SessionPage> {
             ? k.title.trim()
             : '${k.title.trim()}：${k.detail.trim()}',
   ];
-
-  /// 示范页、摆放手机页：教练连上了就主动开口，每个动作各一次。
-  /// 教练可能晚于页面连上，所以进入阶段和连上两个时机都会调用。
-  void _maybeSpeakStage({bool retry = false}) {
-    final c = _coach;
-    if (c == null || _link.value != CoachLink.ready || _coachMuted ||
-        _instructionHandoff != null) {
-      return;
-    }
-    final i = _flow.exerciseIndex;
-    final name = _flow.exercise.name;
-    final stage = _flow.state;
-    void watch() {
-      _stageWatch?.cancel();
-      _stageWatch = Timer(const Duration(seconds: 8), () {
-        if (!mounted ||
-            _flow.state != stage ||
-            _flow.exerciseIndex != i ||
-            _link.value != CoachLink.ready ||
-            _coachMuted) {
-          return;
-        }
-        if (!retry) {
-          _maybeSpeakStage(retry: true);
-        } else {
-          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-            const SnackBar(
-              content: Text('暂时听不到 $coachDisplayName，可继续查看屏幕上的指导。'),
-            ),
-          );
-        }
-      });
-    }
-
-    void played() {
-      if (mounted && _flow.state == stage && _flow.exerciseIndex == i) {
-        _stageWatch?.cancel();
-      }
-    }
-
-    switch (_flow.state) {
-      case TrainingState.prepareDemo:
-        if (_loadingDemoFor == i) return;
-        if (!retry && _demoSpokenFor == i) return;
-        watch();
-        _demoSpokenFor = i;
-        c.session.introduceDemo(
-          onPlaybackStart: played,
-          exerciseName: name,
-          switchingExercise: i != 0,
-          firstSession: _currentContext?.facts.firstTimeUser ?? false,
-          keyPoints: _keyPointLines(_flow.exercise),
-          exerciseHistory: _currentContext?.exerciseGrowth,
-        );
-      case TrainingState.prepareCameraGuide:
-        if (!retry && _cameraSpokenFor == i) return;
-        watch();
-        _cameraSpokenFor = i;
-        c.session.guideCamera(exerciseName: name, onPlaybackStart: played);
-      default:
-        break;
-    }
-  }
 
   /// 下一组的重点：刚做完这组出得最多的错误，没有错误就取动作要领里的一条。
   String? _nextSetFocus() {
@@ -560,7 +459,7 @@ class _SessionPageState extends State<SessionPage> {
 
   /// 只发一次。教练不可用或静音时什么也不做。
   void _startFarewell() {
-    if (_leaving || _farewell != null || _instructionHandoff != null) return;
+    if (_leaving || _farewell != null) return;
     final c = _coach;
     if (c == null || _link.value != CoachLink.ready || _coachMuted) return;
     final exercises = _doneSets.map((d) => d.exerciseIndex).toSet().length;
@@ -867,11 +766,7 @@ class _SessionPageState extends State<SessionPage> {
     );
   }
 
-  /// 演示页点“看完了，摆放手机”→ 机位引导。第一次建立教练会话，之后换动作只切换配置。
-  Future<void> _onDemoReady() async {
-    _flow.demoFinished();
-    await _ensureCoach();
-  }
+  void _onDemoReady() => _flow.demoFinished();
 
   // ── prepareCameraGuide ────────────────────────────────
 
@@ -892,7 +787,6 @@ class _SessionPageState extends State<SessionPage> {
   /// 每次进入准备阶段都要询问；只有本轮已交给播放器的询问能开启倒计时。
   Future<void> _maybeAskReady({bool retry = false}) async {
     final c = _coach;
-    if (_instructionHandoff != null) return;
     if (c == null || _link.value != CoachLink.ready || _coachMuted) return;
     if (_flow.state != TrainingState.prepareReadyCheck) return;
     if (!retry && _readyAskedFor == _flow.exerciseIndex) return;
@@ -1588,35 +1482,42 @@ class _SessionPageState extends State<SessionPage> {
 
   Future<void>? _ensuring;
 
-  /// 同一时刻只跑一次：重连按钮和演示页“看完了”同时触发时共用同一个 Future。
-  Future<void> _ensureCoach() =>
-      _ensuring ??= _ensureCoachImpl().whenComplete(() => _ensuring = null);
+  void _retireCoach() {
+    final coach = _coach;
+    final starting = _ensuring;
+    if (coach == null && starting == null) return;
+    _voiceGeneration++;
+    _coach = null;
+    _ensuring = null;
+    _currentContext = null;
+    _bubble = const CoachBubble();
+    _link.value = CoachLink.idle;
+    unawaited(_coachSub?.cancel());
+    _coachSub = null;
+    // 换动作可能由工具触发，让当前事件先回传工具结果。
+    _retiringCoach = Future.wait<void>([
+      ?_retiringCoach,
+      ?starting,
+      if (coach != null) Future<void>.delayed(Duration.zero, coach.dispose),
+    ]).then((_) {});
+  }
 
-  Future<void> _ensureCoachImpl() async {
-    final existing = _coach;
-    if (existing != null) {
-      // 同一个教练连着带下一个动作：先换成这个动作的识别配置。
-      final action = await _actionFor(_model);
-      if (!mounted) return;
-      if (action != null && existing.switchAction(action)) {
-        if (_exerciseUnsupported) {
-          _exerciseUnsupported = false;
-          _link.value = existing.effectiveLink;
-          if (mounted) setState(() {});
-        }
-        return;
-      }
-      linaLog('session', '动作 ${_model.code} 认不出动作节奏，这个动作没有教练');
-      _exerciseUnsupported = true;
-      existing.suspendPerception();
-      _link.value = CoachLink.unavailable;
-      if (mounted) setState(() {});
-      return;
-    }
+  Future<void> _ensureCoach() {
+    if (!_voicePage || _coach != null) return Future.value();
+    final generation = _voiceGeneration;
+    return _ensuring ??= _ensureCoachImpl(generation).whenComplete(() {
+      if (_voiceGeneration == generation) _ensuring = null;
+    });
+  }
+
+  Future<void> _ensureCoachImpl(int generation) async {
+    bool current() => mounted && generation == _voiceGeneration && _voicePage;
+    await _retiringCoach;
+    if (!current()) return;
     // 每个动作都再试一次连接：之前一次不可用不代表后面也不行。
     final model = _model;
     final actionId = await _actionFor(model);
-    if (!mounted) return;
+    if (!current()) return;
     if (actionId == null) {
       linaLog('session', '不启用教练：动作 ${model.code} 找不到识别配置');
       _link.value = CoachLink.unavailable;
@@ -1632,7 +1533,7 @@ class _SessionPageState extends State<SessionPage> {
       const Duration(milliseconds: 350),
       _basicContext,
     );
-    if (!mounted || exerciseIndex != _flow.exerciseIndex) return;
+    if (!current() || exerciseIndex != _flow.exerciseIndex) return;
     CoachRuntime? runtime;
     for (var attempt = 0; ; attempt++) {
       runtime = await widget.startCoach(
@@ -1642,14 +1543,14 @@ class _SessionPageState extends State<SessionPage> {
         facts: ctx.facts,
         machine: _machine,
       );
-      if (!mounted) {
+      if (!current()) {
         await runtime?.dispose();
         return;
       }
       if (runtime != null || attempt >= widget.connectRetryDelays.length) break;
       linaLog('session', '教练没连上，${attempt + 1} 次失败，稍后自动再试');
       await _retryWait(widget.connectRetryDelays[attempt]);
-      if (!mounted) return;
+      if (!current()) return;
     }
     _coach = runtime;
     _applyContext(ctx);
@@ -1668,8 +1569,6 @@ class _SessionPageState extends State<SessionPage> {
     setState(() {});
     // 教练可能在机位确认之后才连上：连上就补问准备好了吗。
     unawaited(_maybeAskReady());
-    // 连接期间 _coach 还是空的，_onLinkChanged 里的开场会被跳过，这里补一次。
-    _maybeSpeakStage();
   }
 
   /// 教练运行时需要的动作配置（相位标签）。取不到就不启用教练。
@@ -1873,15 +1772,7 @@ class _SessionPageState extends State<SessionPage> {
       if (mounted) setState(() {});
     };
     _coachSub = c.bridge.events.listen((e) {
-      // A broadcast already enqueued before the old transport was retired can
-      // still reach this UI listener. It is not a subtitle for the new page.
-      if (_instructionHandoff != null && e is CoachTranscript) return;
-      if (e is UserTranscript &&
-          e.text.trim().isNotEmpty &&
-          (_flow.state == TrainingState.prepareDemo ||
-              _flow.state == TrainingState.prepareCameraGuide)) {
-        _stageWatch?.cancel(); // 他已经开口交流，别用开场重试打断问答。
-      }
+      if (!identical(_coach, c)) return;
       if (e is CoachTranscript && mounted) {
         setState(() => _bubble = CoachBubble(line: e.text));
       } else if (e is CoachAudioStart) {

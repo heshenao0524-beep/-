@@ -432,49 +432,21 @@ void main() {
     );
   }
 
-  testWidgets('starts on the demo page and the coach opens with the demo intro', (
-    t,
-  ) async {
-    await open(t, exercises: const [
-      PlannedExercise(name: '徒手深蹲', code: 'seated_chest_press',
-        keyPoints: [(title: '双脚', detail: '留意站距')]),
-    ]);
-    await pumpAsync(t);
-    expect(find.text('看完了，摆放手机'), findsOneWidget);
-    expect(find.text('徒手深蹲'), findsWidgets);
-    expect(started, ['徒手深蹲'], reason: '进页面就连教练，示范页她才能开口');
-    expect(bridge.observations, hasLength(1));
-    final intro = bridge.observations.single;
-    expect(intro.text, contains('示范视频'));
-    expect(intro.fromPage, isTrue);
-    expect(intro.text, contains('双脚：留意站距'));
-    expect(intro.text, contains('没有以往的训练记录'));
-    expect(intro.text, isNot(contains('还没开始热身')));
-    expect(bridge.observations.single.respond, isTrue);
-  });
-
-  testWidgets('未确认的开场只补一次，不自动进入准备或开组', (t) async {
-    bridge.acknowledgePage = false;
+  testWidgets('示范和机位页不启动教练，准备页才建立一次语音连接', (t) async {
     await open(t);
     await pumpAsync(t);
-    int openings() => bridge.observations.where((o) => o.fromPage && o.respond).length;
-    expect(openings(), 1);
-    await t.pump(const Duration(seconds: 8));
-    expect(openings(), 2);
-    await t.pump(const Duration(seconds: 8));
-    expect(openings(), 2);
-    expect(find.text('看完了，摆放手机'), findsOneWidget);
-  });
-
-  testWidgets('演示页用户发问后不再用原开场打断问答', (t) async {
-    bridge.acknowledgePage = false;
-    await open(t);
+    await t.pump(const Duration(seconds: 16));
+    expect(started, isEmpty);
+    expect(bridge.observations, isEmpty);
+    await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
-    bridge.controller.add(const UserTranscript('手腕要怎么放？'));
-    await t.pump();
-    await t.pump(const Duration(seconds: 9));
-    expect(bridge.observations.where((o) => o.fromPage && o.respond), hasLength(1));
-    expect(bridge.observations.last.text, contains('手腕要怎么放'));
+    await t.pump(const Duration(seconds: 16));
+    expect(started, isEmpty);
+    expect(bridge.observations, isEmpty);
+    await t.tap(find.text('开始摆放机位'));
+    await pumpAsync(t);
+    expect(started, ['徒手深蹲']);
+    expect(readyObservation(bridge.observations).text, contains('准备好了吗'));
   });
 
   group('demo video address', () {
@@ -1964,6 +1936,7 @@ void main() {
       await toSet(t);
       call('skip_action');
       await pumpAsync(t);
+      await t.pump(const Duration(milliseconds: 1));
       expect(bridge.toolResults['c-skip_action'], {'ok': true});
       expect(find.text('看完了，摆放手机'), findsOneWidget);
       expect(find.text('第 2 / 2 个动作'), findsOneWidget);
@@ -2197,6 +2170,7 @@ void main() {
     await pumpAsync(t);
     await t.tap(find.text('开始摆放机位'));
     await t.pump();
+    await pumpAsync(t);
     await t.pump(const Duration(seconds: 15));
     expect(embedded!.autoStart, isFalse);
     expect(find.byKey(const ValueKey('countdown-number')), findsNothing);
@@ -2317,58 +2291,15 @@ void main() {
     expect(TrainingState.values, isNotEmpty);
   });
 
-  testWidgets('快速跳过机位：交接期间不发或重试旧页，只补当前准备问句', (t) async {
+  testWidgets('快速跳过机位直接进入准备，无需语音交接', (t) async {
     await open(t);
-    await pumpAsync(t);
     bridge.handoff = Completer<bool>();
-    final before = bridge.observations.where((o) => o.respond).length;
     await t.tap(find.text('看完了，摆放手机'));
-    await t.pumpAndSettle();
-    await t.tap(find.text('开始摆放机位'));
-    await t.pumpAndSettle();
-    bridge.controller.add(const CoachTranscript('demo-old', '迟到的演示字幕'));
-    await t.pump(const Duration(seconds: 9));
-    expect(bridge.observations.where((o) => o.respond), hasLength(before));
-    bridge.handoff!.complete(true);
     await t.pump();
-    final added = bridge.observations.where((o) => o.respond).skip(before);
-    expect(added.single.text, contains('准备好'));
-    expect(find.textContaining('迟到的演示字幕'), findsNothing);
-    await t.pump(const Duration(seconds: 9));
-    expect(bridge.observations.where((o) => o.respond), hasLength(before + 1));
-  });
-
-  testWidgets('演示页切入训练后清空旧阶段语音与演示字幕，绝不在做组页残留演示文案', (t) async {
-    await open(t);
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
-    // 演示页收到长段介绍字幕。
-    bridge.controller.add(
-      const CoachTranscript('demo-r1', '这是演示页专属的动作轨迹讲解'),
-    );
-    await t.pump();
-
-    final discardsBeforeLeaveDemo = bridge.stageDiscards;
-    await t.tap(find.text('看完了，摆放手机'));
-    await t.pumpAndSettle();
-    expect(
-      bridge.stageDiscards,
-      greaterThan(discardsBeforeLeaveDemo),
-      reason: '离开演示页必须立刻清场上一页语音',
-    );
-
-    final discardsBeforeLeaveCamera = bridge.stageDiscards;
-    await t.tap(find.text('开始摆放机位'));
-    await t.pumpAndSettle();
-    expect(
-      bridge.stageDiscards,
-      greaterThan(discardsBeforeLeaveCamera),
-      reason: '离开机位引导页进入训练准备时必须清场机位语音',
-    );
-    expect(
-      find.textContaining('演示页专属的动作轨迹讲解'),
-      findsNothing,
-      reason: '演示页字幕不得带入实时指导覆盖层',
-    );
+    expect(bridge.observations.where((o) => o.respond).single.text, contains('准备好'));
+    expect(bridge.stageDiscards, 0);
   });
 
   testWidgets('双工 confirm_ready 衔接段若只播出垫话未含 3-2-1，自动补发一次显式倒数顺利开组', (t) async {

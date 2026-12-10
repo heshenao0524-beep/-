@@ -71,7 +71,7 @@ void main() {
       await t.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 25)),
       );
-      await t.pump();
+      await t.pump(const Duration(milliseconds: 1));
     }
   }
 
@@ -345,6 +345,8 @@ void main() {
     await open(t, [_ex1, _ex2]);
     await t.tap(find.text('看完了，摆放手机'));
     await pumpAsync(t);
+    await t.tap(find.text('开始摆放机位'));
+    await pumpAsync(t);
     // 对话框开着时，教练结束了今天的训练，开始道别。
     await t.tap(find.byIcon(Icons.close));
     await t.pumpAndSettle();
@@ -436,6 +438,8 @@ void main() {
   ) async {
     await open(t, [_ex1, _ex2]);
     await t.tap(find.text('看完了，摆放手机'));
+    await pumpAsync(t);
+    await t.tap(find.text('开始摆放机位'));
     await pumpAsync(t);
     call('end_session');
     await pumpAsync(t);
