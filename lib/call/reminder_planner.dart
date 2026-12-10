@@ -7,7 +7,11 @@ class ReminderSettings {
     this.leadTime = const Duration(minutes: 30),
     this.quietStartMinutes,
     this.quietEndMinutes,
+    this.callbackAt,
   });
+
+  /// 在对话中明确约定的下一次来电（用户本地时刻）。
+  final DateTime? callbackAt;
 
   /// 总开关。
   final bool enabled;
@@ -32,7 +36,9 @@ class ReminderSettings {
     int? quietStartMinutes,
     int? quietEndMinutes,
     bool clearQuiet = false,
+    DateTime? callbackAt,
   }) => ReminderSettings(
+    callbackAt: callbackAt ?? this.callbackAt,
     enabled: enabled ?? this.enabled,
     leadTime: leadTime ?? this.leadTime,
     quietStartMinutes: clearQuiet
@@ -44,6 +50,7 @@ class ReminderSettings {
   );
 
   Map<String, Object?> toJson() => {
+    if (callbackAt != null) 'callbackAt': callbackAt!.toUtc().toIso8601String(),
     'enabled': enabled,
     'leadMinutes': leadTime.inMinutes,
     if (quietStartMinutes != null) 'quietStart': quietStartMinutes,
@@ -68,6 +75,7 @@ class ReminderSettings {
     // 免打扰要成对出现，只有一边当作没有。
     final pair = qs != null && qe != null;
     return ReminderSettings(
+      callbackAt: DateTime.tryParse('${raw['callbackAt']}')?.toLocal(),
       enabled: raw['enabled'] != false,
       leadTime: Duration(minutes: leadMin),
       quietStartMinutes: pair ? qs : null,
@@ -79,13 +87,19 @@ class ReminderSettings {
   bool operator ==(Object other) =>
       other is ReminderSettings &&
       other.enabled == enabled &&
+      other.callbackAt == callbackAt &&
       other.leadTime == leadTime &&
       other.quietStartMinutes == quietStartMinutes &&
       other.quietEndMinutes == quietEndMinutes;
 
   @override
-  int get hashCode =>
-      Object.hash(enabled, leadTime, quietStartMinutes, quietEndMinutes);
+  int get hashCode => Object.hash(
+    enabled,
+    leadTime,
+    quietStartMinutes,
+    quietEndMinutes,
+    callbackAt,
+  );
 
   /// [at] 是否落在免打扰时段里。
   bool isQuiet(DateTime at) {
@@ -105,6 +119,15 @@ class PlannedReminder {
     required this.trainingAt,
     required this.scheduleId,
   });
+
+  factory PlannedReminder.callback(DateTime at) => PlannedReminder(
+    id: 'callback-${at.millisecondsSinceEpoch}',
+    fireAt: at,
+    trainingAt: at,
+    scheduleId: null,
+  );
+
+  bool get isCallback => id.startsWith('callback-');
 
   /// 稳定的标识，同一个排期同一个时间得到同一个 id，方便重排时去重和取消。
   final String id;
@@ -152,7 +175,13 @@ class ReminderPlanner {
         if (s.status == 'done') _day(s.scheduledDate),
     };
 
-    final out = <PlannedReminder>[];
+    final callback = settings.callbackAt;
+    final out = <PlannedReminder>[
+      if (callback != null &&
+          callback.isAfter(now) &&
+          !settings.isQuiet(callback))
+        PlannedReminder.callback(callback),
+    ];
     for (final s in schedules) {
       if (s.status != 'planned') continue; // 已完成、已跳过
       if (!s.hasScheduledTime) continue;
@@ -161,7 +190,7 @@ class ReminderPlanner {
       final fire = s.scheduledDate.subtract(settings.leadTime);
       if (!fire.isAfter(now)) continue; // 已经过了，不补打
       if (fire.isAfter(horizon)) continue;
-      if (settings.isQuiet(fire)) continue;
+      if (settings.isQuiet(fire) || fire == callback) continue;
 
       out.add(
         PlannedReminder(

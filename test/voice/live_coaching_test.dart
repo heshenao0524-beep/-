@@ -1,3 +1,5 @@
+import 'package:flutter_lina/voice/omni/coach_voice.dart';
+import '../../tool/diagnostics/legacy_live/legacy_socket.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
@@ -10,11 +12,11 @@ import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/models/qwen_live_credential.dart';
 import 'package:flutter_lina/voice/audio_route.dart';
-import 'package:flutter_lina/voice/live/live_endpoint.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import '../../tool/diagnostics/legacy_live/live_endpoint.dart';
+import '../../tool/diagnostics/legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/live/live_chat_client.dart';
-import 'package:flutter_lina/voice/live/live_session.dart';
+import '../../tool/diagnostics/legacy_live/live_chat_client.dart';
+import '../../tool/diagnostics/legacy_live/live_session.dart';
 import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -238,7 +240,7 @@ void main() {
 
   for (final stage in [TrainingState.prepareDemo, TrainingState.prepareCameraGuide,
       TrainingState.resting, TrainingState.forcedPause]) {
-    test('Live $stage: respond to actual audio once, without a second page prompt', () async {
+    test('Live $stage: follow the stage listening mode without a second page prompt', () async {
       final w = _Wire(), sink = FakeSink();
       final b = QwenLiveBridge(audioSink: sink, transportFactory: transportFor(w), credentialFetch: stubCredential);
       final machine = TrainingStateMachine(initial: stage);
@@ -246,11 +248,11 @@ void main() {
           orchestrator: Orchestrator(bridge: b, machine: machine));
       addTearDown(() async { await coach.dispose(); await b.close(); });
       await b.connect(systemPrompt: 'Lina', tools: []);
-      expect(b.ownsSpokenTurns, true);
+      expect(b.ownsSpokenTurns, stage != TrainingState.resting);
       w.input('我能先问一下吗', 1800);
       w.voice('当然，你想问什么？', 1600);
       await wait(650);
-      expect(sink.written, 1); expect(w.prompts, isEmpty);
+      expect(sink.written, stage == TrainingState.resting ? 0 : 1); expect(w.prompts, isEmpty);
       expect(machine.state, stage);
     });
   }
@@ -259,7 +261,7 @@ void main() {
       '{"token":"st-fake","expires_at":2000}',
       1000,
     );
-    expect(token.websocketUrl, qianwenLiveUrl);
+    expect(token.websocketUrl, coachRealtimeUrl);
     for (final url in [
       'wss://maas.qianwenaiapi.com.evil.test/api-ws/v1/live',
       'wss://fake@maas.qianwenaiapi.com/api-ws/v1/live',

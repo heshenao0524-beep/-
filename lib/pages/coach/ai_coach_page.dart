@@ -23,7 +23,8 @@ import '../../memory/profile_loader.dart';
 import '../call/call_page.dart';
 import '../../voice/live/audio_sink.dart';
 import '../../voice/live/pcm_player_sink.dart';
-import '../../voice/live/live_chat_client.dart';
+import '../../voice/omni/coach_chat_client.dart';
+import '../../call/coach_reminder.dart';
 import '../../coach/care_cue_builder.dart';
 import '../../coach/chat_history_store.dart';
 import '../../coach/coach_identity.dart';
@@ -77,7 +78,7 @@ class AiCoachPage extends StatefulWidget {
   final ProfileLoader? profileLoader;
 
   /// 创建对话客户端。默认连真实服务；测试传入假的。
-  final LiveChatClient Function({
+  final CoachChatClient Function({
     required String instructions,
     required List<Map<String, Object?>> tools,
     required Future<Map<String, Object?>> Function(String, Map<String, Object?>)
@@ -120,8 +121,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
-  LiveChatClient? _clientInstance;
-  Future<LiveChatClient>? _clientFuture;
+  CoachChatClient? _clientInstance;
+  Future<CoachChatClient>? _clientFuture;
   AudioSink? _sinkInstance;
 
   /// 语音提问的回复用 Lumi 本人的声音（媒体外放通道，不进系统通话模式，保证不戴耳机时正常大音量外放）。
@@ -156,7 +157,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
   AudioRecorder? _recorder;
   StreamSubscription<Uint8List>? _micSub;
   BytesBuilder _pcm = BytesBuilder(copy: false);
-  StreamingAudioTurn? _voiceTurn;
+  CoachAudioTurn? _voiceTurn;
   void Function(String)? _voiceDeltaSink;
   void Function(String)? _voiceUserTranscriptSink;
   int _voiceRecordGen = 0;
@@ -446,7 +447,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
   /// 已有的客户端，如果记忆在外面被改过（训练、通话写了新摘要），丢掉重建，
   /// 让教练带着最新的记忆说话。档案或记忆读取失败只是少一部分信息，聊天照常。
   CoachDataTools? _clientData;
-  Future<LiveChatClient> _getClient() async {
+  Future<CoachChatClient> _getClient() async {
     if (_clientData != null && !_clientData!.sameOwner) {
       _dropClient();
       _memorySvc = null;
@@ -465,7 +466,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
     return _clientFuture ??= _buildClient();
   }
 
-  Future<LiveChatClient> _buildClient() async {
+  Future<CoachChatClient> _buildClient() async {
     // context 只能在第一个 await 之前用，所以先取名字再读别的。
     final data = widget.dataTools ?? CoachDataTools();
     _clientData = data;
@@ -531,7 +532,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
             tools: _chatTools,
             onToolCall: dispatch,
           )
-        : LiveChatClient(
+        : OmniChatClient(
             instructions: prompt,
             tools: _chatTools,
             onToolCall: dispatch,
@@ -574,6 +575,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
     recordPeriodToolSchema,
     recallExerciseToolSchema,
     ...chatPlanToolSchemas,
+    {'type': 'function', 'name': scheduleReminderTool.name, 'description': scheduleReminderTool.description, 'parameters': scheduleReminderTool.parameters},
   ];
 
   PlanTools? _planInstance;
@@ -622,6 +624,8 @@ class _AiCoachPageState extends State<AiCoachPage> {
   ) async {
     linaLog('chat', '教练调用 $name');
     switch (name) {
+      case 'schedule_reminder_call':
+        return CoachReminder.forUser(_mem.userId).schedule(args);
       case 'get_plan':
         try {
           return await _plan.getPlan();
@@ -707,7 +711,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
       }
       linaLog('chat', '已改时间：${c.summary}');
       ScheduleChanges.notify();
-      return {'ok': true, 'summary': c.summary, 'note': '已经改好，提醒来电也按新时间'};
+      return {'ok': true, 'summary': c.summary, 'note': '训练排期已保存。自动提醒还需满足提前量、开关与免打扰设置。'};
     } catch (e) {
       linaLog('chat', '改时间出错：$e');
       return {'ok': false, 'reason': '这次没存上，你到计划页自己改一下'};
@@ -940,7 +944,7 @@ class _AiCoachPageState extends State<AiCoachPage> {
 
   Future<void> _sendVoice(
     Uint8List fallbackPcm, {
-    StreamingAudioTurn? streamingTurn,
+    CoachAudioTurn? streamingTurn,
     int? totalBytes,
   }) async {
     late int userMsgIndex;

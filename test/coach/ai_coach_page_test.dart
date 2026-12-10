@@ -13,7 +13,7 @@ import 'package:flutter_lina/models/qwen_live_credential.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/live_chat_client.dart';
+import '../../tool/diagnostics/legacy_live/live_chat_client.dart';
 import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_lina/memory/memory_models.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
@@ -431,6 +431,7 @@ void main() {
         'get_plan',
         'change_preferred_time',
         'change_training_time',
+        'schedule_reminder_call',
       ]);
     },
   );

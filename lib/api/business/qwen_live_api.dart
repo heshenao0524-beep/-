@@ -6,7 +6,7 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 
 import '../../models/qwen_live_credential.dart';
 import '../../network/lina_api_client.dart';
-import '../../voice/live/live_endpoint.dart';
+import '../../voice/omni/coach_voice.dart';
 
 /// 千问实时语音临时凭证（`POST /app/qwen/realtime/credential`）。
 ///
@@ -45,7 +45,7 @@ class QwenLiveApi {
     try {
       final req = await http.postUrl(
         Uri.parse(
-          'https://$qianwenLiveHost/api/v1/tokens?expire_in_seconds=1800',
+          'https://$coachRealtimeHost/api/v1/tokens?expire_in_seconds=1800',
         ),
       );
       req.followRedirects = false;
@@ -68,11 +68,11 @@ class QwenLiveApi {
         throw const LiNaRequestException('未收到有效的千问短期 st- 凭证');
       }
       return QwenLiveCredential(
-        model: liveGatewayModel,
+        model: coachRealtimeModel,
         token: token,
         expiresAt: expiresAt,
         expiresIn: 1800,
-        websocketUrl: qianwenLiveUrl,
+        websocketUrl: coachRealtimeUrl,
       );
     } finally {
       http.close(force: false);

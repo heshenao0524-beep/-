@@ -5,10 +5,7 @@ import 'reminder_planner.dart';
 
 /// 把提醒来电交给系统的后端。
 ///
-/// 真正的“到点弹来电”需要原生能力：安卓全屏通知加铃声，iOS 带铃声的时间敏感通知
-/// （方案 10.4）。这些依赖本地通知插件和原生权限，**尚未接入**，所以现在默认用
-/// [NoopReminderBackend]：规则和重排都正常运行，只是不会真的在后台弹出来电。
-/// App 在前台时用应用内来电弹窗（见 [IncomingCallWatcher]）。
+/// 安卓或 iOS 由本地通知负责后台来电，前台由 IncomingCallWatcher 提示。
 abstract interface class ReminderBackend {
   /// 系统是否允许弹出提醒（通知权限等）。
   Future<bool> isPermitted();
@@ -50,62 +47,102 @@ class ReminderScheduler {
   final ScheduleApi _api;
   final DateTime Function() _now;
 
-  /// 上一次排好的提醒，用来算要取消哪些。
+  /// 当前前台需要关注的预约。系统闹钟的实际登记状态单独记录。
   List<PlannedReminder> _current = const [];
   List<PlannedReminder> get current => List.unmodifiable(_current);
 
-  /// 同步一次。返回新排了几个、取消了几个。失败不抛异常，保留上一次的结果。
+  final _registered = <String, PlannedReminder>{};
+  Future<void> _tail = Future.value();
+
+  Future<T> _inOrder<T>(Future<T> Function() action) {
+    final next = _tail.then((_) => action());
+    _tail = next.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return next;
+  }
+
+  /// Serialize schedule changes, including logout, so an older fetch cannot
+  /// overwrite a newer time or reinstate a cancelled alarm.
   Future<({int scheduled, int cancelled, bool ok})> reconcile(
     ReminderSettings settings,
-  ) async {
+  ) => _inOrder(() async {
+    final now = _now();
+    final today = DateTime(now.year, now.month, now.day);
+    var ok = true;
+    List<PlannedReminder> next;
     try {
-      final today = DateTime(_now().year, _now().month, _now().day);
-      final schedules = await _api.listMine(
-        beginDate: today,
-        endDate: today.add(const Duration(days: 8)),
-      );
-      final next = planner.plan(
+      final schedules = settings.enabled
+          ? await _api.listMine(
+              beginDate: today,
+              endDate: today.add(const Duration(days: 8)),
+            )
+          : <UserPlanSchedule>[];
+      next = planner.plan(
         schedules: schedules,
         settings: settings,
         now: _now(),
       );
       _explain(schedules, settings, next);
-      final cancelIds = planner.toCancel(before: _current, after: next);
-      for (final id in cancelIds) {
-        await backend.cancel(id);
-      }
-      final before = {for (final r in _current) r};
-      var added = 0;
-      for (final r in next) {
-        if (before.contains(r)) continue; // 没变的不重复安排
-        await backend.schedule(r);
-        added++;
-      }
-      _current = next;
-      linaLog(
-        'remind',
-        '重排完成：新排 $added 个，取消 ${cancelIds.length} 个，当前共 ${next.length} 个',
+    } catch (_) {
+      // Explicit callbacks are local appointments, independent of the plan API.
+      ok = false;
+      final callback = planner.plan(
+        schedules: const [],
+        settings: settings,
+        now: _now(),
       );
-      return (scheduled: added, cancelled: cancelIds.length, ok: true);
-    } catch (e) {
-      linaLog('remind', '重排失败，保留上一次的结果：${e.runtimeType}: $e');
-      return (scheduled: 0, cancelled: 0, ok: false);
+      next = [
+        ...callback,
+        for (final r in _current)
+          if (!r.isCallback &&
+              settings.enabled &&
+              r.fireAt.isAfter(_now()) &&
+              !settings.isQuiet(r.fireAt) &&
+              !callback.any((c) => c.fireAt == r.fireAt))
+            r,
+      ];
     }
-  }
+    _current = next;
+    var cancelled = 0, added = 0;
+    final ids = next.map((r) => r.id).toSet();
+    for (final id in _registered.keys.toList()) {
+      if (ids.contains(id)) continue;
+      try {
+        await backend.cancel(id);
+        _registered.remove(id);
+        cancelled++;
+      } catch (_) {
+        ok = false;
+      }
+    }
+    for (final r in next) {
+      if (_registered[r.id] == r) continue;
+      try {
+        await backend.schedule(r);
+        _registered[r.id] = r;
+        added++;
+      } catch (_) {
+        ok = false;
+        linaLog('remind', '系统未登记 ${r.id}，保留前台提醒');
+      }
+    }
+    linaLog('remind', '重排完成：新排 $added 个，取消 $cancelled 个，当前共 ${next.length} 个');
+    return (scheduled: added, cancelled: cancelled, ok: ok);
+  });
 
   /// 取消全部（退出登录时）。
-  Future<void> cancelAll() async {
+  Future<void> cancelAll() => _inOrder(() async {
     for (final r in _current) {
       try {
         await backend.cancel(r.id);
       } catch (_) {}
     }
     _current = const [];
+    _registered.clear();
     // 上一个进程排的通知调度器不认识：让后端整体清一遍。
     try {
       await backend.cancelAll();
     } catch (_) {}
-  }
+  });
 
   /// 真机排查：把每条排期为什么打、为什么不打写进日志。规则本身在 [ReminderPlanner]。
   void _explain(

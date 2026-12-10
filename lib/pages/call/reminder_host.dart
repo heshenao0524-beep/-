@@ -27,7 +27,7 @@ import 'incoming_call_dialog.dart';
 /// 2. App 在前台到点时弹出来电弹窗，接听进入通话页（提醒来电模式）。
 /// 3. 没人接或拒接，在对话框留一条未接来电，不重拨。
 ///
-/// 后台和锁屏时的来电需要原生通知，见 [ReminderBackend]；没接入前后台不会响。
+/// 后台和锁屏时的来电由 [ReminderBackend] 安排系统通知。
 class ReminderHost extends StatefulWidget {
   const ReminderHost({
     super.key,
@@ -117,6 +117,8 @@ class _ReminderHostState extends State<ReminderHost>
       onIncoming: _showIncoming,
       onMissed: _recordMissed,
     );
+    final initialState = WidgetsBinding.instance.lifecycleState;
+    _watcher.setForeground(initialState == null || initialState == AppLifecycleState.resumed);
     _settingsStore =
         widget.settingsStore ?? ReminderSettingsStore.forUser(widget.userId);
     // 用户在设置里改了，立刻按新设置重排，不用等下次回到前台。
@@ -197,6 +199,7 @@ class _ReminderHostState extends State<ReminderHost>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _watcher.setForeground(state == AppLifecycleState.resumed);
     if (state == AppLifecycleState.resumed) {
       unawaited(refresh());
       _watcher.resume();
@@ -206,8 +209,8 @@ class _ReminderHostState extends State<ReminderHost>
   /// 按最新排期重排提醒，并更新前台观察者。排期变化（改计划、通话改期、
   /// 训练完成）后调用。
   Future<void> refresh() async {
-    final r = await _scheduler.reconcile(_settings);
-    if (!mounted || !r.ok) return;
+    await _scheduler.reconcile(_settings);
+    if (!mounted) return;
     _watcher.update(_scheduler.current);
   }
 
@@ -239,6 +242,7 @@ class _ReminderHostState extends State<ReminderHost>
       barrierDismissible: false,
       builder: (ctx) => IncomingCallDialog(
         trainingTime: time,
+        callbackOnly: r.isCallback,
         onAnswer: () {
           Navigator.of(ctx).pop();
           _dialogOpen = false;
@@ -315,8 +319,8 @@ class _ReminderHostState extends State<ReminderHost>
               widget.callBuilder?.call(ctx, CallMode.reminder, time) ??
               CallPage(
                 mode: CallMode.reminder,
-                trainingTime: time,
-                reminderBrief: trainingAt == null
+                trainingTime: reminder?.isCallback == true ? null : time,
+                reminderBrief: trainingAt == null || reminder?.isCallback == true
                     ? null
                     : () => _brief(trainingAt),
                 onMissed: onMissed,

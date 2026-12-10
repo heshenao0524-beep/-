@@ -5,8 +5,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier, defaultTargetPlatfo
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
-import '../voice/live/qwen_live_bridge.dart';
-import '../voice/omni/omni_training_bridge.dart';
+import '../voice/omni/omni_coach_bridge.dart';
 import '../voice/live/pcm_player_sink.dart';
 import '../voice/live/live_bridge.dart';
 import '../voice/audio_route.dart';
@@ -79,7 +78,7 @@ class RecordMicInput implements MicInput {
     streamBufferSize: readBytes,
     // 语音电话走系统通话模式（MODE_IN_COMMUNICATION + USAGE_VOICE_COMMUNICATION）开启硬件 AEC/降噪；
     // 训练带练走普通媒体模式（MODE_NORMAL + USAGE_MEDIA），收音改用标准麦克风源（mic）且不开硬件 VoIP AEC
-    //（外放回声由 QwenLiveBridge.mediaSpeakerEchoGuard 门控），既避免强挂 Voip_ECNS 污染外放音质，
+    //（外放回声由 语音桥的外放回声保护 门控），既避免强挂 Voip_ECNS 污染外放音质，
     // 又避免三星系统唤醒服务（Bixby）抢占 voiceRecognition 总线触发 restoreRecord_l 吞掉用户准备口令。
     echoCancel: voiceCommunication,
     noiseSuppress: voiceCommunication,
@@ -170,7 +169,7 @@ class CoachRuntime {
     required this.config,
   }) {
     _syncRepCountPreference();
-    if (bridge is OmniTrainingBridge) {
+    if (bridge is OmniCoachBridge) {
       session.orchestrator.onMotionFact = _onMotionFact;
       machine.addListener(_motionStageChanged);
     }
@@ -246,7 +245,7 @@ class CoachRuntime {
   }
 
   void _endMotionWatch() {
-    if (bridge case final OmniTrainingBridge omni) omni.discardTrainingCues();
+    if (bridge case final OmniCoachBridge omni) omni.discardTrainingCues();
   }
 
   String get _motionLabel {
@@ -258,7 +257,7 @@ class CoachRuntime {
     if (!_canStream) return;
     if (_frameFacts case final facts?) {
       facts.add(fact);
-    } else if (bridge case final OmniTrainingBridge omni) {
+    } else if (bridge case final OmniCoachBridge omni) {
       omni.appendMotion(fact, change: '$_motionLabel，$fact');
     }
   }
@@ -333,7 +332,7 @@ class CoachRuntime {
       final stateMachine = machine ?? TrainingStateMachine();
       final bridge =
           bridgeOverride ??
-          OmniTrainingBridge(
+          OmniCoachBridge(
             audioSink: PcmPlayerSink(
               voiceCommunication: false,
               iosPlayAndRecord: true,
@@ -407,16 +406,6 @@ class CoachRuntime {
             '当前处于：${session.orchestrator.stageHint}；第$set组，$countText。';
       }
 
-      if (bridge is QwenLiveBridge) {
-        bridge.currentInstructions = promptNow;
-        bridge.onLiveTask = (_) async {
-          final action = runtime.prompt.currentAction == '无' ? runtime.facts.exerciseName : runtime.prompt.currentAction;
-          return session.orchestrator.currentWorkoutFacts(
-            action, perceptionSuspended: runtime.perceptionSuspended,
-            progress: SessionSync.forMachine(stateMachine)?.snapshot,
-          );
-        };
-      }
       cleanups.add(runtime.mic.dispose);
       runtime._supervisor = ConnectionSupervisor(
         events: bridge.events,
@@ -535,8 +524,7 @@ class CoachRuntime {
     if (_disposed) return;
     final changed = route != _audioRoute;
     _audioRoute = route;
-    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
-    if (bridge case final OmniTrainingBridge omni) omni.currentAudioRoute = route;
+    if (bridge case final OmniCoachBridge omni) omni.currentAudioRoute = route;
     // 系统提示词建连时还不知道路由：知道了就静默告诉她，重连时提示词里也会带上。
     if (changed && route != AudioOutputRoute.unknown) {
       bridge.sendObservation('[观察] 声音输出：${route.promptLabel}', respond: false);
@@ -546,8 +534,7 @@ class CoachRuntime {
   void _onRouteChanged(AudioOutputRoute route) {
     if (_disposed || route == _audioRoute) return;
     _audioRoute = route;
-    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
-    if (bridge case final OmniTrainingBridge omni) omni.currentAudioRoute = route;
+    if (bridge case final OmniCoachBridge omni) omni.currentAudioRoute = route;
     linaLog('coach', '训练中声音路由变化：${route.name}');
     bridge.sendObservation('[观察] ${route.changedFact}', respond: false);
   }
@@ -609,7 +596,7 @@ class CoachRuntime {
     if (result['completed_reps'] case final int count) {
       _completed = _startFrom + count;
     }
-    final omni = bridge as OmniTrainingBridge;
+    final omni = bridge as OmniCoachBridge;
     final valid = row['valid'] == true;
     final phase = valid ? row['phase'] as String? : null;
     final observation = _motion.sample(
@@ -667,7 +654,7 @@ class CoachRuntime {
   bool onSetStopped({bool clean = false, int? reps}) {
     _streamingSet = false;
     _endMotionWatch();
-    final announce = bridge is! OmniTrainingBridge;
+    final announce = bridge is! OmniCoachBridge;
     session.endSet(clean: clean, reps: reps, announce: announce);
     return announce;
   }
@@ -694,8 +681,7 @@ class CoachRuntime {
   /// 状态机每次切换都会重设收音模式，会把静音覆盖掉。
   void setCoachMuted(bool muted) {
     final b = bridge;
-    if (b is QwenLiveBridge) b.setOutputMuted(muted);
-    if (b is OmniTrainingBridge) b.setOutputMuted(muted);
+    if (b is OmniCoachBridge) b.setOutputMuted(muted);
   }
 
   Future<void> dispose() async {

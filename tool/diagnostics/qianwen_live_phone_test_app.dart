@@ -1,3 +1,4 @@
+import 'legacy_live/legacy_socket.dart';
 // Debug-only entry: run normal Lina, with a one-shot, synthetic check explicitly
 // requested over USB. No mic, account data, playback or training state writes.
 import 'dart:async';
@@ -7,13 +8,12 @@ import 'dart:io';
 import 'duplex_device_check.dart';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter_lina/call/call_session.dart';
 import 'package:flutter_lina/main.dart' as app;
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/live/live_endpoint.dart';
-import 'package:flutter_lina/voice/live/live_session.dart';
+import 'legacy_live/live_endpoint.dart';
+import 'legacy_live/live_session.dart';
 import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -85,7 +85,7 @@ class _Discard implements AudioSink {
 }
 
 Future<void> _speechTurn(Uint8List fixture) async {
-  final sink = _Discard(), b = CallSession.realBridge(sink: sink, transportFactory: ({
+  final sink = _Discard(), b = QwenLiveBridge(audioSink: sink, logArea: 'call', transportFactory: ({
     required credential, required model,
   }) async => _FixtureTimeline(await openQwenSocket(credential: credential, model: model)));
   final watch = Stopwatch()..start(), end = Completer<int>(), voice = Completer<int>();
@@ -146,7 +146,7 @@ class _FixtureTimeline implements LiveTransport {
 
 Future<void> _opening(bool call) async {
   final sink = _Discard();
-  final b = call ? CallSession.realBridge(sink: sink) : QwenLiveBridge(audioSink: sink);
+  final b = call ? QwenLiveBridge(audioSink: sink, logArea: 'call') : QwenLiveBridge(audioSink: sink);
   Timer? clock;
   final watch = Stopwatch()..start();
   try {

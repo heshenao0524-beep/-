@@ -30,20 +30,29 @@ class _Turn {
   bool get expired => expires?.isBefore(DateTime.now()) ?? false;
 }
 
-/// The training foreground uses native Realtime response IDs for generation,
-/// cancellation and playback. All sensor samples share the microphone socket.
-class OmniTrainingBridge
+enum CoachVoiceScene { training, call, chat }
+
+/// One negotiated coach identity. Calls and training use semantic VAD;
+/// push-to-talk/text chat explicitly commits each user turn.
+class OmniCoachBridge
     implements
         LiveBridge,
         ForegroundTurnControl,
         TransientCueControl,
         SetProgressContext,
         LiveReadyContinuation {
-  OmniTrainingBridge({
+  OmniCoachBridge({
     required this.audioSink,
-    this.transportFactory = openTrainingOmniSocket,
+    this.transportFactory = openCoachOmniSocket,
     this.credentialFetch = fetchLiveCredential,
+    this.scene = CoachVoiceScene.training,
+    this.onChatText,
   });
+  final CoachVoiceScene scene;
+  final void Function(String)? onChatText;
+  bool get _manual => scene == CoachVoiceScene.chat;
+  bool _chatAudio = false;
+  bool _responseHadTools = false;
   final AudioSink audioSink;
   final TransportFactory transportFactory;
   final Future<QwenLiveCredential> Function({bool forceRefresh})
@@ -67,7 +76,8 @@ class OmniTrainingBridge
   bool _discard = false, _cancelOnCreate = false, _cancelSent = false;
   final _calls = <String, String>{};
   final _seenCalls = <String>{};
-  Timer? _wake, _requestTimeout;
+  Timer? _wake, _requestTimeout, _callAudioEnd;
+  String? _playingCallId;
   void Function(String)? _countdownStarted;
   DateTime? _countdownExpires;
 
@@ -111,7 +121,10 @@ class OmniTrainingBridge
   }) async {
     _tools = List.of(tools);
     _leaks = LeakDetector(
-      toolNames: [...tools.map((t) => t.name), 'keep_watching'],
+      toolNames: [
+        ...tools.map((t) => t.name),
+        if (scene == CoachVoiceScene.training) 'keep_watching',
+      ],
     );
     await _open(systemPrompt);
   }
@@ -120,17 +133,18 @@ class OmniTrainingBridge
     final generation = ++_connection;
     _system = prompt;
     _atReadyQuestion = false;
+    _chatAudio = false;
     await _disconnect();
     await connectWithCredentialRetry<void>(
       fetch: credentialFetch,
       open: (credential) async {
         final wire = await transportFactory(
           credential: credential,
-          model: omniTrainingModel,
+          model: coachRealtimeModel,
         );
         if (_closed || generation != _connection) {
           await wire.close();
-          throw StateError('训练会话已关闭');
+          throw StateError('教练会话已关闭');
         }
         _wire = wire;
         final handshake = _handshake = Completer<void>();
@@ -167,11 +181,11 @@ class OmniTrainingBridge
   void _lost(LiveTransport wire) {
     if (_closed || !identical(wire, _wire)) return;
     if (!_ready) {
-      _failHandshake('训练语音连接关闭');
+      _failHandshake('教练连接关闭');
       return;
     }
     _ready = false;
-    _events.add(const Disconnected('训练语音连接关闭'));
+    _events.add(const Disconnected('教练连接关闭'));
   }
 
   void _failHandshake(String message) {
@@ -182,17 +196,17 @@ class OmniTrainingBridge
   void _receive(Map m) {
     switch (m['type']) {
       case 'session.created':
-        if (m['session']?['model'] != omniTrainingModel) {
-          _failHandshake('训练语音网关模型不匹配');
+        if (m['session']?['model'] != coachRealtimeModel) {
+          _failHandshake('教练网关模型不匹配');
           return;
         }
         _send('session.update', {
           'session': {
-            'modalities': ['text', 'audio'],
+            'modalities': _manual ? ['text'] : ['text', 'audio'],
             'audio': {
-              'output': {'voice': 'Tina'},
+              'output': {'voice': coachRealtimeVoice},
             },
-            'turn_detection': {'type': 'semantic_vad'},
+            'turn_detection': _manual ? null : {'type': 'semantic_vad'},
             'instructions': _system,
             'tools': [
               for (final t in _tools)
@@ -202,30 +216,36 @@ class OmniTrainingBridge
                   'description': t.description,
                   'parameters': t.parameters,
                 },
-              {
-                'type': 'function',
-                'name': 'keep_watching',
-                'description': '做组时已经看到动作，当前没有需要补充的指导。选择此工具就继续安静观察。',
-                'parameters': {'type': 'object', 'properties': {}},
-              },
+              if (scene == CoachVoiceScene.training)
+                {
+                  'type': 'function',
+                  'name': 'keep_watching',
+                  'description': '做组时已经看到动作，当前没有需要补充的指导。选择此工具就继续安静观察。',
+                  'parameters': {'type': 'object', 'properties': {}},
+                },
             ],
           },
         });
       case 'session.updated':
-        if (m['session']?['model'] != omniTrainingModel) {
-          _failHandshake('训练语音会话模型不匹配');
+        final config = m['session'];
+        final voice = config?['audio']?['output']?['voice'] ?? config?['voice'];
+        if (config?['model'] != coachRealtimeModel ||
+            voice != coachRealtimeVoice) {
+          _failHandshake('教练会话确认的模型或音色不匹配');
+          if (_ready && _wire != null) _lost(_wire!);
           return;
         }
         _ready = true;
         if (_handshake?.isCompleted == false) _handshake!.complete();
-        linaLog('coach', 'Omni 训练语音已确认 $omniTrainingModel');
+        linaLog(scene.name, '会话已确认 $coachRealtimeModel / $voice');
       case 'error':
         final error = m['error'];
-        if (!_ready) {
+        if (!_ready || _handshake?.isCompleted == false) {
           _failHandshake('${error?['message']}');
           return;
         }
-        linaLog('coach', 'Omni 请求错误 ${error?['code']} ${error?['message']}');
+        if (_manual) _events.add(const CoachReplyFailed('request'));
+        linaLog(scene.name, 'Omni 请求错误 ${error?['code']} ${error?['message']}');
         if (_requestEvent != null && error?['event_id'] == _requestEvent) {
           _requestTimeout?.cancel();
           _requested = null;
@@ -259,6 +279,7 @@ class OmniTrainingBridge
         _requestTimeout?.cancel();
         _requestEvent = null;
         _rid = id;
+        _responseHadTools = false;
         _activeTurn = _requested;
         _requested = null;
         _audioBytes = 0;
@@ -271,6 +292,7 @@ class OmniTrainingBridge
         _cancelOnCreate = false;
         _userSpeaking = false;
         if (_discard) _cancelActive();
+      case 'response.text.delta':
       case 'response.audio_transcript.delta':
         if (m['response_id'] != _rid || _discard || m['delta'] is! String) {
           return;
@@ -279,9 +301,17 @@ class OmniTrainingBridge
         if (_leaks.check(_text) case final String kind) {
           _events.add(LeakDetected(kind, _rid!));
           cancelCurrentResponse();
+        } else if (_manual) {
+          onChatText?.call(_text);
+        }
+      case 'response.audio_transcript.done':
+      case 'response.text.done':
+        if (m['response_id'] == _rid && !_discard && _text.isEmpty) {
+          _text = (m['transcript'] ?? m['text']) as String? ?? '';
         }
       case 'response.audio.delta':
         if (m['response_id'] != _rid || _rid == null || _discard) return;
+        if (_manual && !_chatAudio) return;
         if (_muted && _activeTurn?.priority != ObservationPriority.safety) {
           return;
         }
@@ -304,6 +334,10 @@ class OmniTrainingBridge
             math.max(_clock.elapsedMilliseconds, _playUntil) +
             (pcm.length / 48).ceil();
         if (_audioBytes == 0) {
+          if (scene == CoachVoiceScene.call) {
+            _callAudioEnd?.cancel();
+            _playingCallId = _rid;
+          }
           _activeTurn?.onStart?.call(_rid!);
           _events.add(CoachAudioStart(_rid!));
         }
@@ -315,13 +349,25 @@ class OmniTrainingBridge
         if (_rid == null || response?['id'] != _rid) return;
         if (!_discard && response?['status'] == 'completed') {
           if (_text.isNotEmpty) _events.add(CoachTranscript(_rid!, _text));
-          if (_audioBytes > 0 || _text.isNotEmpty) {
-            _events.add(CoachReplyComplete(_rid!, _text, _audioBytes ~/ 48));
+          if (!_manual || !_responseHadTools) {
+            if (_audioBytes > 0 || _text.isNotEmpty) {
+              _events.add(CoachReplyComplete(_rid!, _text, _audioBytes ~/ 48));
+            } else if (_manual) {
+              _events.add(CoachReplyFailed(_rid!));
+            }
           }
-        } else if (!_discard && response?['status'] == 'failed') {
+        } else if (!_discard && (_manual || response?['status'] == 'failed')) {
           _events.add(CoachReplyFailed(_rid!));
         }
-        if (_audioBytes > 0) _events.add(CoachAudioEnd(_rid!));
+        if (_audioBytes > 0 && !_discard) {
+          if (scene == CoachVoiceScene.call) {
+            // The gateway can finish generating seconds before the last words play.
+            final left = math.max(0, _playUntil - _clock.elapsedMilliseconds);
+            _callAudioEnd = Timer(Duration(milliseconds: left), _endCallAudio);
+          } else {
+            _events.add(CoachAudioEnd(_rid!));
+          }
+        }
         _rid = null;
         _activeTurn = null;
         _audioBytes = 0;
@@ -340,6 +386,7 @@ class OmniTrainingBridge
       return;
     }
     if (_seenCalls.length > 128) _seenCalls.remove(_seenCalls.first);
+    _responseHadTools = true;
     _calls[id] = name;
     if (name == 'keep_watching') {
       sendToolResult(id, {'observing': true}, respond: false);
@@ -387,7 +434,7 @@ class OmniTrainingBridge
         'output': jsonEncode(result),
       },
     });
-    if (!respond) return;
+    if (!respond || (_manual && _calls.isNotEmpty)) return;
     final countdown = id == _readyCall;
     _queue(
       _Turn(
@@ -402,6 +449,39 @@ class OmniTrainingBridge
       _countdownStarted = null;
       _countdownExpires = null;
     }
+  }
+
+  Future<void> setChatOutput({required bool audio}) async {
+    if (!_manual || !_ready) throw StateError('对话连接尚未就绪');
+    if (_chatAudio == audio) return;
+    final ack = _handshake = Completer<void>();
+    _send('session.update', {
+      'session': {
+        'modalities': audio ? ['text', 'audio'] : ['text'],
+      },
+    });
+    await ack.future.timeout(const Duration(seconds: 4));
+    _chatAudio = audio;
+  }
+
+  void submitChatText(String text) {
+    if (!_manual || !_ready) throw StateError('对话连接尚未就绪');
+    _send('conversation.item.create', {
+      'item': {
+        'type': 'message',
+        'role': 'user',
+        'content': [
+          {'type': 'input_text', 'text': text},
+        ],
+      },
+    });
+    _queue(_Turn('', ObservationPriority.normal));
+  }
+
+  void commitChatAudio() {
+    if (!_manual || !_ready) throw StateError('对话连接尚未就绪');
+    _send('input_audio_buffer.commit');
+    _queue(_Turn('', ObservationPriority.normal));
   }
 
   void _fact(String text) {
@@ -470,6 +550,7 @@ class OmniTrainingBridge
         _closed ||
         _rid != null ||
         _requested != null ||
+        (_manual && _calls.isNotEmpty) ||
         _userSpeaking) {
       return;
     }
@@ -489,7 +570,7 @@ class OmniTrainingBridge
     _requested = turn;
     _cancelOnCreate = false;
     _requestEvent = _send('response.create', {
-      'response': {'instructions': turn.text},
+      'response': {if (turn.text.isNotEmpty) 'instructions': turn.text},
     });
     _requestTimeout?.cancel();
     _requestTimeout = Timer(const Duration(seconds: 8), () {
@@ -509,6 +590,7 @@ class OmniTrainingBridge
       return;
     }
     final echo =
+        scene == CoachVoiceScene.training &&
         currentAudioRoute == AudioOutputRoute.speaker &&
         _playUntil > 0 &&
         _clock.elapsedMilliseconds < _playUntil + 180;
@@ -517,7 +599,15 @@ class OmniTrainingBridge
     });
   }
 
+  void _endCallAudio() {
+    _callAudioEnd?.cancel();
+    final id = _playingCallId;
+    _playingCallId = null;
+    if (id != null && !_closed) _events.add(CoachAudioEnd(id));
+  }
+
   void _flush() {
+    _endCallAudio();
     _playUntil = 0;
     _playbackTurn = null;
     unawaited(audioSink.flush());

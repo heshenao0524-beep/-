@@ -25,7 +25,7 @@ import 'package:flutter_lina/models/exercise.dart';
 import 'package:flutter_lina/pages/session/live_overlay.dart';
 import 'package:flutter_lina/pages/session/session_page.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import '../../tool/diagnostics/legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -33,6 +33,8 @@ import 'session_flow_page_test.dart' as fixture;
 import 'support/chest_press_pose_replay.dart';
 import '../coach/coach_runtime_test.dart' as runtime_fixture;
 import '../voice/fake_transport.dart';
+import '../voice/omni_transport.dart';
+import 'package:flutter_lina/voice/omni/omni_coach_bridge.dart';
 
 class _Sink implements AudioSink {
   int frames = 0;
@@ -250,9 +252,9 @@ void main() {
     expect(bridge.prompt, contains('计划组数：5'));
   });
 
-  test('桥接层自行重连也使用换动作后的实时提示词', () async {
-    final first = FakeTransport(), next = FakeTransport();
-    final bridge = QwenLiveBridge(
+  test('实时会话断线重连也使用换动作后的实时提示词', () async {
+    final first = OmniTransport(), next = OmniTransport();
+    final bridge = OmniCoachBridge(
       transportFactory: transportChain(first, next),
       audioSink: _Sink(),
       credentialFetch: stubCredential,
@@ -273,9 +275,10 @@ void main() {
     ))!;
     addTearDown(rt.dispose);
     rt.prompt = rt.prompt.copyWith(currentAction: '当前动作');
-    final recovered = bridge.events.firstWhere((e) => e is Reconnected);
     first.drop();
-    await recovered.timeout(const Duration(seconds: 2));
+    for (int i=0;i<60 && (next.sentOf('session.update').isEmpty || rt.link.value != CoachLink.ready);i++) {
+      await Future<void>.delayed(const Duration(milliseconds:50));
+    }
     final instructions =
         (next.sentOf('session.update').last['session'] as Map)['instructions']
             as String;

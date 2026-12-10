@@ -12,7 +12,8 @@ import '../memory/profile_loader.dart';
 import '../models/qwen_live_credential.dart';
 import '../voice/audio_route.dart';
 import '../voice/live/audio_sink.dart';
-import '../voice/live/qwen_live_bridge.dart';
+import '../voice/omni/omni_coach_bridge.dart';
+import '../voice/omni/omni_socket.dart';
 import '../voice/live/pcm_player_sink.dart';
 import '../voice/live/live_bridge.dart';
 import '../voice/live/live_socket.dart';
@@ -50,16 +51,16 @@ class CallSession {
 
   /// 真实通话用的语音桥（直连千问，轮次和打断由服务端裁决）。
   /// 单独拿出来，测试能注入假通道与假凭证。
-  static QwenLiveBridge realBridge({
+  static OmniCoachBridge realBridge({
     TransportFactory? transportFactory,
     AudioSink? sink,
     Future<QwenLiveCredential> Function({bool forceRefresh})?
     credentialFetch,
-  }) => QwenLiveBridge(
-    transportFactory: transportFactory,
+  }) => OmniCoachBridge(
+    transportFactory: transportFactory ?? openCoachOmniSocket,
     audioSink: sink ?? PcmPlayerSink(voiceCommunication: true),
-    credentialFetch: credentialFetch,
-    logArea: 'call',
+    credentialFetch: credentialFetch ?? fetchLiveCredential,
+    scene: CoachVoiceScene.call,
   );
 
   final CallController controller;
@@ -196,7 +197,9 @@ class CallSession {
     // 让 Lumi 先开口：提醒来电先提醒，主动打的简短问好。
     bridge.sendObservation(
       mode == CallMode.reminder
-          ? reminderOpening(reminderBrief)
+          ? (trainingTime == null && reminderBrief == null
+              ? '他接起了自己约的提醒来电，先用一句话提醒他训练。来电时刻是他约的，没有提供训练开始时间。'
+              : reminderOpening(reminderBrief))
           : '[观察] 电话接通了，是他主动打来的，还不知道他想聊什么\n[需要回应] 该你开口了',
       respond: true,
       priority: ObservationPriority.high,
@@ -227,10 +230,10 @@ class CallSession {
   Future<void> _startRoute() async {
     try {
       final route = await _route.start((r) {
-        if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = r;
+        if (bridge case final OmniCoachBridge qb) qb.currentAudioRoute = r;
         linaLog('call', '通话中声音路由变化：${r.name}');
       });
-      if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
+      if (bridge case final OmniCoachBridge qb) qb.currentAudioRoute = route;
       linaLog('call', '通话声音路由：${route.name}');
     } catch (_) {}
   }

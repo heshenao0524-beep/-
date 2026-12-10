@@ -1,8 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:flutter_lina/voice/live/live_endpoint.dart';
-import 'package:flutter_lina/voice/live/live_session.dart';
+import '../../tool/diagnostics/legacy_live/live_endpoint.dart';
+import '../../tool/diagnostics/legacy_live/live_session.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';

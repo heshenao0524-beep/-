@@ -1,3 +1,4 @@
+import 'legacy_live/legacy_socket.dart';
 // Android diagnostic entry point only. Synthetic exercise facts; no microphone,
 // camera, training record or memory access. Only this build saves model output.
 import 'dart:async';
@@ -16,7 +17,7 @@ import 'package:flutter_lina/coach/coach_tools.dart';
 import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_socket.dart';
 import 'package:path_provider/path_provider.dart';

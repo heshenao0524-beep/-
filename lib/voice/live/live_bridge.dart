@@ -1,7 +1,5 @@
 import 'dart:typed_data';
 
-import 'live_endpoint.dart';
-
 /// 观察优先级：safety 不会被报数打断。
 ///
 /// - safety：疼痛等安全提醒，立刻切断一切。
@@ -26,13 +24,6 @@ enum ListenMode {
 
   bool get intentOnlyInput => this == intentOnly || this == countdown;
 }
-
-/// 默认千问 Live 语音服务模型（`qwen-audio-3.1-live`）。
-const defaultLiveModel = liveGatewayModel;
-
-/// All Lumi sessions negotiate this explicit speaker. No entry-specific or
-/// provider-default fallback, including reconnects and instruction updates.
-const linaLiveVoice = 'qingyou';
 
 /// 教练工具定义（JSON Schema 参数）。
 class ToolDef {

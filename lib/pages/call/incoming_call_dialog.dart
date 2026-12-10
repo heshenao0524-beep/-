@@ -12,12 +12,14 @@ class IncomingCallDialog extends StatefulWidget {
   const IncomingCallDialog({
     super.key,
     required this.trainingTime,
+    this.callbackOnly = false,
     required this.onAnswer,
     required this.onDecline,
   });
 
   /// 要提醒的训练时间，如“19:00”。
   final String trainingTime;
+  final bool callbackOnly;
   final VoidCallback onAnswer;
   final VoidCallback onDecline;
 
@@ -86,7 +88,7 @@ class _IncomingCallDialogState extends State<IncomingCallDialog>
       ),
       const SizedBox(height: 8),
       Text(
-        '训练提醒来电 · ${widget.trainingTime} 的训练',
+        widget.callbackOnly ? '${widget.trainingTime} 约定的提醒来电' : '训练提醒来电 · ${widget.trainingTime} 的训练',
         key: const ValueKey('incoming-text'),
         textAlign: TextAlign.center,
         maxLines: 2,

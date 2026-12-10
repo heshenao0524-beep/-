@@ -15,7 +15,7 @@ import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/models/user_plan_schedule.dart';
 import 'package:flutter_lina/network/lina_api_client.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/omni/omni_socket.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -257,6 +257,7 @@ void main() {
       'query_memories_and_settings',
       'record_body_metrics',
       'get_plan',
+      'schedule_reminder_call',
       'postpone_training',
       'change_preferred_time',
       'save_preference',
@@ -366,44 +367,50 @@ void main() {
     expect(await inbox.all(), isEmpty);
   });
   group('speaker and echo', () {
-    test('a real call uses Live duplex and client delegation', () async {
-      final transport = FakeTransport();
-      final b = CallSession.realBridge(
-        transportFactory: transportFor(transport),
-        sink: _NullSink(),
-        credentialFetch: stubCredential,
-      );
-      await b.connect(systemPrompt: 'p', tools: const []);
-      final session = transport.sentOf('session.update').single['session'] as Map;
-      expect(session['turn_detection'], {'type': 'duplex'});
-      expect(session['delegation'], {'type': 'client'});
-      await b.close();
-    });
-
-    test('switching speaker/earpiece keeps the call running', () async {
-      // 全双工下外放/听筒都随时可以打断她，切换只改路由，不改会话。
-      final transport = FakeTransport();
-      final real = QwenLiveBridge(
-        transportFactory: transportFor(transport),
-        audioSink: _NullSink(),
-        credentialFetch: stubCredential,
-        logArea: 'call',
-      );
-      final s = await CallSession.start(
-        mode: CallMode.userInitiated,
-        callId: 'c1',
-        memory: memory,
-        inbox: inbox,
-        editor: PlanEditor(api: FakeSchedule()),
-        profileLoader: StubProfile(const UserProfile()),
-        bridgeFactory: () => real,
-        mic: mic,
-      );
-      s.setSpeaker(false);
-      s.setSpeaker(true);
-      expect(s.controller.phase, CallPhase.active);
-      await s.dispose();
-    });
+    for (final mode in CallMode.values) {
+      test('${mode.name} uses the same Realtime voice as training', () async {
+        final wire = FakeTransport(autoReply: false);
+        final real = CallSession.realBridge(
+          transportFactory: ({required credential, required model}) async {
+            expect(model, coachRealtimeModel);
+            return wire;
+          },
+          sink: _NullSink(),
+          credentialFetch: stubCredential,
+        );
+        final opening = CallSession.start(
+          mode: mode,
+          callId: 'c1',
+          memory: memory,
+          inbox: inbox,
+          editor: PlanEditor(api: FakeSchedule()),
+          profileLoader: StubProfile(const UserProfile()),
+          bridgeFactory: () => real,
+          mic: mic,
+        );
+        for (var i = 0; i < 100 && !wire.controller.hasListener; i++) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        wire.emit('session.created', {
+          'session': {'model': coachRealtimeModel},
+        });
+        final config = wire.sentOf('session.update').single['session'] as Map;
+        expect(config['audio']['output']['voice'], coachRealtimeVoice);
+        expect(config['turn_detection'], {'type': 'semantic_vad'});
+        final names = (config['tools'] as List).map((t) => t['name']);
+        expect(names, contains('schedule_reminder_call'));
+        expect(names, isNot(contains('keep_watching')));
+        wire.emit('session.updated', {
+          'session': {'model': coachRealtimeModel, 'voice': coachRealtimeVoice},
+        });
+        final session = await opening;
+        expect(session.controller.phase, CallPhase.active);
+        session.setSpeaker(false);
+        session.setSpeaker(true);
+        expect(wire.sentOf('response.create'), hasLength(1));
+        await session.dispose();
+      });
+    }
   });
 }
 

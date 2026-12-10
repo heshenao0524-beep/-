@@ -85,8 +85,8 @@ void main() {
       backend.log.clear();
       api.rows = [sched(1, DateTime(2026, 11, 26, 20, 30))];
       final r = await scheduler.reconcile(const ReminderSettings());
-      expect(backend.log, ['cancel remind-1', 'schedule remind-1@20:0']);
-      expect(r.cancelled, 1);
+      expect(backend.log, ['schedule remind-1@20:0']); // same OS id replaces the original alarm
+      expect(r.cancelled, 0);
       expect(r.scheduled, 1);
     });
 

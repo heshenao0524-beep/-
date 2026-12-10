@@ -1,14 +1,16 @@
+import 'live_endpoint.dart';
+import 'legacy_socket.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../../models/qwen_live_credential.dart';
-import '../../utils/lina_log.dart';
-import 'credential_retry.dart';
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/utils/lina_log.dart';
+import 'package:flutter_lina/voice/omni/coach_chat_client.dart' show CoachChatClient, CoachAudioTurn;
+import 'package:flutter_lina/voice/live/credential_retry.dart';
 import 'qwen_live_bridge.dart' show stripStageCues;
-import 'live_bridge.dart' show defaultLiveModel;
 import 'live_session.dart';
-import 'live_socket.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 
 /// AI 教练对话页的客户端：按住说话 + 文字提问，基于千问 Live 会话一轮一问一答。
 ///
@@ -16,7 +18,7 @@ import 'live_socket.dart';
 /// - 单轮问答 60 秒超时；超时直接作废并重置连接，防止晚到内容串进下一问；
 /// - 服务端客户端错误只失败当前提问，连接保留；
 /// - 连接断开或服务端错误后 [isConnected] 为 false，上层重建会话。
-class LiveChatClient {
+class LiveChatClient implements CoachChatClient {
   LiveChatClient({
     required this.instructions,
     required this.tools,
@@ -121,16 +123,19 @@ class LiveChatClient {
       '[需要回应] 请结合上下文直接回复他；若涉及查计划、改训练时间、记偏好/临时状态/生理期/体重或查记录，必须在本轮直接调用对应工具并在拿到工具结果后告诉他';
 
   /// 当前是否有可用的连接。断开或出错后为 false，上层据此重建会话。
+  @override
   bool get isConnected => _connected && !_disposed;
 
   /// 文字提问：写入用户文字并触发回答，收集字幕直到本轮结束。不播音频。
   /// [onTextDelta] 非空时，每收到一段字幕增量就回调当前已累计的纯文本（已去舞台提示）。
+  @override
   Future<String> askText(
     String text, {
     void Function(String partial)? onTextDelta,
   }) => _serialized(() => _askText(text, onTextDelta: onTextDelta));
 
   /// 预置已有对话上下文（如恢复当天本地历史或重建客户端时保留屏幕上的最近问答）。
+  @override
   void seedHistory(Iterable<({String role, String text})> messages) {
     for (final m in messages) {
       final t = m.text.trim();
@@ -152,6 +157,7 @@ class LiveChatClient {
   /// 边录边传的实时流式语音提问：录音开始即调用，麦克风分片通过 [StreamingAudioTurn.addAudio]
   /// 实时送入千问 Live；用户松手调用 [StreamingAudioTurn.finish] 即可在数百毫秒内收到回复，
   /// 无需在松手后再按 1x 倍速重放整段录音。
+  @override
   StreamingAudioTurn startAudioTurn({
     required void Function(Uint8List pcm24k) speak,
     void Function(String partial)? onTextDelta,
@@ -168,6 +174,7 @@ class LiveChatClient {
 
   /// 语音提问：把录好的 16kHz PCM16 按实时帧率流式上传，回复音频边收边交给
   /// [speak] 播放（24kHz PCM16），同时收集文字转录作为返回值。
+  @override
   Future<String> askAudio(
     Uint8List pcm16, {
     required void Function(Uint8List pcm24k) speak,
@@ -190,6 +197,7 @@ class LiveChatClient {
   }
 
   /// Establish the Live session only, without sending a question or mic data.
+  @override
   Future<void> warmUp() async {
     await _ensureConnected();
     _armIdleTimer();
@@ -870,6 +878,7 @@ class LiveChatClient {
     }
   }
 
+  @override
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
@@ -882,7 +891,7 @@ class LiveChatClient {
 enum _ResponsePhase { idle, creating, active }
 
 /// 边录边传的实时流式语音回合句柄。
-class StreamingAudioTurn {
+class StreamingAudioTurn implements CoachAudioTurn {
   StreamingAudioTurn._(this._speak, this._onTextDelta, this._onUserTranscript);
 
   final void Function(Uint8List pcm24k) _speak;
@@ -902,6 +911,7 @@ class StreamingAudioTurn {
   int _recordedBytes = 0;
 
   /// 已累计写入的 16kHz PCM16 录音字节数。
+  @override
   int get recordedBytes => _recordedBytes;
 
   void _bindLive(LiveSession session, bool Function() activeSession) {
@@ -914,6 +924,7 @@ class StreamingAudioTurn {
   }
 
   /// 录音过程中实时送入麦克风分片。建连尚未完成时自动暂存，建连完成瞬间补推。
+  @override
   void addAudio(Uint8List chunk) {
     if (_cancelled || _recordingStopped || chunk.isEmpty) return;
     _recordedBytes += chunk.length;
@@ -972,6 +983,7 @@ class StreamingAudioTurn {
   }
 
   /// 停止录音并等待本轮教练完整回复。
+  @override
   Future<String> finish() {
     if (_cancelled) {
       return Future<String>.error(StateError('语音回合已取消'));
@@ -985,6 +997,7 @@ class StreamingAudioTurn {
   }
 
   /// 取消本次录音（如说话时长不足 200ms），不展示也不播放任何内容。
+  @override
   void cancel() {
     if (_cancelled) return;
     _cancelled = true;

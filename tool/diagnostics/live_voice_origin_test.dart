@@ -13,11 +13,12 @@ import 'package:flutter_lina/call/call_session.dart';
 import 'package:flutter_lina/coach/persona_prompts.dart';
 import 'package:flutter_lina/memory/profile_loader.dart';
 import 'package:flutter_lina/memory/memory_service.dart';
-import 'package:flutter_lina/voice/live/live_chat_client.dart';
+import 'package:flutter_lina/voice/omni/coach_chat_client.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_socket.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'package:flutter_lina/voice/omni/omni_coach_bridge.dart';
+import 'package:flutter_lina/voice/omni/omni_socket.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _Wire implements LiveTransport {
@@ -29,7 +30,7 @@ class _Wire implements LiveTransport {
   Stream<String> get messages => inner.messages.map((raw) {
     final event = jsonDecode(raw) as Map;
 
-    if (event['type'] == 'session.output_audio.delta') {
+    if (event['type'] == 'response.audio.delta') {
       frames.add(event['delta'] as String);
     }
     return raw;
@@ -57,13 +58,12 @@ class _Probe implements AudioSink {
 void main() {
   for (final entry in ['训练', '主动电话', '提醒电话']) {
     test(
-      '真实千问 Live · $entry：确认青柚音色和原样送播',
+      '真实千问 Omni Realtime · $entry：确认Tina 音色和原样送播',
       () async {
         final key = Platform.environment['QIANWEN_API_KEY'];
         dotenv.loadFromString(
-          envString: key != null
-              ? 'QIANWEN_API_KEY=$key'
-              : await File('.env').readAsString(),
+          envString: await File('.env').readAsString(),
+          overrideWith: [if (key != null) 'QIANWEN_API_KEY=$key'],
         );
         if ((dotenv.maybeGet('QIANWEN_API_KEY') ?? '').isEmpty) {
           fail('需要千问开发测试凭证；不使用用户账号或训练资料。');
@@ -74,12 +74,12 @@ void main() {
           required QwenLiveCredential credential,
           required String model,
         }) async => _Wire(
-          await openQwenSocket(credential: credential, model: model),
+          await openCoachOmniSocket(credential: credential, model: model),
           wire,
         );
         final training = entry == '训练';
         final bridge = training
-            ? QwenLiveBridge(audioSink: sink, transportFactory: connect)
+            ? OmniCoachBridge(audioSink: sink, transportFactory: connect)
             : CallSession.realBridge(sink: sink, transportFactory: connect);
         final spoken = Completer<void>();
         var hasTranscript = false;
@@ -112,7 +112,7 @@ void main() {
             (_) => bridge.pushMicAudio(emptyFrame),
           );
           bridge.sendObservation(
-            training ? '测试教练进入演示页，请主动问好。' : '这通测试电话已接通，简单问候一声即可。',
+            training ? '测试训练准备环节，请简短问好。' : '这通测试电话已接通，简单问候一声即可。',
             respond: true,
             fromPage: true,
           );
@@ -133,20 +133,19 @@ void main() {
         // Counts only; never print tokens, samples or conversation contents.
         // ignore: avoid_print
         print(
-          'Live origin PASS: ${sink.played.length} matching PCM frames, ${sink.bytes} bytes.',
+          'Realtime origin PASS: ${sink.played.length} matching PCM frames, ${sink.bytes} bytes.',
         );
       },
       timeout: const Timeout(Duration(seconds: 55)),
     );
   }
-  test('真实千问 Live · 聊天：使用同一音色，预热不播放也不录音', () async {
+  test('真实千问 Omni Realtime · 聊天：使用同一音色，预热不播放也不录音', () async {
     final key = Platform.environment['QIANWEN_API_KEY'];
     dotenv.loadFromString(
-      envString: key != null
-          ? 'QIANWEN_API_KEY=$key'
-          : await File('.env').readAsString(),
+      envString: await File('.env').readAsString(),
+      overrideWith: [if (key != null) 'QIANWEN_API_KEY=$key'],
     );
-    final client = LiveChatClient(
+    final client = OmniChatClient(
       instructions: buildChatPrompt(
         profile: const UserProfile(),
         memory: const MemorySnapshot(firstTimeUser: false),

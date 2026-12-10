@@ -10,6 +10,7 @@ import '../memory/memory_service.dart';
 import '../voice/live/live_bridge.dart';
 import 'call_models.dart';
 import 'chat_inbox.dart';
+import 'coach_reminder.dart';
 import 'plan_editor.dart';
 import 'plan_tools.dart';
 
@@ -313,6 +314,8 @@ class CallController {
         case final name when CoachDataTools.handles(name):
           result = await _dataTools.handle(name, call.arguments, active: () => !_finishing && _phase == CallPhase.active);
           if (!_dataTools.sameOwner || _phase == CallPhase.ending) return;
+        case 'schedule_reminder_call':
+          result = await CoachReminder.forUser(memory.userId).schedule(call.arguments);
         case 'get_plan':
           result = await _getPlan();
         case 'postpone_training':

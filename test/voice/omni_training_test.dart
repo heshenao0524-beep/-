@@ -5,7 +5,7 @@ import 'package:flutter_lina/coach/motion_observation.dart';
 import 'package:flutter_lina/models/qwen_live_credential.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_lina/voice/omni/omni_socket.dart';
-import 'package:flutter_lina/voice/omni/omni_training_bridge.dart';
+import 'package:flutter_lina/voice/omni/omni_coach_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';
@@ -13,28 +13,28 @@ import 'qwen_live_bridge_test.dart' show FakeSink;
 
 Future<void> tick() => Future<void>.delayed(Duration.zero);
 
-Future<({OmniTrainingBridge coach, FakeTransport wire, FakeSink sink})>
+Future<({OmniCoachBridge coach, FakeTransport wire, FakeSink sink})>
 open() async {
   final wire = FakeTransport(autoReply: false), sink = FakeSink();
-  final coach = OmniTrainingBridge(
+  final coach = OmniCoachBridge(
     audioSink: sink,
     credentialFetch: stubCredential,
     transportFactory: ({required credential, required model}) async {
-      expect(model, omniTrainingModel);
+      expect(model, coachRealtimeModel);
       return wire;
     },
   );
   final connect = coach.connect(systemPrompt: '训练', tools: const []);
   await tick();
   wire.emit('session.created', {
-    'session': {'model': omniTrainingModel},
+    'session': {'model': coachRealtimeModel, 'voice': coachRealtimeVoice},
   });
   final session = wire.sentOf('session.update').single['session'] as Map;
   expect(session['audio']['output']['voice'], 'Tina');
   expect(session['turn_detection']['type'], 'semantic_vad');
   expect(session.keys, isNot(contains('enable_thinking')));
   wire.emit('session.updated', {
-    'session': {'model': omniTrainingModel},
+    'session': {'model': coachRealtimeModel, 'voice': coachRealtimeVoice},
   });
   await connect;
   addTearDown(coach.close);
@@ -68,9 +68,9 @@ void main() {
         websocketUrl: 'wss://maas.qianwenaiapi.com/api-ws/v1/live',
       );
       await expectLater(
-        openTrainingOmniSocket(
+        openCoachOmniSocket(
           credential: c,
-          model: omniTrainingModel,
+          model: coachRealtimeModel,
           dial: (u, auth) async {
             url = u;
             expect(auth, 'Bearer st-test');
@@ -84,12 +84,12 @@ void main() {
         'wss://maas.qianwenaiapi.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime',
       );
       expect(
-        () => openTrainingOmniSocket(
+        () => openCoachOmniSocket(
           credential: const QwenLiveCredential(
             token: 'st-test',
             websocketUrl: 'wss://another.example/api-ws/v1/realtime',
           ),
-          model: omniTrainingModel,
+          model: coachRealtimeModel,
         ),
         throwsFormatException,
       );

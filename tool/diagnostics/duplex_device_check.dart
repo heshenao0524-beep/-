@@ -3,10 +3,9 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_lina/call/call_session.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 class _Meter implements AudioSink {
@@ -78,7 +77,7 @@ Future<void> checkDeviceDuplex(Uint8List clip) async {
   for (final call in [true, false]) {
     final sink = _Meter();
     final b = call
-        ? CallSession.realBridge(sink: sink)
+        ? QwenLiveBridge(audioSink: sink, logArea: 'call')
         : QwenLiveBridge(audioSink: sink);
     int? firstInput, answered;
     var offset = 0;

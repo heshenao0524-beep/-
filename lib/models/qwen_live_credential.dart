@@ -1,4 +1,4 @@
-/// 千问 Live 实时语音临时凭证（`qwen-audio-3.1-live`）。
+/// 千问平台实时语音临时凭证。
 ///
 /// 后台用永久 API Key 换取短期临时 Key（最长 30 分钟）再下发，
 /// 客户端拿 [token] 放进 WebSocket 握手请求头：`Authorization: Bearer <token>`。
@@ -15,7 +15,7 @@ class QwenLiveCredential {
     this.region = '',
   });
 
-  /// 模型名称，如 qwen-audio-3.1-live。
+  /// 凭证签发方返回的模型标签。教练会话独立校验实际协商的型号。
   final String model;
 
   /// 临时 API Key，形如 `st-****`。
