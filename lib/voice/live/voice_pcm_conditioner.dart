@@ -8,37 +8,29 @@ import 'dart:typed_data';
 /// 2. 2.5–5kHz 耳道敏感频段与 5.5–9kHz 齿音（s/sh/x/q）在手机微扬声器共振峰上的尖锐毛刺（双二阶温和柔化均衡）；
 /// 3. 模型偶发高能量句（如倒数、短促提醒峰值逼近 -1.9 dBFS）将手机功放推入物理冲程饱和失真（零延迟软拐点包络限幅留出线性余量）。
 class VoicePcmConditioner {
-  VoicePcmConditioner({
-    this.sampleRate = 24000,
-    required this.voiceCommunication,
-  }) : _fadeSamples = math.max(1, (sampleRate * 5) ~/ 1000),
-       _quietResetSamples = math.max(1, sampleRate ~/ 10),
-       _releaseCoeff = math.exp(-1.0 / (sampleRate * 0.075)),
-       _preGain = voiceCommunication ? 0.94 : 0.88,
-       _threshold = voiceCommunication ? 15000.0 : 14000.0,
-       _ceiling = voiceCommunication ? 19500.0 : 18500.0,
-       _presence = _Biquad.peaking(
-         sampleRate: sampleRate,
-         centerHz: 3400.0,
-         q: 0.85,
-         gainDb: voiceCommunication ? -1.8 : -3.2,
-       ),
-       _sibilance = _Biquad.highShelf(
-         sampleRate: sampleRate,
-         cornerHz: 5800.0,
-         slope: 0.75,
-         gainDb: voiceCommunication ? -1.5 : -2.6,
-       );
+  VoicePcmConditioner({this.sampleRate = 24000})
+    : _fadeSamples = math.max(1, (sampleRate * 5) ~/ 1000),
+      _quietResetSamples = math.max(1, sampleRate ~/ 10),
+      _releaseCoeff = math.exp(-1.0 / (sampleRate * 0.075)),
+      _presence = _Biquad.peaking(
+        sampleRate: sampleRate,
+        centerHz: 3400.0,
+        q: 0.85,
+        gainDb: -3.2,
+      ),
+      _sibilance = _Biquad.highShelf(
+        sampleRate: sampleRate,
+        cornerHz: 5800.0,
+        slope: 0.75,
+        gainDb: -2.6,
+      );
 
   final int sampleRate;
-  final bool voiceCommunication;
 
   final int _fadeSamples;
   final int _quietResetSamples;
   final double _releaseCoeff;
-  final double _preGain;
-  final double _threshold;
-  final double _ceiling;
+  static const _preGain = 0.88, _threshold = 14000.0, _ceiling = 18500.0;
   final _Biquad _presence;
   final _Biquad _sibilance;
 
@@ -88,7 +80,8 @@ class VoicePcmConditioner {
 
       if (_fadeProgress < _fadeSamples && raw.abs() > 8) {
         _fadeProgress++;
-        final w = 0.5 * (1.0 - math.cos(math.pi * _fadeProgress / _fadeSamples));
+        final w =
+            0.5 * (1.0 - math.cos(math.pi * _fadeProgress / _fadeSamples));
         y *= w;
       }
 

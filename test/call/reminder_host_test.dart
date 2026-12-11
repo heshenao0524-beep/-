@@ -375,7 +375,7 @@ void main() {
         () => Future<void>.delayed(const Duration(milliseconds: 20)),
       );
       await t.pump();
-      expect(backend.log, ['cancel remind-1', 'schedule remind-1']);
+      expect(backend.log, ['schedule remind-1']); // 同一通知 id 覆盖旧时间。
       await t.pumpWidget(const SizedBox());
     });
 
@@ -681,7 +681,7 @@ void main() {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await t.pump();
     await t.pump();
-    expect(backend.log, ['cancel remind-1', 'schedule remind-1']);
+    expect(backend.log, ['schedule remind-1']); // 同一通知 id 覆盖旧时间。
     await t.pumpWidget(const SizedBox());
   });
 }

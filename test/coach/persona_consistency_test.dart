@@ -67,11 +67,11 @@ void main() {
     }
   });
 
-  test('only the voice entries carry the voice rule', () {
+  test('all audio-capable entries share one delivery instruction', () {
     expect(training, contains(linaVoiceBase));
     expect(reminderCall, contains(linaVoiceBase));
     expect(manualCall, contains(linaVoiceBase));
-    expect(chat, isNot(contains(linaVoiceBase)));
+    expect(chat, contains(linaVoiceBase));
   });
 
   test('chat and call both keep the real-coach rule', () {

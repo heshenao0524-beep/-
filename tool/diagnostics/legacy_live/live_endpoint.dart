@@ -38,3 +38,6 @@ Uri verifiedLiveEndpoint(Uri uri) {
   }
   return liveEndpoint(labels[0], labels[1]);
 }
+
+const defaultLiveModel = liveGatewayModel;
+const linaLiveVoice = 'qingyou';

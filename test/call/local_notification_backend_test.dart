@@ -72,9 +72,9 @@ void main() {
     failInit = true;
     final b = LocalNotificationBackend();
     expect(await b.init(), isFalse);
-    // 初始化失败后，其余调用都安静地什么都不做。
-    await b.schedule(
-      reminder('r', DateTime.now().add(const Duration(hours: 1))),
+    await expectLater(
+      b.schedule(reminder('r', DateTime.now().add(const Duration(hours: 1)))),
+      throwsStateError,
     );
     await b.cancel('r');
     expect(await b.isPermitted(), isFalse);
@@ -97,8 +97,11 @@ void main() {
 
   test('a time that has already passed is not scheduled', () async {
     final b = LocalNotificationBackend(timezoneName: 'Asia/Shanghai');
-    await b.schedule(
-      reminder('r', DateTime.now().subtract(const Duration(minutes: 5))),
+    await expectLater(
+      b.schedule(
+        reminder('r', DateTime.now().subtract(const Duration(minutes: 5))),
+      ),
+      throwsStateError,
     );
     expect(calls.where((c) => c.method == 'zonedSchedule'), isEmpty);
   });

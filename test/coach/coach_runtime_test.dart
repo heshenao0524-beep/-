@@ -12,10 +12,11 @@ import 'package:flutter_lina/coach/session_flow.dart';
 import 'package:flutter_lina/coach/session_plan.dart';
 import 'package:flutter_lina/coach/session_sync.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
-import 'package:flutter_lina/voice/live/live_delegation.dart';
+import 'package:flutter_lina/voice/omni/omni_coach_bridge.dart';
+import '../voice/omni_transport.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import '../../tool/diagnostics/legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -143,7 +144,7 @@ void main() {
 
   for (final (set, n) in [(1, 2), (2, 4), (2, 0), (2, null)]) {
     test(
-      'restored progress: first Live query sees set $set and count $n',
+      'restored progress: first Realtime query sees set $set and count $n',
       () async {
         final m = TrainingStateMachine(initial: TrainingState.forcedPause);
         final flow = SessionFlow(
@@ -163,19 +164,11 @@ void main() {
           ),
         );
         addTearDown(flow.dispose);
-        late QwenLiveBridge bridge;
-        late String atConnect;
-        const task = LiveDelegation('q', '训练进度', []);
-        final transports = <FakeTransport>[];
-        bridge = QwenLiveBridge(
+        final wire = OmniTransport();
+        final bridge = OmniCoachBridge(
           audioSink: _CountingSink(),
           credentialFetch: stubCredential,
-          transportFactory: ({required credential, required model}) async {
-            atConnect = await bridge.onLiveTask!(task);
-            final t = FakeTransport();
-            transports.add(t);
-            return t;
-          },
+          transportFactory: transportFor(wire),
         );
         final rt = (await CoachRuntime.start(
           action: _action,
@@ -187,21 +180,13 @@ void main() {
           machine: m,
         ))!;
         addTearDown(rt.dispose);
-        expect(atConnect, contains('第$set组'));
-        if (n == null) {
-          expect(atConnect, isNot(contains('计数0次')));
-          expect(atConnect, contains('次数未记录'));
-          return;
-        }
-        expect(atConnect, contains('计数$n次'));
-        expect(flow.resumeFromRep, n);
-        expect(rt.machine.state, TrainingState.forcedPause);
-        expect(
-          transports.single.sent.where(
-            (v) => v['type'] == 'session.commentary.append',
-          ),
-          isEmpty,
-        );
+        final progress = await wire.workout();
+        expect(progress['set'],set);
+        expect(progress['reps'],n);
+        expect(progress['reps_recorded'], n != null);
+        if(n==null) return;
+        expect(flow.resumeFromRep,n);
+        expect(rt.machine.state,TrainingState.forcedPause);
         flow.continueAfterForcedPause();
         rt.onSetStarted(12, startFrom: flow.resumeFromRep);
         rt.session.onPerception(
@@ -211,28 +196,24 @@ void main() {
           RepPhaseEvent(0, phase: RepPhase.end, repIndex: n + 1),
         );
         expect(flow.sync.snapshot.currentRep, n + 1);
-        transports.single.sessionError = {
-          'code': 'invalid_value',
-          'message': 'reopen for test',
-        };
-        await bridge.rollover(bridge.currentInstructions!());
-        expect(transports, hasLength(2));
-        expect(atConnect, contains('第$set组，本组计数${n + 1}次'));
+        expect((await wire.workout())['reps'], n + 1);
         flow.forcePause(atRep: n + 1);
-        expect(await bridge.onLiveTask!(task), contains('计数${n + 1}次'));
+        expect((await wire.workout())['reps'], n + 1);
         flow.restartSet();
         expect(flow.resumeFromRep, 0);
         expect(flow.sync.snapshot.currentRep, 0);
         flow.confirmReady();
         flow.countdownFinished();
         rt.onSetStarted(12);
-        expect(await bridge.onLiveTask!(task), contains('第$set组，本组计数0次'));
+        final reset = await wire.workout();
+        expect(reset['set'], set); expect(reset['reps'],0);
         flow.finishSet(SetResult(setIndex: set, reps: 12, targetReps: 12));
         flow.next();
         flow.confirmReady();
         flow.countdownFinished();
         rt.onSetStarted(12);
-        expect(await bridge.onLiveTask!(task), contains('第${set + 1}组，本组计数0次'));
+        final next = await wire.workout();
+        expect(next['set'], set+1); expect(next['reps'],0);
       },
     );
   }
@@ -754,7 +735,7 @@ void main() {
     test(
       'coach mute reaches the real bridge: silent, and he can unmute',
       () async {
-        final transport = FakeTransport();
+        final transport = OmniTransport();
         final sink = _CountingSink();
         final rt = (await CoachRuntime.start(
           config: const CoachConfig(),
@@ -762,7 +743,7 @@ void main() {
           prompt: const TrainingPromptInput(),
           facts: _facts,
           link: ValueNotifier(CoachLink.idle),
-          bridgeOverride: QwenLiveBridge(
+          bridgeOverride: OmniCoachBridge(
             transportFactory: transportFor(transport),
             audioSink: sink,
             credentialFetch: stubCredential,
@@ -777,12 +758,12 @@ void main() {
           ..go(TrainingState.prepareCountdown)
           ..go(TrainingState.guiding);
         rt.setCoachMuted(true);
-        transport.voice('静音时不播放');
+        transport.speak('静音时不播放');
         await pump();
         expect(sink.written, 0);
 
         rt.setCoachMuted(false);
-        transport.voice('恢复外放声音');
+        transport.speak('恢复外放声音');
         await pump();
         expect(sink.written, 1);
         await rt.dispose();

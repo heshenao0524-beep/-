@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 class _Silent implements AudioSink {

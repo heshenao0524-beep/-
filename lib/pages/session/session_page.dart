@@ -537,10 +537,15 @@ class _SessionPageState extends State<SessionPage> {
     // 免得收尾话的音频结束被暂停闸门当成“教练说完停下”而误切到暂停页。
     _pendingForcePause = false;
     _pauseGate.cancel();
-    c.onSetStopped(
+    final waitForWrap = c.onSetStopped(
       reps: reps,
       clean: _canRestInPlace(_buildResult(reps, stoppedEarly: stoppedEarly)),
     );
+    if (!waitForWrap) {
+      _finishing = false;
+      _commitSet(reps, stoppedEarly: stoppedEarly);
+      return;
+    }
     void go() {
       if (!_finishing) return;
       _finishing = false;

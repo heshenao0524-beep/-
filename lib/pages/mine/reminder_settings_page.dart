@@ -308,7 +308,7 @@ class _ReminderSettingsPageState extends State<ReminderSettingsPage> {
       padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
       child: Text(
         _settings.reminderCallEnabled
-            ? '到点前 $coachDisplayName 会给你打个电话提醒训练。只提醒设置了具体时间的训练，已经练过的当天不再打，'
+            ? '到点前 $coachDisplayName 会给你打个电话提醒训练。设了时间的训练会自动提醒，也可以在对话里约一次来电。当天练过就停发自动提醒，'
                   '没接到不会重拨。'
             : '提醒已关闭，不会再给你打提醒电话。',
         key: const ValueKey('reminder-desc'),

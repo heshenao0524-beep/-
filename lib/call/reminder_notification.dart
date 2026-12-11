@@ -35,8 +35,9 @@ class ReminderNotification {
   static String title() => '$coachDisplayName 来电';
 
   /// 通知正文：只写事实（几点的训练），不写成教练的话。
-  static String body(PlannedReminder r) =>
-      '${_hm(r.trainingAt)} 的训练快开始了，接听让 $coachDisplayName 提醒你';
+  static String body(PlannedReminder r) => r.isCallback
+      ? '你约的训练提醒来电到了'
+      : '${_hm(r.trainingAt)} 的训练快开始了，接听让 $coachDisplayName 提醒你';
 
   /// 点击通知带回来的数据。
   static String payload(PlannedReminder r) => jsonEncode({

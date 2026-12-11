@@ -5,7 +5,8 @@ import 'package:flutter/foundation.dart' show ValueNotifier, defaultTargetPlatfo
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
-import '../voice/live/qwen_live_bridge.dart';
+import '../fitness/wrist_feedback_gate.dart';
+import '../voice/omni/omni_coach_bridge.dart';
 import '../voice/live/pcm_player_sink.dart';
 import '../voice/live/live_bridge.dart';
 import '../voice/audio_route.dart';
@@ -18,6 +19,7 @@ import 'connection_supervisor.dart';
 import 'orchestrator.dart';
 import 'action_coverage.dart';
 import 'sdk_perception_adapter.dart';
+import 'motion_observation.dart';
 import 'session_sync.dart';
 import 'training_state.dart';
 import 'training_state_machine.dart';
@@ -77,7 +79,7 @@ class RecordMicInput implements MicInput {
     streamBufferSize: readBytes,
     // 语音电话走系统通话模式（MODE_IN_COMMUNICATION + USAGE_VOICE_COMMUNICATION）开启硬件 AEC/降噪；
     // 训练带练走普通媒体模式（MODE_NORMAL + USAGE_MEDIA），收音改用标准麦克风源（mic）且不开硬件 VoIP AEC
-    //（外放回声由 QwenLiveBridge.mediaSpeakerEchoGuard 门控），既避免强挂 Voip_ECNS 污染外放音质，
+    //（外放回声由 语音桥的外放回声保护 门控），既避免强挂 Voip_ECNS 污染外放音质，
     // 又避免三星系统唤醒服务（Bixby）抢占 voiceRecognition 总线触发 restoreRecord_l 吞掉用户准备口令。
     echoCancel: voiceCommunication,
     noiseSuppress: voiceCommunication,
@@ -168,6 +170,10 @@ class CoachRuntime {
     required this.config,
   }) {
     _syncRepCountPreference();
+    if (bridge is OmniCoachBridge) {
+      session.orchestrator.onMotionFact = _onMotionFact;
+      machine.addListener(_motionStageChanged);
+    }
   }
 
   /// 重连时重建系统提示词用的输入。页面在训练中途更新它（新存的偏好、换了动作），
@@ -218,17 +224,56 @@ class CoachRuntime {
   bool switchAction(Map<String, dynamic> action) {
     final next = SdkPerceptionAdapter.fromAction(action, config: config);
     if (next == null) return false;
+    _endMotionWatch();
+    _motion.reset();
+    _streamingSet = false;
     adapter = next;
     session.orchestrator.coverage = coverageFor('${action['action_id']}');
     _perceptionSuspended = false;
     return true;
   }
 
+  final _motion = MotionObservation();
+  ({List<String> findings, List<String> context})? _frameFacts;
+  (WristState, WristState)? _lastWrist;
+  bool _streamingSet = false;
+  int _completed = 0, _startFrom = 0;
+  bool get _canStream => _streamingSet && !_disposed && !_perceptionSuspended &&
+      machine.state == TrainingState.guiding && !session.safetyActive &&
+      !(session.isRecognitionPaused?.call() ?? false);
+
+  void _motionStageChanged(TrainingState from, TrainingState to) {
+    if (from == TrainingState.guiding) _endMotionWatch();
+  }
+
+  void _endMotionWatch() {
+    _lastWrist = null;
+    if (bridge case final OmniCoachBridge omni) omni.discardTrainingCues();
+  }
+
+  String get _motionLabel {
+    final exercise = prompt.currentAction == '无' ? facts.exerciseName : prompt.currentAction;
+    return '$exercise 第${session.orchestrator.setIndex}组';
+  }
+
+  void _onMotionFact(String fact, {required bool consider}) {
+    if (!_canStream) return;
+    if (_frameFacts case final facts?) {
+      (consider ? facts.findings : facts.context).add(fact);
+    } else if (bridge case final OmniCoachBridge omni) {
+      omni.appendMotion('$_motionLabel，$fact', change: consider ? fact : null, confirmed: consider);
+    }
+  }
+
   bool _perceptionSuspended = false;
 
   /// 换动作失败时调用：适配器还是上一个动作的，相位名对不上，
   /// 继续喂帧会数错。暂停感知（帧和腕部提示都忽略），直到下一次 [switchAction] 成功。
-  void suspendPerception() => _perceptionSuspended = true;
+  void suspendPerception() {
+    _perceptionSuspended = true;
+    _endMotionWatch();
+    _motion.reset();
+  }
 
   bool get perceptionSuspended => _perceptionSuspended;
 
@@ -290,12 +335,11 @@ class CoachRuntime {
       final stateMachine = machine ?? TrainingStateMachine();
       final bridge =
           bridgeOverride ??
-          QwenLiveBridge(
+          OmniCoachBridge(
             audioSink: PcmPlayerSink(
               voiceCommunication: false,
               iosPlayAndRecord: true,
             ),
-            mediaSpeakerEchoGuard: true,
           );
       cleanups.add(bridge.close);
       final orchestrator = Orchestrator(
@@ -365,16 +409,6 @@ class CoachRuntime {
             '当前处于：${session.orchestrator.stageHint}；第$set组，$countText。';
       }
 
-      if (bridge is QwenLiveBridge) {
-        bridge.currentInstructions = promptNow;
-        bridge.onLiveTask = (_) async {
-          final action = runtime.prompt.currentAction == '无' ? runtime.facts.exerciseName : runtime.prompt.currentAction;
-          return session.orchestrator.currentWorkoutFacts(
-            action, perceptionSuspended: runtime.perceptionSuspended,
-            progress: SessionSync.forMachine(stateMachine)?.snapshot,
-          );
-        };
-      }
       cleanups.add(runtime.mic.dispose);
       runtime._supervisor = ConnectionSupervisor(
         events: bridge.events,
@@ -427,6 +461,8 @@ class CoachRuntime {
 
   /// 重连后：把当前瞬态阶段和进度同步给 Live，不补说过时的内容。
   void _resumeAfterReconnect() {
+    _lastWrist = null;
+    _motion.reset();
     final s = machine.state;
     final o = session.orchestrator;
     final (:set, :reps) = o.workoutProgress(SessionSync.forMachine(machine)?.snapshot);
@@ -493,7 +529,7 @@ class CoachRuntime {
     if (_disposed) return;
     final changed = route != _audioRoute;
     _audioRoute = route;
-    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
+    if (bridge case final OmniCoachBridge omni) omni.currentAudioRoute = route;
     // 系统提示词建连时还不知道路由：知道了就静默告诉她，重连时提示词里也会带上。
     if (changed && route != AudioOutputRoute.unknown) {
       bridge.sendObservation('[观察] 声音输出：${route.promptLabel}', respond: false);
@@ -503,7 +539,7 @@ class CoachRuntime {
   void _onRouteChanged(AudioOutputRoute route) {
     if (_disposed || route == _audioRoute) return;
     _audioRoute = route;
-    if (bridge case final QwenLiveBridge qb) qb.currentAudioRoute = route;
+    if (bridge case final OmniCoachBridge omni) omni.currentAudioRoute = route;
     linaLog('coach', '训练中声音路由变化：${route.name}');
     bridge.sendObservation('[观察] ${route.changedFact}', respond: false);
   }
@@ -512,6 +548,10 @@ class CoachRuntime {
   ///
   /// [startFrom] 是续做时已经做完的次数（强制暂停后“再试”接着做）。
   void onSetStarted(int targetReps, {int startFrom = 0}) {
+    _endMotionWatch();
+    _motion.reset();
+    _streamingSet = true;
+    _completed = _startFrom = startFrom;
     adapter.reset(startFrom: startFrom);
     session.startSet(
       targetReps: targetReps,
@@ -530,6 +570,8 @@ class CoachRuntime {
 
   /// 暂停后恢复：丢掉暂停前没做完的一次，从下一次重新对齐。
   void onRecognitionResumed() {
+    _endMotionWatch();
+    _motion.reset();
     adapter.resync();
     session.orchestrator.clearPendingWrist();
   }
@@ -537,8 +579,42 @@ class CoachRuntime {
   /// SDK 每帧结果。
   void onFrame(Map<String, dynamic> result) {
     if (_perceptionSuspended) return;
-    for (final e in adapter.onFrame(result, nowMs)) {
-      session.onPerception(e);
+    final t = nowMs;
+    if (session.orchestrator.onMotionFact == null) {
+      for (final event in adapter.onFrame(result, t)) {
+        session.onPerception(event);
+      }
+      return;
+    }
+    final factsForFrame = (findings: <String>[], context: <String>[]);
+    _frameFacts = factsForFrame;
+    try {
+      for (final e in adapter.onFrame(result, t)) {
+        session.onPerception(e);
+      }
+    } finally {
+      _frameFacts = null;
+    }
+    if (!_canStream) return;
+    final row = result['row'];
+    if (row is! Map) return;
+    if (result['completed_reps'] case final int count) {
+      _completed = _startFrom + count;
+    }
+    final omni = bridge as OmniCoachBridge;
+    final valid = row['valid'] == true;
+    final phase = valid ? row['phase'] as String? : null;
+    final observation = _motion.sample(
+      row: row,
+      exercise: prompt.currentAction == '无' ? facts.exerciseName : prompt.currentAction,
+      set: session.orchestrator.setIndex,
+      completed: _completed, nowMs: t, verdicts: factsForFrame.findings,
+      context: factsForFrame.context,
+      countAloud: session.orchestrator.prefersEveryRepCount,
+      phase: phase == adapter.effortPhase ? '发力' : phase == adapter.returnPhase ? '回位' : '尚未确定相位',
+    );
+    if (observation != null) {
+      omni.appendMotion(observation.progress, change: observation.result, confirmed: factsForFrame.findings.isNotEmpty);
     }
   }
 
@@ -560,12 +636,48 @@ class CoachRuntime {
     }
   }
 
+  /// A same-person, capture-matched wrist sample can reach the coach before a
+  /// rep has an ID. Only the later SDK time window counts it in the set report.
+  bool onWristObservation(WristFeedbackUpdate update) {
+    final omni = bridge;
+    if (omni is! OmniCoachBridge || !omni.acceptsMotion || !_canStream ||
+        session.correctionSuspended || session.orchestrator.stats.isDisputed('塌腕')) {
+      _lastWrist = null;
+      return false;
+    }
+    WristState visible(WristState s) => s == WristState.unclear ? WristState.unavailable : s;
+    final state = (visible(update.left), visible(update.right));
+    final prior = _lastWrist;
+    if (state == prior && update.alert == null) return true;
+    String label(WristState s) => switch (s) {
+      WristState.dorsiflexion => '塌腕，手腕向手背一侧弯折',
+      WristState.normal => '当前呈中立位',
+      _ => '看不清',
+    };
+    final fact = '$_motionLabel，腕部当前画面：左手${label(state.$1)}，右手${label(state.$2)}';
+    final newlyConfirmed = update.alert != null ||
+        (prior == null && (state.$1 == WristState.dorsiflexion || state.$2 == WristState.dorsiflexion));
+    try {
+      omni.appendMotion(
+        fact, change: newlyConfirmed ? fact : null, confirmed: newlyConfirmed,
+      );
+      _lastWrist = state;
+      return true;
+    } catch (_) {
+      // A closing socket must not interrupt RepFeedback or mark an unsent
+      // wrist sample as delivered. The local rep verdict remains available.
+      _lastWrist = null;
+      return false;
+    }
+  }
+
   /// 腕部模型判定这一次动作塌腕或确认手腕恢复中立。和 SDK 的规则纠错走同一条通道进教练。
   void onWristAlert({
     required int repId,
     bool? left,
     bool? right,
     bool normalObserved = false,
+    bool alreadyObserved = false,
   }) {
     if (_perceptionSuspended) return;
     final e = adapter.wristVerdict(
@@ -575,13 +687,18 @@ class CoachRuntime {
       right: right,
       normalObserved: normalObserved,
     );
-    if (e != null) session.onPerception(e);
+    if (e != null) session.onPerception(e, contextOnly: alreadyObserved);
   }
 
   /// 一组结束（用户点停止或达到目标）。
   /// [reps] 是屏幕上的次数，教练的收尾以它为准。
-  void onSetStopped({bool clean = false, int? reps}) {
-    session.endSet(clean: clean, reps: reps);
+  /// Returns whether the page should wait for a spoken wrap-up.
+  bool onSetStopped({bool clean = false, int? reps}) {
+    _streamingSet = false;
+    _endMotionWatch();
+    final announce = bridge is! OmniCoachBridge;
+    session.endSet(clean: clean, reps: reps, announce: announce);
+    return announce;
   }
 
   /// 切换训练阶段时清空上一阶段的残余播报与播放缓冲（安全词告警除外）。
@@ -606,12 +723,12 @@ class CoachRuntime {
   /// 状态机每次切换都会重设收音模式，会把静音覆盖掉。
   void setCoachMuted(bool muted) {
     final b = bridge;
-    if (b is! QwenLiveBridge) return;
-    b.setOutputMuted(muted);
+    if (b is OmniCoachBridge) b.setOutputMuted(muted);
   }
 
   Future<void> dispose() async {
     _disposed = true;
+    machine.removeListener(_motionStageChanged);
     // Stop incoming PCM before waiting on native microphone/route teardown.
     final closingVoice = bridge.close().catchError((Object _) {});
     // 每一步单独兜底，一步失败不跳过后面的清理。

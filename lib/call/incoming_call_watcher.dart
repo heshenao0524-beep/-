@@ -44,10 +44,17 @@ class IncomingCallWatcher {
     _arm();
   }
 
+  bool _foreground = true;
+
+  void setForeground(bool foreground) {
+    _foreground = foreground;
+    _arm();
+  }
+
   void _arm() {
     _timer?.cancel();
     _timer = null;
-    if (_ringing != null) return;
+    if (!_foreground || _ringing != null) return;
     final next = _nextUnhandled();
     if (next == null) return;
     final wait = next.fireAt.difference(_now());

@@ -39,8 +39,8 @@ import 'package:flutter_lina/voice/audio_route.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
 import 'package:flutter_lina/voice/live/leak_detector.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
-import 'package:flutter_lina/voice/live/live_chat_client.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import '../../tool/diagnostics/legacy_live/live_chat_client.dart';
+import '../../tool/diagnostics/legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../call/call_controller_test.dart' as phone show FakeBridge, flush;

@@ -204,7 +204,10 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   final ValueNotifier<int> _gaugeVN = ValueNotifier<int>(0);
   final ValueNotifier<int> _tickVN = ValueNotifier<int>(0);
   final _correction = ValueNotifier<RepCorrection>(const RepCorrection());
-  late final _repFeedback = RepFeedback(_publishRepCorrection);
+  late final _repFeedback = RepFeedback(
+    _publishRepCorrection,
+    onWristSample: (sample) => _coach?.onWristObservation(sample) ?? false,
+  );
   final ScrollController _informationScrollController = ScrollController();
 
   Timer? _ticker;
@@ -597,6 +600,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
             left: wrist?.left,
             right: wrist?.right,
             normalObserved: correction.wristNormalObserved,
+            alreadyObserved: correction.wristAlreadyObserved,
           );
         } catch (_) {
           // 教练出错不能影响纠错显示和计数。
@@ -904,6 +908,8 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   void _pauseRecognition() {
     if (!_running || _recognitionPaused) return;
     _counter.pause();
+    _wristGate.reset();
+    _wristMatcher.reset(_wristToken);
     setState(() {
       _recognitionPaused = true;
       _status = '已暂停';
@@ -914,6 +920,8 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   void _resumeRecognition() {
     if (!_recognitionPaused) return;
     _recognitionPaused = false;
+    _wristGate.reset();
+    _wristMatcher.reset(_wristToken);
     _counter.resume();
     _repFeedback.reset();
     _coach?.onRecognitionResumed();
@@ -1125,7 +1133,9 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
   void _invalidateWristEvidence() {
     _wristExpiry?.cancel();
     _wristExpiry = null;
-    _publishWrist(_wristGate.invalidate());
+    final update = _wristGate.invalidate();
+    _publishWrist(update);
+    if (_running && !_recognitionPaused) _coach?.onWristObservation(update);
   }
 
   void _consumeWrist(WristFrameMatch match) {
@@ -1158,7 +1168,7 @@ class _ExerciseCounterScreenState extends State<ExerciseCounterScreen>
       'processing_ms': match.processingMs,
       if (update.alert case final alert?) 'confirmed': alert.message,
     });
-    if (_running) _repFeedback.observeWrist(match.frame.timestamp, update);
+    if (_running && !_recognitionPaused) _repFeedback.observeWrist(match.frame.timestamp, update);
   }
 
   void _publishWrist(WristFeedbackUpdate update) {

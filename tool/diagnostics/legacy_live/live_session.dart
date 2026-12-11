@@ -2,12 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../../utils/lina_log.dart';
+import 'package:flutter_lina/utils/lina_log.dart';
 import 'live_delegation.dart';
 import 'live_endpoint.dart';
-import 'live_playout_timing.dart';
-import 'live_bridge.dart' show linaLiveVoice;
-import 'live_socket.dart';
+import 'package:flutter_lina/voice/live/live_playout_timing.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
 
 part 'live_protocol.dart';
 

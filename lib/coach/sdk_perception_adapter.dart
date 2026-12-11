@@ -293,12 +293,12 @@ class SdkPerceptionAdapter {
         _numberById[repId] = counted ? completed : null;
       }
       final corrections = e['completed_rep_corrections'];
-      if (corrections is! Map) continue;
+      final formal = e['coach_rule_results'];
+      if (corrections is! Map && formal is! Map) continue;
       final number = completed is int
           ? (counted ? completed : null)
           : _numberFor(repId);
       if (number == null || number < 1) continue;
-      final formal = e['coach_rule_results'];
       if (formal is Map) {
         for (final r in formal.entries) {
           if (r.value == 'PASS' && _reported.add('pass:$number:${r.key}')) {
@@ -312,9 +312,12 @@ class SdkPerceptionAdapter {
           }
         }
       }
-      for (final id in corrections.keys) {
-        if (formal is Map && formal[id] != 'FAIL') continue;
-        final side = _sideFromMessage('${corrections[id]}');
+      final failures = formal is Map
+          ? formal.keys.where((id) => formal[id] == 'FAIL')
+          : (corrections as Map).keys;
+      for (final id in failures) {
+        final message = corrections is Map ? corrections[id] : null;
+        final side = _sideFromMessage('$message');
         final key = '$number:${errorLabel('$id')}:${side ?? ''}';
         if (!_reported.add(key)) continue;
         out.add(
@@ -323,7 +326,7 @@ class SdkPerceptionAdapter {
             errorType: errorLabel('$id'),
             repIndex: _offset + number,
             side: side,
-            cue: _cueOf(corrections[id]),
+            cue: _cueOf(message),
           ),
         );
       }

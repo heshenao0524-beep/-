@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_lina/models/qwen_live_credential.dart';
-import 'package:flutter_lina/voice/live/live_endpoint.dart';
+import '../../tool/diagnostics/legacy_live/live_endpoint.dart';
 import 'package:flutter_lina/voice/live/live_socket.dart';
 
 Future<QwenLiveCredential> stubCredential({bool forceRefresh = false}) =>

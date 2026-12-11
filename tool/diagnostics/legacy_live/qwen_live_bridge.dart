@@ -1,23 +1,25 @@
+import 'live_endpoint.dart';
+import 'legacy_socket.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import '../../coach/countdown_cues.dart' show liveCountdownStep;
-import '../../models/qwen_live_credential.dart';
-import '../../utils/lina_log.dart';
-import '../audio_route.dart';
-import 'audio_sink.dart';
-import 'pcm_player_sink.dart';
-import 'credential_retry.dart'
+import 'package:flutter_lina/coach/countdown_cues.dart' show liveCountdownStep;
+import 'package:flutter_lina/models/qwen_live_credential.dart';
+import 'package:flutter_lina/utils/lina_log.dart';
+import 'package:flutter_lina/voice/audio_route.dart';
+import 'package:flutter_lina/voice/live/audio_sink.dart';
+import 'package:flutter_lina/voice/live/pcm_player_sink.dart';
+import 'package:flutter_lina/voice/live/credential_retry.dart'
     show connectWithCredentialRetry, liveConnectTimeout;
-import 'heard_up_to.dart';
-import 'latency_log.dart';
-import 'leak_detector.dart';
-import 'live_bridge.dart';
+import 'package:flutter_lina/voice/live/heard_up_to.dart';
+import 'package:flutter_lina/voice/live/latency_log.dart';
+import 'package:flutter_lina/voice/live/leak_detector.dart';
+import 'package:flutter_lina/voice/live/live_bridge.dart';
 import 'live_session.dart';
 import 'live_delegation.dart';
-import 'live_socket.dart';
-import 'voice_slot.dart';
+import 'package:flutter_lina/voice/live/live_socket.dart';
+import 'package:flutter_lina/voice/live/voice_slot.dart';
 
 /// 去掉模型自己编的舞台提示，比如“[说话]”“【停顿】”“（笑）”。
 ///

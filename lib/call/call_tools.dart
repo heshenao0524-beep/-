@@ -1,4 +1,5 @@
 import '../coach/persona_prompts.dart';
+import 'coach_reminder.dart';
 import '../coach/user_data_tools.dart';
 import '../voice/live/live_bridge.dart';
 
@@ -9,6 +10,7 @@ import '../voice/live/live_bridge.dart';
 /// 如实说“这个我现在改不了，你可以在计划页改”（提示词里写了）。
 const callTools = <ToolDef>[
   ...coachDataTools,
+  scheduleReminderTool,
   ToolDef(
     name: 'get_plan',
     description: '查看他今天起一周内的训练安排（日期、时间、是否已完成）。他问计划或要改时间前先看。',

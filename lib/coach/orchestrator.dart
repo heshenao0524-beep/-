@@ -30,6 +30,9 @@ class Orchestrator {
   final ObservationBuilder builder;
   final DateTime Function() _clock;
 
+  // Set by the live training runtime. Keep counts, safety and review facts local.
+  void Function(String fact, {required bool consider})? onMotionFact;
+
   SetStats stats = SetStats();
   int setIndex = 1;
   int targetReps = 12;
@@ -223,22 +226,32 @@ class Orchestrator {
   }
 
   /// 感知事件入口。
-  void onPerception(PerceptionEvent e) {
+  void onPerception(PerceptionEvent e, {bool contextOnly = false}) {
     switch (e) {
       case FormErrorEvent():
-        _onFormError(e);
+        _onFormError(e, contextOnly: contextOnly);
       case RepPhaseEvent():
         _onRepPhase(e);
       case RulePassEvent():
         if (!machine.state.acceptsFormErrors) return;
         stats.evaluatedReps.add(e.repIndex);
         final issue = _lastIssueRep[e.ruleLabel];
-        if (issue == null ||
-            issue >= e.repIndex ||
-            stats.isDisputed(e.ruleLabel)) {
+        if (stats.isDisputed(e.ruleLabel)) return;
+        if (issue == null) {
+          onMotionFact?.call(
+            '第${e.repIndex}次正式通过：未见${e.ruleLabel}（仅此项）',
+            consider: false,
+          );
           return;
         }
+        if (issue >= e.repIndex) return;
         _lastIssueRep.remove(e.ruleLabel);
+        if (onMotionFact case final publish?) {
+          final fact = _pastImprovement(e.repIndex, e.ruleLabel);
+          _latestFacts = {e.ruleLabel: fact};
+          publish(fact, consider: true);
+          return;
+        }
         if (_heldPeak?.repIndex == e.repIndex ||
             (e.repIndex > repCount && _errorAt(e.repIndex) == null) ||
             _pendingCorrections.any((error) => error.repIndex == e.repIndex)) {
@@ -270,7 +283,7 @@ class Orchestrator {
 
   /// 纠错闸门：只有 guiding 才记录动作错误，其他状态直接丢弃并计数。
   /// resting 不做纠正；准备阶段根本不开检测。
-  void _onFormError(FormErrorEvent e) {
+  void _onFormError(FormErrorEvent e, {required bool contextOnly}) {
     final where = e.side == null ? '' : '（${e.side}）';
     if (!machine.state.acceptsFormErrors) {
       droppedFormErrors++;
@@ -296,6 +309,15 @@ class Orchestrator {
       _ => '',
     };
     _latestFacts = {e.errorType: '第${e.repIndex}次出现${e.errorType}$side'};
+    if (onMotionFact case final publish?) {
+      _lastSubmittedCorrections = [
+        ..._lastSubmittedCorrections.where((prior) => prior.repIndex == e.repIndex),
+        e,
+      ];
+      _submittedAt = _clock();
+      publish('第${e.repIndex}次，${ObservationBuilder.correctionFact(e)}', consider: !contextOnly);
+      return;
+    }
     final first = _pendingCorrections.isEmpty;
     _pendingCorrections.add(e);
     if (first) scheduleMicrotask(_sendCorrections);
@@ -369,6 +391,7 @@ class Orchestrator {
         // 这样本次的用时也在本次的观察里。
         final ms = e.concentricMs;
         if (ms != null) stats.addConcentric(e.repIndex, ms);
+        if (onMotionFact != null) return;
         _releaseHeldPeak(); // 上一次还压着没说（这一次已经到顶点了）：先交出去
         // 顶点只是这一次动作的最高点，纠错要等回位、SDK 确认这一次才出（常常晚 1~2 秒）。
         // 这时就说「这一次没问题 / 改对了」，紧跟着的纠错会推翻它（真机上连续几次先夸后报错）。
@@ -457,7 +480,7 @@ class Orchestrator {
                       stats.evaluatedReps.contains(e.repIndex)
                           ? '$progress，未检测到错误'
                           : '$progress，暂未收到有效评估',
-                    ActionCoverage.postRep => '$progress，暂未收到纠错（纠错在动作结束后才出）',
+                    ActionCoverage.postRep => '$progress，暂未收到正式纠错',
                     ActionCoverage.none => '$progress（本动作没有形态检测）',
                   },
           }
@@ -503,7 +526,7 @@ class Orchestrator {
   /// SessionFlow.finishSet 在收尾语音说完后执行，这里不动状态机。
   ///
   /// [reps] 是训练页屏幕上的次数（SDK 确认过的），以它为准告诉教练做了几次。
-  void endSet({bool clean = false, int? reps}) {
+  void endSet({bool clean = false, int? reps, bool announce = true}) {
     if (machine.state != TrainingState.guiding) return;
     // 最后一次还压着没说：收尾话本来就会讲这一组，不再单独说一句再被收尾打断
     // （高优先级撞高优先级会在回复刚创建时取消，真机上收尾话因此丢过）。
@@ -532,6 +555,7 @@ class Orchestrator {
       ..._takeCorrections(),
     ].where((e) => e.repIndex <= repCount && !stats.isDisputed(e.errorType));
     _lastSubmittedCorrections = const [];
+    if (!announce) return;
     bridge.sendObservation(
       builder.setEnd(
         setIndex: setIndex,

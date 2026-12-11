@@ -4,8 +4,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_lina/models/qwen_live_credential.dart';
-import 'package:flutter_lina/voice/live/live_endpoint.dart';
-import 'package:flutter_lina/voice/live/live_chat_client.dart';
+import '../../tool/diagnostics/legacy_live/live_endpoint.dart';
+import '../../tool/diagnostics/legacy_live/live_chat_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'fake_transport.dart';

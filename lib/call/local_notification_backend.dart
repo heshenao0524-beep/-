@@ -183,11 +183,10 @@ class LocalNotificationBackend implements ReminderBackend {
 
   @override
   Future<void> schedule(PlannedReminder r) async {
-    if (!await init()) return;
+    if (!await init()) throw StateError('系统通知初始化失败');
     final when = tz.TZDateTime.from(r.fireAt, tz.local);
     if (!when.isAfter(tz.TZDateTime.now(tz.local))) {
-      linaLog('remind', '来电时间已过，不排系统通知：$when');
-      return;
+      throw StateError('来电时间已过');
     }
 
     final details = NotificationDetails(

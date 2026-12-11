@@ -15,7 +15,7 @@ import 'package:flutter_lina/coach/orchestrator.dart';
 import 'package:flutter_lina/coach/training_state.dart';
 import 'package:flutter_lina/coach/training_state_machine.dart';
 import 'package:flutter_lina/voice/live/audio_sink.dart';
-import 'package:flutter_lina/voice/live/qwen_live_bridge.dart';
+import 'legacy_live/qwen_live_bridge.dart';
 import 'package:flutter_lina/voice/live/live_bridge.dart';
 
 import 'synthetic_source_asr.dart';

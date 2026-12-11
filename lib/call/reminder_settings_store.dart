@@ -73,5 +73,20 @@ class ReminderSettingsStore {
     if (!_changes.isClosed) _changes.add(s);
   }
 
+  Future<void> _callbackTail = Future.value();
+
+  /// Text and phone can both change this user's next callback. Serialize the
+  /// native schedule, persistence and replacement as one operation.
+  Future<Map<String, Object?>> updateCallback(
+    Future<Map<String, Object?>> Function(ReminderSettings) update,
+  ) {
+    final result = _callbackTail.then((_) async => update(await load()));
+    _callbackTail = result.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return result;
+  }
+
   void dispose() => _changes.close();
 }
