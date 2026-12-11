@@ -498,15 +498,17 @@ class OmniCoachBridge
 
   /// Sensor progress is context even while the coach speaks. Meaningful
   /// changes (including normal movement) offer one decision, with backpressure.
-  void appendMotion(String progress, {String? change}) {
-    if (!_ready || _mode != ListenMode.full || _closed) return;
+  bool get acceptsMotion => _ready && _mode == ListenMode.full && !_closed;
+
+  void appendMotion(String progress, {String? change, bool confirmed = false}) {
+    if (!acceptsMotion) return;
     _fact('动作传感器：$progress');
     if (change != null) {
       _queue(
         _Turn(
           '现场动作：$change。你在旁边带这一组。需要当下指导就直接用自己的一句中文指引；'
           '觉得无需开口就调用 keep_watching。',
-          ObservationPriority.coaching,
+          confirmed ? ObservationPriority.coaching : ObservationPriority.normal,
           motion: true,
           expires: DateTime.now().add(const Duration(milliseconds: 2000)),
         ),

@@ -15,6 +15,7 @@ class RepCorrection {
     this.wrist,
     this.repId,
     this.wristNormalObserved = false,
+    this.wristAlreadyObserved = false,
   });
 
   /// 这条纠错属于 SDK 的第几次动作（SDK 的编号，从 1 开始）。
@@ -27,6 +28,9 @@ class RepCorrection {
   /// 本次动作周期内腕部模型明确观测到正常中立手腕且未发生塌腕。
   /// 遮挡或不可评估时为 false，绝不把“没看见”当成“改好了”。
   final bool wristNormalObserved;
+
+  /// Both affected sides (or the only affected side) already reached the live coach.
+  final bool wristAlreadyObserved;
 
   String? get wristSpeech => switch ((wrist?.left, wrist?.right)) {
     (true, true) => '双腕保持中立',
@@ -45,10 +49,14 @@ typedef _CompletedRep = ({
 
 /// Combines final SDK checks and wrist evidence on the SDK capture timeline.
 class RepFeedback {
-  RepFeedback(this.onCorrection);
+  RepFeedback(this.onCorrection, {this.onWristSample});
 
   final void Function(RepCorrection) onCorrection;
-  final _wrists = Queue<({double time, bool left, bool right, bool normal})>();
+  final bool Function(WristFeedbackUpdate)? onWristSample;
+  final _wrists =
+      Queue<
+        ({double time, WristState left, WristState right, bool forwarded})
+      >();
   _CompletedRep? _pending;
   Timer? _wait;
   int? _lastRepId;
@@ -66,14 +74,18 @@ class RepFeedback {
       return;
     }
     _wristThrough = time;
-    final left = update.left == WristState.dorsiflexion;
-    final right = update.right == WristState.dorsiflexion;
-    final normal =
-        update.left == WristState.normal || update.right == WristState.normal;
-    if (left || right || normal) {
+    final forwarded = onWristSample?.call(update) ?? false;
+    bool scored(WristState s) =>
+        s == WristState.normal || s == WristState.dorsiflexion;
+    if (scored(update.left) || scored(update.right)) {
       // The SDK retains at most 4096 processed pose frames for its endpoint windows.
       if (_wrists.length >= 4096) _wrists.removeFirst();
-      _wrists.addLast((time: time, left: left, right: right, normal: normal));
+      _wrists.addLast((
+        time: time,
+        left: update.left,
+        right: update.right,
+        forwarded: forwarded,
+      ));
     }
     final pending = _pending;
     if (pending != null && time >= pending.end) flush();
@@ -122,16 +134,22 @@ class RepFeedback {
     if (rep == null) return;
     _pending = null;
     _closedThrough = rep.end;
-    var left = false, right = false, normalSeen = false;
+    var left = false, right = false, leftNormal = false, rightNormal = false;
+    var leftForwarded = false, rightForwarded = false;
     while (_wrists.isNotEmpty && _wrists.first.time <= rep.end) {
       final sample = _wrists.removeFirst();
       if (sample.time < rep.start) continue;
-      left |= sample.left;
-      right |= sample.right;
-      normalSeen |= sample.normal;
+      final leftBad = sample.left == WristState.dorsiflexion;
+      final rightBad = sample.right == WristState.dorsiflexion;
+      left |= leftBad;
+      right |= rightBad;
+      leftNormal |= sample.left == WristState.normal;
+      rightNormal |= sample.right == WristState.normal;
+      leftForwarded |= leftBad && sample.forwarded;
+      rightForwarded |= rightBad && sample.forwarded;
     }
     final wrist = left || right ? WristAlert(left: left, right: right) : null;
-    final wristNormal = !left && !right && normalSeen;
+    final wristNormal = !left && !right && leftNormal && rightNormal;
     final wristText = RepCorrection(wrist: wrist).wristSpeech;
     final corrections = [
       if (wristText != null) (short: wristText, detail: wristText),
@@ -157,6 +175,10 @@ class RepFeedback {
         wrist: wrist,
         repId: rep.repId,
         wristNormalObserved: wristNormal,
+        wristAlreadyObserved:
+            wrist != null &&
+            (!left || leftForwarded) &&
+            (!right || rightForwarded),
       ),
     );
   }

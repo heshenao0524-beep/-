@@ -33,10 +33,7 @@ class PcmPlayerSink implements AudioSink {
     bool? iosPlayAndRecord,
     bool conditionSpeech = true,
   }) : _conditioner = conditionSpeech
-           ? VoicePcmConditioner(
-               sampleRate: sampleRate,
-               voiceCommunication: voiceCommunication,
-             )
+           ? VoicePcmConditioner(sampleRate: sampleRate)
            : null,
        _engine =
            engine ??

@@ -31,7 +31,7 @@ class Orchestrator {
   final DateTime Function() _clock;
 
   // Set by the live training runtime. Keep counts, safety and review facts local.
-  void Function(String)? onMotionFact;
+  void Function(String fact, {required bool consider})? onMotionFact;
 
   SetStats stats = SetStats();
   int setIndex = 1;
@@ -226,26 +226,30 @@ class Orchestrator {
   }
 
   /// 感知事件入口。
-  void onPerception(PerceptionEvent e) {
+  void onPerception(PerceptionEvent e, {bool contextOnly = false}) {
     switch (e) {
       case FormErrorEvent():
-        _onFormError(e);
+        _onFormError(e, contextOnly: contextOnly);
       case RepPhaseEvent():
         _onRepPhase(e);
       case RulePassEvent():
         if (!machine.state.acceptsFormErrors) return;
         stats.evaluatedReps.add(e.repIndex);
         final issue = _lastIssueRep[e.ruleLabel];
-        if (issue == null ||
-            issue >= e.repIndex ||
-            stats.isDisputed(e.ruleLabel)) {
+        if (stats.isDisputed(e.ruleLabel)) return;
+        if (issue == null) {
+          onMotionFact?.call(
+            '第${e.repIndex}次正式通过：未见${e.ruleLabel}（仅此项）',
+            consider: false,
+          );
           return;
         }
+        if (issue >= e.repIndex) return;
         _lastIssueRep.remove(e.ruleLabel);
         if (onMotionFact case final publish?) {
           final fact = _pastImprovement(e.repIndex, e.ruleLabel);
           _latestFacts = {e.ruleLabel: fact};
-          publish(fact);
+          publish(fact, consider: true);
           return;
         }
         if (_heldPeak?.repIndex == e.repIndex ||
@@ -279,7 +283,7 @@ class Orchestrator {
 
   /// 纠错闸门：只有 guiding 才记录动作错误，其他状态直接丢弃并计数。
   /// resting 不做纠正；准备阶段根本不开检测。
-  void _onFormError(FormErrorEvent e) {
+  void _onFormError(FormErrorEvent e, {required bool contextOnly}) {
     final where = e.side == null ? '' : '（${e.side}）';
     if (!machine.state.acceptsFormErrors) {
       droppedFormErrors++;
@@ -311,7 +315,7 @@ class Orchestrator {
         e,
       ];
       _submittedAt = _clock();
-      publish('第${e.repIndex}次观察到${e.errorType}$side${e.detail == null ? "" : "，${e.detail}"}');
+      publish('第${e.repIndex}次，${ObservationBuilder.correctionFact(e)}', consider: !contextOnly);
       return;
     }
     final first = _pendingCorrections.isEmpty;
@@ -476,7 +480,7 @@ class Orchestrator {
                       stats.evaluatedReps.contains(e.repIndex)
                           ? '$progress，未检测到错误'
                           : '$progress，暂未收到有效评估',
-                    ActionCoverage.postRep => '$progress，暂未收到纠错（纠错在动作结束后才出）',
+                    ActionCoverage.postRep => '$progress，暂未收到正式纠错',
                     ActionCoverage.none => '$progress（本动作没有形态检测）',
                   },
           }

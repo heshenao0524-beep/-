@@ -77,6 +77,28 @@ void main() {
     expect(calls.last.arguments['buffer'], bytes(10));
     await current.dispose();
   });
+  test('call and training keep their OS routing but produce byte-identical conditioned audio', () async {
+    const ch = MethodChannel('flutter_pcm_sound/methods');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final output = <Uint8List>[], routes = <bool>[];
+    messenger.setMockMethodCallHandler(ch, (c) async {
+      if (c.method == 'setup') routes.add(c.arguments['voice_communication']);
+      if (c.method == 'feed') output.add(c.arguments['buffer']);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+    final fixture = Uint8List.fromList(List.generate(2048, (i) => (i * 43) % 256));
+    for (final call in [true, false]) {
+      final sink = PcmPlayerSink(voiceCommunication: call);
+      sink.write(fixture);
+      await settle();
+      await sink.dispose();
+    }
+    expect(routes, [true, false]);
+    expect(output, hasLength(2));
+    expect(output[0], orderedEquals(output[1]));
+    expect(output[0], isNot(orderedEquals(fixture)));
+  });
   test('first write sets up 24k mono, then feeds in order', () async {
     final engine = FakeEngine();
     final sink = PcmPlayerSink(engine: engine);
@@ -214,10 +236,7 @@ void main() {
     }
 
     test('句首阶跃起音施加 5ms 微淡入消除爆音，flush/reset 后重新生效', () {
-      final cond = VoicePcmConditioner(
-        sampleRate: 24000,
-        voiceCommunication: false,
-      );
+      final cond = VoicePcmConditioner(sampleRate: 24000);
       final step = Uint8List(400);
       final inBd = ByteData.sublistView(step);
       for (var i = 0; i < 200; i++) {
@@ -234,24 +253,15 @@ void main() {
     });
 
     test('保留 320Hz 人声基频饱满度，温和衰减 3.4kHz/6.5kHz 刺耳齿音且限制极端高幅峰值不削顶', () {
-      final condWarm = VoicePcmConditioner(
-        sampleRate: 24000,
-        voiceCommunication: false,
-      );
+      final condWarm = VoicePcmConditioner(sampleRate: 24000);
       final warmIn = sineWave(24000, 320.0, 9000.0, 2400);
       final warmOut = condWarm.process(warmIn);
 
-      final condHarsh = VoicePcmConditioner(
-        sampleRate: 24000,
-        voiceCommunication: false,
-      );
+      final condHarsh = VoicePcmConditioner(sampleRate: 24000);
       final harshIn = sineWave(24000, 3400.0, 9000.0, 2400);
       final harshOut = condHarsh.process(harshIn);
 
-      final condSibilant = VoicePcmConditioner(
-        sampleRate: 24000,
-        voiceCommunication: false,
-      );
+      final condSibilant = VoicePcmConditioner(sampleRate: 24000);
       final sibIn = sineWave(24000, 6800.0, 9000.0, 2400);
       final sibOut = condSibilant.process(sibIn);
 
@@ -263,10 +273,7 @@ void main() {
       expect(sibRms, lessThan(warmRms * 0.80));
 
       // 极端过热输入（峰值 30000，约 -0.8 dBFS）被软拐点平滑压在 18500 安全余量内，绝不触发扬声器饱和
-      final condHot = VoicePcmConditioner(
-        sampleRate: 24000,
-        voiceCommunication: false,
-      );
+      final condHot = VoicePcmConditioner(sampleRate: 24000);
       final hotOut = ByteData.sublistView(
         condHot.process(sineWave(24000, 400.0, 30000.0, 2400)),
       );

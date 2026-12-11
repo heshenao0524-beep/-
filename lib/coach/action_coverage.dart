@@ -4,7 +4,7 @@ enum ActionCoverage {
   /// 动作进行中就能实时发现问题（SDK 有开着的实时规则）。
   live,
 
-  /// 只有动作结束后才出结果，而且阈值还没校准过：会漏、也可能误报。
+  /// 持续提供运动量，姿态阈值主要用于单次回顾，腕部单独观测。
   postRep,
 
   /// 只有计数，没有形态检测。
@@ -15,7 +15,7 @@ enum ActionCoverage {
 ///
 /// - pec_fly_handle、seated_chest_press、incline_chest_press：有开着的实时规则。
 /// - dumbbell_lateral_raise、seated_shoulder_press、rear_delt_fly：规则全是
-///   `feedback_enabled:false` 的占位，只有动作结束后才可能出纠错，阈值没校准。
+///   `feedback_enabled:false` 的占位，实际测量可见，尚未校准的阈值只作参考。
 /// - flat_chest_press：规则全关，只有腕部模型（Android）这一路。
 ///
 /// 规则文件改了要同步这里；不认识的动作按「只有计数」处理，宁可不下结论。
@@ -34,7 +34,7 @@ ActionCoverage coverageFor(String? actionId) => switch (actionId) {
 String? coverageNote(ActionCoverage c) => switch (c) {
   ActionCoverage.live => null,
   ActionCoverage.postRep =>
-    '这个动作的纠错只在一次做完之后才出，而且不一定准：没收到纠错不等于动作标准。',
+    '动作测量是背景，尚未校准的阈值不一定准。只依据已确认的项目纠错，没收到纠错不等于动作标准。',
   ActionCoverage.none =>
     '这个动作没有形态检测，只有计数，不能判断他做得对不对。',
 };

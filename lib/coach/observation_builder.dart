@@ -92,7 +92,7 @@ class ObservationBuilder {
         b.writeln(improvementFact(label));
       }
       for (final e in entry.value) {
-        b.writeln(_correctionFact(e));
+        b.writeln(correctionFact(e));
         if (stats?.errors[e.errorType]?.reps.contains(e.repIndex - 1) == true) {
           b.writeln(
             e.repIndex < currentCount ? '此前相邻的动作也有这项记录。' : '同一项目刚才也有记录。',
@@ -154,7 +154,7 @@ class ObservationBuilder {
 
   static String improvementFact(String label) => '确认改善：$label（仅此项）';
 
-  static String _correctionFact(FormErrorEvent e) {
+  static String correctionFact(FormErrorEvent e) {
     final side = switch (e.side) {
       'left' => e.errorType == '塌腕' ? '左手' : '左侧',
       'right' => e.errorType == '塌腕' ? '右手' : '右侧',
@@ -209,7 +209,7 @@ class ObservationBuilder {
     if (errors.isNotEmpty) b.writeln('本组：${errors.join('；')}');
     if (recentCorrections.isNotEmpty) {
       b.writeln(
-        '最近确认的纠错：${recentCorrections.map((e) => '第${e.repIndex}次：${_correctionFact(e)}').join('；')}',
+        '最近确认的纠错：${recentCorrections.map((e) => '第${e.repIndex}次：${correctionFact(e)}').join('；')}',
       );
     }
     final timed = stats.timedReps;
@@ -316,7 +316,7 @@ class ObservationBuilder {
       '[观察] 他刚亲口确认，现在愿意开始这一组\n'
       '[需要回应] 先用自己的话轻声简短回应他的确认（如“好，那我们开始。”），同一句话里说完应答后先明显停顿约一秒钟给他握好器械的时间，'
       '再放慢语速、按一秒一拍的从容慢节奏稳稳带他数“3、2、1，开始”——像“三…… 二…… 一…… 开始。”这样每两个词之间都留出约一秒的清晰呼吸停顿，绝不能急促连报。'
-      '语气亲切柔和、声音放松，保持平实的中低音区不拔高音调。不再提问，不另作讲解。';
+      '不再提问，不另作讲解。';
 
   /// 连续错误达到预警阈值（默认 4 次，可配置）。同一连续段只发一次。
   String errorWarning({required int consecutive, String? main}) =>

@@ -180,7 +180,7 @@ class CoachSession {
   }
 
   /// 感知事件入口。
-  void onPerception(PerceptionEvent e) {
+  void onPerception(PerceptionEvent e, {bool contextOnly = false}) {
     if (e is ViewQualityEvent) {
       _onViewQuality(e);
       return;
@@ -197,7 +197,7 @@ class CoachSession {
         e is RulePassEvent &&
         !orchestrator.stats.evaluatedReps.contains(e.repIndex);
     final repsBefore = orchestrator.repCount;
-    orchestrator.onPerception(e);
+    orchestrator.onPerception(e, contextOnly: contextOnly);
     if (e is RulePassEvent &&
         newlyEvaluated &&
         orchestrator.stats.evaluatedReps.contains(e.repIndex)) {
@@ -233,6 +233,7 @@ class CoachSession {
 
   /// 关键点长期低置信（§8）：提示调整机位，暂停纠错但保留会话；恢复后解除。
   bool _correctionSuspended = false;
+  bool get correctionSuspended => _correctionSuspended;
 
   void _onViewQuality(ViewQualityEvent e) {
     if (e.poor) {

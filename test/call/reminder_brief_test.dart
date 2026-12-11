@@ -316,9 +316,9 @@ void main() {
       }
       expect(call, contains('【你的声音】'));
       expect(call, contains('括号或方括号里的动作、语气、“安静”“停顿”这类说明都不要写'));
-      expect(call, contains('声音里要有你此刻的心情'));
+      expect(call, contains(linaVoiceBase));
       expect(call, contains('叫他名字像熟人随口一叫'));
-      expect(chat, isNot(contains('【你的声音】')), reason: '文字聊天没有声音');
+      expect(chat, contains(linaVoiceBase), reason: '按住说话和电话用同一声线');
     },
   );
 

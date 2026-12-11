@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show ValueNotifier, defaultTargetPlatfo
 import 'package:flutter/services.dart';
 import 'package:record/record.dart';
 
+import '../fitness/wrist_feedback_gate.dart';
 import '../voice/omni/omni_coach_bridge.dart';
 import '../voice/live/pcm_player_sink.dart';
 import '../voice/live/live_bridge.dart';
@@ -233,7 +234,8 @@ class CoachRuntime {
   }
 
   final _motion = MotionObservation();
-  List<String>? _frameFacts;
+  ({List<String> findings, List<String> context})? _frameFacts;
+  (WristState, WristState)? _lastWrist;
   bool _streamingSet = false;
   int _completed = 0, _startFrom = 0;
   bool get _canStream => _streamingSet && !_disposed && !_perceptionSuspended &&
@@ -245,6 +247,7 @@ class CoachRuntime {
   }
 
   void _endMotionWatch() {
+    _lastWrist = null;
     if (bridge case final OmniCoachBridge omni) omni.discardTrainingCues();
   }
 
@@ -253,12 +256,12 @@ class CoachRuntime {
     return '$exercise 第${session.orchestrator.setIndex}组';
   }
 
-  void _onMotionFact(String fact) {
+  void _onMotionFact(String fact, {required bool consider}) {
     if (!_canStream) return;
     if (_frameFacts case final facts?) {
-      facts.add(fact);
+      (consider ? facts.findings : facts.context).add(fact);
     } else if (bridge case final OmniCoachBridge omni) {
-      omni.appendMotion(fact, change: '$_motionLabel，$fact');
+      omni.appendMotion('$_motionLabel，$fact', change: consider ? fact : null, confirmed: consider);
     }
   }
 
@@ -458,6 +461,8 @@ class CoachRuntime {
 
   /// 重连后：把当前瞬态阶段和进度同步给 Live，不补说过时的内容。
   void _resumeAfterReconnect() {
+    _lastWrist = null;
+    _motion.reset();
     final s = machine.state;
     final o = session.orchestrator;
     final (:set, :reps) = o.workoutProgress(SessionSync.forMachine(machine)?.snapshot);
@@ -581,8 +586,8 @@ class CoachRuntime {
       }
       return;
     }
-    final verdicts = <String>[];
-    _frameFacts = verdicts;
+    final factsForFrame = (findings: <String>[], context: <String>[]);
+    _frameFacts = factsForFrame;
     try {
       for (final e in adapter.onFrame(result, t)) {
         session.onPerception(e);
@@ -603,12 +608,13 @@ class CoachRuntime {
       row: row,
       exercise: prompt.currentAction == '无' ? facts.exerciseName : prompt.currentAction,
       set: session.orchestrator.setIndex,
-      completed: _completed, nowMs: t, verdicts: verdicts,
+      completed: _completed, nowMs: t, verdicts: factsForFrame.findings,
+      context: factsForFrame.context,
       countAloud: session.orchestrator.prefersEveryRepCount,
       phase: phase == adapter.effortPhase ? '发力' : phase == adapter.returnPhase ? '回位' : '尚未确定相位',
     );
     if (observation != null) {
-      omni.appendMotion(observation.progress, change: observation.result);
+      omni.appendMotion(observation.progress, change: observation.result, confirmed: factsForFrame.findings.isNotEmpty);
     }
   }
 
@@ -630,12 +636,48 @@ class CoachRuntime {
     }
   }
 
+  /// A same-person, capture-matched wrist sample can reach the coach before a
+  /// rep has an ID. Only the later SDK time window counts it in the set report.
+  bool onWristObservation(WristFeedbackUpdate update) {
+    final omni = bridge;
+    if (omni is! OmniCoachBridge || !omni.acceptsMotion || !_canStream ||
+        session.correctionSuspended || session.orchestrator.stats.isDisputed('塌腕')) {
+      _lastWrist = null;
+      return false;
+    }
+    WristState visible(WristState s) => s == WristState.unclear ? WristState.unavailable : s;
+    final state = (visible(update.left), visible(update.right));
+    final prior = _lastWrist;
+    if (state == prior && update.alert == null) return true;
+    String label(WristState s) => switch (s) {
+      WristState.dorsiflexion => '塌腕，手腕向手背一侧弯折',
+      WristState.normal => '当前呈中立位',
+      _ => '看不清',
+    };
+    final fact = '$_motionLabel，腕部当前画面：左手${label(state.$1)}，右手${label(state.$2)}';
+    final newlyConfirmed = update.alert != null ||
+        (prior == null && (state.$1 == WristState.dorsiflexion || state.$2 == WristState.dorsiflexion));
+    try {
+      omni.appendMotion(
+        fact, change: newlyConfirmed ? fact : null, confirmed: newlyConfirmed,
+      );
+      _lastWrist = state;
+      return true;
+    } catch (_) {
+      // A closing socket must not interrupt RepFeedback or mark an unsent
+      // wrist sample as delivered. The local rep verdict remains available.
+      _lastWrist = null;
+      return false;
+    }
+  }
+
   /// 腕部模型判定这一次动作塌腕或确认手腕恢复中立。和 SDK 的规则纠错走同一条通道进教练。
   void onWristAlert({
     required int repId,
     bool? left,
     bool? right,
     bool normalObserved = false,
+    bool alreadyObserved = false,
   }) {
     if (_perceptionSuspended) return;
     final e = adapter.wristVerdict(
@@ -645,7 +687,7 @@ class CoachRuntime {
       right: right,
       normalObserved: normalObserved,
     );
-    if (e != null) session.onPerception(e);
+    if (e != null) session.onPerception(e, contextOnly: alreadyObserved);
   }
 
   /// 一组结束（用户点停止或达到目标）。

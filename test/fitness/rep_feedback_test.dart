@@ -29,6 +29,17 @@ Map<String, dynamic> event(
 };
 
 void main() {
+  test('one visible neutral hand cannot clear a fault in the other wrist', () {
+    final results = <RepCorrection>[];
+    final feedback = RepFeedback(results.add);
+    feedback.observeWrist(.4, const WristFeedbackUpdate(left: WristState.normal, right: WristState.unavailable));
+    feedback.finish(event(1, 0, 1));
+    expect(results.single.wristNormalObserved, isFalse);
+    feedback.observeWrist(1.5, normal);
+    feedback.finish(event(2, 1, 2));
+    expect(results.last.wristNormalObserved, isTrue);
+  });
+
   testWidgets(
     'only complete reps emit, once, with late and same-rep wrist evidence',
     (tester) async {

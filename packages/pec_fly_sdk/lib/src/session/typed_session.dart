@@ -118,6 +118,21 @@ class TypedFitnessSession {
   // --- full row serialization (base + late per-rule derived blocks + phase) ---
   Map<String, dynamic> _serializeRow(HistoryRow row) {
     final m = _rowBase(row);
+    // Expose current-frame geometry on the supported camera view. Several
+    // research thresholds use the same physical measurement; send it once.
+    final values = row.metricValues;
+    if (row.valid && values != null && _cfg.rules['production_error_feedback_enabled'] == true) {
+      final measured = <String, Object?>{};
+      for (final rule in _cfg.metricRules) {
+        final sides = values[rule.name];
+        if (rule.supportedViews.contains(_ev.observationView) &&
+            sides != null &&
+            sides.values.any((v) => v?.isFinite == true)) {
+          measured[rule.metric] = sides;
+        }
+      }
+      if (measured.isNotEmpty) m['motion_metrics'] = measured;
+    }
     m['phase'] = row.phase;
     if (_ev.shoulderSetupBlocked) m['shoulder_setup_blocked'] = true;
     m['open_reference_scope'] = _ev.openReference?.scope;
